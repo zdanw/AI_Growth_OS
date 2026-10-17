@@ -11,6 +11,22 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    services:
+      # PostgreSQL 集成测试依赖真实 PG（SKIP LOCKED / 并发领取 / 租约恢复，
+      # SQLite 无法覆盖）。服务不可用时测试会静默跳过——因此下方有 skip 守卫。
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: seo
+          POSTGRES_PASSWORD: seo_dev_pass
+          POSTGRES_DB: seo_platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U seo"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,6 +41,14 @@ jobs:
         env:
           APP_ENV: dev
           ALLOW_REGISTRATION: "true"
+      - name: PostgreSQL reliability tests must run (fail on skip)
+        run: |
+          set -o pipefail
+          pytest tests/test_campaign_reliability_pg.py -q -rs 2>&1 | tee /tmp/pg_tests.log
+          if grep -Eq "^[0-9]+ skipped|[0-9]+ skipped," /tmp/pg_tests.log; then
+            echo "::error::PG 可靠性测试被跳过——PostgreSQL 服务不可达，并发/租约/原子性验证缺失"
+            exit 1
+          fi
 
   frontend:
     runs-on: ubuntu-latest

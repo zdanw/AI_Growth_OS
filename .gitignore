@@ -17,4 +17,7 @@ docs/
 docker-compose.yml
 docker-compose.override.yml
 docker-compose.prod.yml
+# prod 覆盖层只含 ${VAR:?} 占位符、无任何密钥（密钥全部走环境变量），
+# 且是 worker 队列拓扑的唯一落地配置——纳入版本控制（评审 P1-3）
+!docker-compose.prod.yml
 celerybeat-schedule*

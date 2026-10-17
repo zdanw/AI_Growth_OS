@@ -1,0 +1,205 @@
+# 生产覆盖层：强制强密码 + 全套应用服务；配合
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# 使用（显式 -f 不会加载 override，因此不暴露 5432/6379 到宿主机）。
+#
+# 未设置密码/密钥时 Compose 会直接报错退出。
+# 注意：POSTGRES_PASSWORD / REDIS_PASSWORD 会被拼进 DATABASE_URL 与
+# CELERY_*_URL，请避免包含 @ : / # 等 URL 特殊字符（或自行改用完整连接串变量）。
+
+services:
+  postgres:
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-seo_platform}
+      POSTGRES_USER: ${POSTGRES_USER:-seo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD for production}
+      TZ: Asia/Shanghai
+
+  redis:
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD for production}
+      TZ: Asia/Shanghai
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:?Set REDIS_PASSWORD for production}
+
+  # ========== 一次性数据库迁移 ==========
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.api
+    image: seo-platform/backend:latest
+    container_name: seo-migrate
+    command: alembic upgrade head
+    environment: &backend-env
+      APP_ENV: production
+      APP_DEBUG: "false"
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY for production}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${POSTGRES_USER:-seo}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD for production}
+      DB_NAME: ${POSTGRES_DB:-seo_platform}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-seo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-seo_platform}
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD for production}
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/2
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # ========== FastAPI 后端 ==========
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.api
+    image: seo-platform/backend:latest
+    container_name: seo-backend
+    restart: unless-stopped
+    environment: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    expose:
+      - "8000"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+
+  # ========== Celery Worker（default+maintenance：tick / 回收清理专用）==========
+  # 队列拓扑定型（评审 P1-3：队列名隔离 ≠ 资源隔离——同一 worker 进程共享并发
+  # 池，长任务会占满槽位让其他队列排队）。tick 与社交执行分属独立进程：
+  #   - tick 千级 campaign 稳态 P95 ≈ 27s、配额缺口 burst ≈ 240s（均 < 540s 软限，
+  #     单飞锁防重叠）；maintenance（回收/清理/校准）均为短任务 → 并发 2 足够
+  #   - 社交执行在 celery-worker-social（下方），不再与本池抢占
+  #   - 扩容触发：阶段 0 埋点 queue_depth 中 default 持续 > 2 时调并发
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.api
+    image: seo-platform/backend:latest
+    container_name: seo-celery-worker
+    restart: unless-stopped
+    command: celery -A app.core.celery_app worker -Q default,maintenance --loglevel=INFO --concurrency=2
+    environment: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+
+  # ========== Celery Worker（social+serp：社交执行与发现专用）==========
+  # 并发依据（scripts/campaign_load_test.py 实测 + Little's Law）：
+  #   - 峰值到达率 ≈ 0.2 动作/s（400 账号 × ~25 动作/天 ÷ 14h 活跃窗口，账号间隔
+  #     ≥25min 是容量上限的给定约束）；social 单动作服务时间 5-15s（外部 API，
+  #     硬限 70s）→ 所需并发 ≈ 0.2 × 15 = 3，加 serp 发现长跑余量取 4
+  #   - 扩容触发：queue_depth 中 social 持续 > 4 时调并发，或按账号数线性外推
+  #     （并发 ≈ 账号数/100 × 1）
+  celery-worker-social:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.api
+    image: seo-platform/backend:latest
+    container_name: seo-celery-worker-social
+    restart: unless-stopped
+    command: celery -A app.core.celery_app worker -Q social,serp --loglevel=INFO --concurrency=4
+    environment: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+
+  # ========== Celery Worker（generation：AI 生成专用，长任务独立进程）==========
+  # 并发定型依据：AI 生成单任务 30-280s（软限 280s），到达率受 DeepSeek 配额
+  # 封顶（40 次/站点/天，2-4 次调用/内容 → ~10-20 任务/站点/天）——吞吐无压力，
+  # 并发=2 已是延迟型余量；prefetch=1（celery_app.conf）保证长任务不占满进程。
+  # 扩容触发：generation 队列深度持续 > 4 或生成租约频繁过期（心跳重投日志）。
+  celery-worker-generation:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.api
+    image: seo-platform/backend:latest
+    container_name: seo-celery-worker-generation
+    restart: unless-stopped
+    command: celery -A app.core.celery_app worker -Q generation --loglevel=INFO --concurrency=2
+    environment: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+
+  # ========== Celery Beat（定时任务调度）==========
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.api
+    image: seo-platform/backend:latest
+    container_name: seo-celery-beat
+    restart: unless-stopped
+    command: celery -A app.core.celery_app beat --loglevel=INFO
+    environment: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  # ========== 前端（Nginx 托管静态产物并反代 /api）==========
+  frontend:
+    build: ./frontend
+    image: seo-platform/frontend:latest
+    container_name: seo-frontend
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    depends_on:
+      - backend
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M

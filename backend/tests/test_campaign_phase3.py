@@ -136,26 +136,30 @@ def test_cleanup_deletes_old_terminal_actions_and_old_attempts(db, site):
     assert {recent_id, active_id, review_id} <= ids
 
 
-def test_cleanup_deletes_old_attempts_but_keeps_recent(db, site):
+def test_cleanup_keeps_attempts_of_unresolved_actions(db, site):
+    """审计保留规则（评审次级 2）：过期的 attempts 仅随"已终态动作"清理；
+    needs_review 等未结案动作的审计保留至动作落定（人工结案后正常按龄清理）。"""
     acc = _account(db, site.id, "a1")
     campaign = _campaign(db, site.id, account_ids=[acc.id])
-    action = _action(db, campaign, acc)
-    old_attempt = RedditCampaignActionAttempt(
-        action_id=action.id, phase="execution", attempt_no=1,
-        request_state="responded", created_at=now_bj() - timedelta(days=200),
+    old = now_bj() - timedelta(days=200)
+    done_action = _action(db, campaign, acc, status="done", dedup_key="upvote:t3_done1")
+    review_action = _action(db, campaign, acc, status="needs_review", dedup_key="upvote:t3_rev1")
+    done_attempt = RedditCampaignActionAttempt(
+        action_id=done_action.id, phase="execution", attempt_no=1,
+        request_state="responded", created_at=old,
     )
-    new_attempt = RedditCampaignActionAttempt(
-        action_id=action.id, phase="execution", attempt_no=2,
-        request_state="responded", created_at=now_bj(),
+    review_attempt = RedditCampaignActionAttempt(
+        action_id=review_action.id, phase="execution", attempt_no=1,
+        request_state="responded", created_at=old,
     )
-    db.add_all([old_attempt, new_attempt])
+    db.add_all([done_attempt, review_attempt])
     db.commit()
 
     result = rc.cleanup_expired_campaign_data(db, action_retention_days=365, attempt_retention_days=180)
 
     assert result["attempts_deleted"] == 1
-    remaining = {a.id for a in db.query(RedditCampaignActionAttempt).all()}
-    assert remaining == {new_attempt.id}
+    remaining = {a.id: a.action_id for a in db.query(RedditCampaignActionAttempt).all()}
+    assert set(remaining.values()) == {review_action.id}  # 未结案动作的审计保留
 
 
 def test_cleanup_zero_retention_keeps_everything(db, site):

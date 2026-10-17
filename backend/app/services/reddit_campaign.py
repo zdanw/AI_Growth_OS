@@ -64,6 +64,7 @@ MAX_CONTENT_PER_TICK = 2         # 每 campaign 每 tick 最多生成内容条�
 MAX_UPVOTE_PLANS_PER_TICK = 5    # 每 campaign 每 tick 最多计划的点赞动作数
 STALE_EXECUTING_MINUTES = 15     # executing 僵尸回收阈值（分钟）——仅对无租约的遗留行兜底
 EXECUTE_LEASE_MINUTES = 10       # 执行租约时长（> 动作硬超时 70s，留崩溃恢复余量）
+STALE_REQUEUE_BACKOFF_SECONDS = 60  # 僵尸回收确认未发出 → 回 pending 的重试退避
 GENERATION_LEASE_MINUTES = 20    # 生成租约时长（AI 流水线检测+humanize 多轮重写，显著长于执行）
 # 发现出环：评论候选 Redis 缓存 TTL / 发现任务账号级最小间隔
 CANDIDATE_CACHE_TTL_SECONDS = 6 * 3600
@@ -1061,19 +1062,23 @@ def reconcile_uncertain_actions(db: Session, limit: int = 50) -> dict:
     now = now_bj()
     for action in rows:
         gen = action.execution_lease_generation
+        # 审计对准"最新一次执行尝试"：reconciling 期间代次可能已被恢复程序递增
+        # （旧代次失效协议），attempt_no 与当前代次不再相等
         attempt = (
             db.execute(
                 text(
                     """
-                    SELECT request_started_at FROM reddit_campaign_action_attempts
-                    WHERE action_id = :id AND phase = 'execution' AND attempt_no = :gen
+                    SELECT attempt_no, request_started_at FROM reddit_campaign_action_attempts
+                    WHERE action_id = :id AND phase = 'execution'
+                    ORDER BY attempt_no DESC LIMIT 1
                     """
                 ),
-                {"id": action.id, "gen": gen},
+                {"id": action.id},
             )
             .first()
         )
-        request_started = attempt[0] if attempt else None
+        latest_attempt_no = attempt[0] if attempt else gen
+        request_started = attempt[1] if attempt else None
         if action.action_type in _CONTENT_TYPES:
             content = (
                 db.get(RedditPost, action.post_id)
@@ -1082,7 +1087,8 @@ def reconcile_uncertain_actions(db: Session, limit: int = 50) -> dict:
             )
             if content is not None and content.status == "posted":
                 _finish_reconciling(
-                    db, action.id, gen, "done", result_status="confirmed_success"
+                    db, action.id, gen, "done", attempt_no=latest_attempt_no,
+                    result_status="confirmed_success",
                 )
                 changed["done"] += 1
             elif content is not None and content.status == "failed":
@@ -1092,13 +1098,15 @@ def reconcile_uncertain_actions(db: Session, limit: int = 50) -> dict:
                     action.id,
                     gen,
                     "failed",
+                    attempt_no=latest_attempt_no,
                     result_status="confirmed_absent",
                     error_message=(content.error_message or "发布失败")[:500],
                 )
                 changed["failed"] += 1
             elif content is not None and content.status == "rejected":
                 _finish_reconciling(
-                    db, action.id, gen, "skipped", skip_reason="content_rejected"
+                    db, action.id, gen, "skipped", attempt_no=latest_attempt_no,
+                    skip_reason="content_rejected",
                 )
                 changed["skipped"] += 1
             else:
@@ -1107,6 +1115,7 @@ def reconcile_uncertain_actions(db: Session, limit: int = 50) -> dict:
         else:  # upvote：无权威查询，按请求发出记录分流
             if request_started is None:
                 # 请求确认未发出 → confirmed_absent；预算内回 pending 自动重试
+                # （代次随重取失效，与 recover_stale_actions 同协议）
                 if action.execution_attempt_count <= action.execution_max_attempts:
                     db.execute(
                         text(
@@ -1114,6 +1123,7 @@ def reconcile_uncertain_actions(db: Session, limit: int = 50) -> dict:
                             UPDATE reddit_campaign_actions
                             SET status = 'pending', planned_at = :now, available_at = :now,
                                 result_status = 'confirmed_absent', last_error_code = 'confirmed_not_sent',
+                                execution_lease_generation = execution_lease_generation + 1,
                                 lease_until = NULL, lease_owner = NULL, updated_at = :now
                             WHERE id = :id AND status = 'reconciling'
                               AND execution_lease_generation = :gen
@@ -1121,7 +1131,7 @@ def reconcile_uncertain_actions(db: Session, limit: int = 50) -> dict:
                         ),
                         {"now": now, "id": action.id, "gen": gen},
                     )
-                    _respond_attempt(db, action.id, "execution", gen, error_code="confirmed_not_sent")
+                    _respond_attempt(db, action.id, "execution", latest_attempt_no, error_code="confirmed_not_sent")
                     changed["pending"] += 1
                 else:
                     _finish_reconciling(
@@ -1129,6 +1139,7 @@ def reconcile_uncertain_actions(db: Session, limit: int = 50) -> dict:
                         action.id,
                         gen,
                         "failed",
+                        attempt_no=latest_attempt_no,
                         result_status="confirmed_absent",
                         error_message="重试预算耗尽且请求未发出",
                         error_code="confirmed_not_sent",
@@ -1141,6 +1152,7 @@ def reconcile_uncertain_actions(db: Session, limit: int = 50) -> dict:
                     action.id,
                     gen,
                     "needs_review",
+                    attempt_no=latest_attempt_no,
                     result_status="unknown",
                     error_message="投票结果未知（请求已发出，无权威查询接口），需人工核实",
                     error_code="vote_outcome_unknown",
@@ -1156,13 +1168,27 @@ def _finish_reconciling(
     generation: int,
     status: str,
     *,
+    attempt_no: int | None = None,
     result_status: str | None = None,
     error_message: str | None = None,
     error_code: str | None = None,
     skip_reason: str | None = None,
 ) -> None:
-    """对账结论落定：条件 UPDATE（reconciling → 终态），同步回写 attempt。"""
+    """对账结论落定：条件 UPDATE（reconciling → 终态），同步回写 attempt。
+
+    attempt_no 缺省时自动对准最新一次执行尝试（代次失效协议下可能与当前
+    execution_lease_generation 不相等）。
+    """
     now = now_bj()
+    if attempt_no is None:
+        row = db.execute(
+            text(
+                "SELECT max(attempt_no) FROM reddit_campaign_action_attempts "
+                "WHERE action_id = :id AND phase = 'execution'"
+            ),
+            {"id": action_id},
+        ).first()
+        attempt_no = int(row[0]) if row and row[0] is not None else generation
     db.execute(
         text(
             """
@@ -1185,7 +1211,23 @@ def _finish_reconciling(
             "gen": generation,
         },
     )
-    _respond_attempt(db, action_id, "execution", generation, error_code=error_code, error_message=error_message)
+    _respond_attempt(db, action_id, "execution", attempt_no, error_code=error_code, error_message=error_message)
+
+
+def _audit_late_result(
+    db: Session, action_id: int, generation: int, error_code: str, message: str | None = None
+) -> None:
+    """迟到结果审计：执行代次已失效时，旧 worker 的真实外部响应只写 attempt 审计，
+    不得改动作状态（fencing 协议：输家留痕不裁决）。权威终态由对账流程决定。"""
+    _respond_attempt(
+        db,
+        action_id,
+        "execution",
+        generation,
+        error_code=error_code,
+        error_message=message,
+    )
+    db.commit()
 
 
 def _respond_attempt(
@@ -1232,8 +1274,12 @@ def recover_stale_actions(db: Session, timeout_minutes: int = STALE_EXECUTING_MI
     """回收执行租约过期的动作（按 lease_until 判定；无租约的遗留行按 updated_at 兜底）。
 
     分流依据 attempts 两段持久化：
-    - 预写尝试记录且 request_started_at 为空 → 请求确认未发出 → failed（confirmed_absent，可重试）
-    - 请求已发出且响应未回写 / 无尝试记录的遗留行 → 结果未知 → reconciling（禁止自动重试）
+    - 预写尝试记录且 request_started_at 为空 → 请求确认未发出 → 预算内回 pending
+      重试（代次立即失效 + 短退避：停滞复活的旧 worker 无法再发出请求，不会与
+      重取并发双投）；预算耗尽才落 failed 终态；
+    - 请求已发出且响应未回写 / 无尝试记录的遗留行 → 结果未知 → reconciling，
+      并使旧执行代次失效：旧 worker 迟到返回无法再写权威终态，其真实响应只能
+      进 attempt 审计（_audit_late_result），最终状态由对账流程裁决。
     """
     now = now_bj()
     cutoff = now - timedelta(minutes=timeout_minutes)
@@ -1241,6 +1287,7 @@ def recover_stale_actions(db: Session, timeout_minutes: int = STALE_EXECUTING_MI
         text(
             """
             SELECT a.id, a.execution_lease_generation,
+                   a.execution_attempt_count, a.execution_max_attempts,
                    t.request_started_at, t.request_state
             FROM reddit_campaign_actions a
             LEFT JOIN reddit_campaign_action_attempts t
@@ -1255,16 +1302,44 @@ def recover_stale_actions(db: Session, timeout_minutes: int = STALE_EXECUTING_MI
         ),
         {"now": now, "cutoff": cutoff},
     ).all()
-    counts = {"failed": 0, "reconciling": 0}
-    for action_id, gen, request_started_at, request_state in rows:
+    counts = {"pending": 0, "failed": 0, "reconciling": 0}
+    for action_id, gen, attempt_count, max_attempts, request_started_at, request_state in rows:
         request_known_unsent = request_state == "request_pending" and request_started_at is None
-        if request_known_unsent:
+        if request_known_unsent and attempt_count <= max_attempts:
+            # 确认未发出且预算内：回 pending 等重取。代次必须随重取立即失效——
+            # 若只改状态不改代次，停滞复活的旧 worker 仍能凭旧代次通过
+            # _mark_request_started 发出请求，与下一次领取形成双投
+            db.execute(
+                text(
+                    """
+                    UPDATE reddit_campaign_actions
+                    SET status = 'pending',
+                        execution_lease_generation = execution_lease_generation + 1,
+                        available_at = :backoff_at,
+                        result_status = 'confirmed_absent',
+                        last_error_code = 'lease_expired_not_sent',
+                        lease_until = NULL, lease_owner = NULL, updated_at = :now
+                    WHERE id = :id AND status = 'executing' AND execution_lease_generation = :gen
+                    """
+                ),
+                {
+                    "now": now,
+                    "backoff_at": now + timedelta(seconds=STALE_REQUEUE_BACKOFF_SECONDS),
+                    "id": action_id,
+                    "gen": gen,
+                },
+            )
+            _respond_attempt(db, action_id, "execution", gen, error_code="lease_expired_not_sent")
+            counts["pending"] += 1
+        elif request_known_unsent:
+            # 预算耗尽：确认未发出也不再有重试机会，落 failed 终态（同事务回写审计）
             db.execute(
                 text(
                     """
                     UPDATE reddit_campaign_actions
                     SET status = 'failed', executed_at = :now,
-                        error_message = '执行租约过期且请求未发出', result_status = 'confirmed_absent',
+                        error_message = '执行租约过期且请求未发出（重试预算耗尽）',
+                        result_status = 'confirmed_absent',
                         last_error_code = 'lease_expired_not_sent',
                         lease_until = NULL, lease_owner = NULL, updated_at = :now
                     WHERE id = :id AND status = 'executing' AND execution_lease_generation = :gen
@@ -1275,7 +1350,8 @@ def recover_stale_actions(db: Session, timeout_minutes: int = STALE_EXECUTING_MI
             _respond_attempt(db, action_id, "execution", gen, error_code="lease_expired_not_sent")
             counts["failed"] += 1
         else:
-            # 请求可能已发出：外部副作用未知 → reconciling，由对账分流核实
+            # 请求可能已发出：外部副作用未知 → reconciling，同时旧代次失效——
+            # 旧 worker 迟到返回不得写权威终态，只留审计，由对账分流核实
             db.execute(
                 text(
                     """
@@ -1283,6 +1359,7 @@ def recover_stale_actions(db: Session, timeout_minutes: int = STALE_EXECUTING_MI
                     SET status = 'reconciling', executed_at = COALESCE(executed_at, :now),
                         error_message = '执行租约过期且请求结果未知，待对账', result_status = 'unknown',
                         last_error_code = 'lease_expired_unknown',
+                        execution_lease_generation = execution_lease_generation + 1,
                         lease_until = NULL, lease_owner = NULL, updated_at = :now
                     WHERE id = :id AND status = 'executing' AND execution_lease_generation = :gen
                     """
@@ -1290,7 +1367,7 @@ def recover_stale_actions(db: Session, timeout_minutes: int = STALE_EXECUTING_MI
                 {"now": now, "id": action_id, "gen": gen},
             )
             counts["reconciling"] += 1
-    if counts["failed"] or counts["reconciling"]:
+    if counts["pending"] or counts["failed"] or counts["reconciling"]:
         db.commit()
     return counts
 
@@ -1533,6 +1610,10 @@ def _mark_request_started(db: Session, action_id: int, generation: int) -> bool:
 
     此记录是"请求可能已发出"与"副作用已发生"两个时刻的判定依据：worker 在
     请求发出后、响应回写前被强杀时，恢复程序据此进入 reconciling 而非盲目重试。
+
+    本条件更新同时是在途阶段的线性化边界：仅当代次有效、动作仍 executing、
+    无取消请求且 campaign 仍 running 时才写入成功——暂停/取消若先于本边界
+    提交，返回 False，调用方不得发出外部请求。
     """
     updated = db.execute(
         text(
@@ -1540,9 +1621,13 @@ def _mark_request_started(db: Session, action_id: int, generation: int) -> bool:
             UPDATE reddit_campaign_action_attempts AS t
             SET request_started_at = :now, updated_at = :now
             FROM reddit_campaign_actions AS a
+            JOIN reddit_campaigns AS c ON c.id = a.campaign_id
             WHERE t.action_id = a.id AND t.action_id = :id
               AND t.phase = 'execution' AND t.attempt_no = :gen
               AND a.execution_lease_generation = :gen
+              AND a.status = 'executing'
+              AND a.cancel_requested_at IS NULL
+              AND c.status = 'running'
             """
         ),
         {"now": now_bj(), "id": action_id, "gen": generation},
@@ -1724,7 +1809,9 @@ def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: 
 
         # ---- 请求即将发出：持久化 request_started_at（先于外部调用提交）----
         if not _mark_request_started(db, action_id, generation):
-            # 代次已被新领取覆盖：本次执行作废，外部请求不得发出
+            # 线性化边界未通过：代次已被接管，或暂停/取消先于本边界提交——
+            # 外部请求不得发出。已领取未发出 → 回 pending（代次失效时本释放自动空转）
+            _release_unstarted(db, action_id, generation, "paused_before_request")
             return {"ok": False, "reason": "stale_generation"}
 
         try:
@@ -1777,7 +1864,7 @@ def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: 
                     error_message=f"限流且重试预算耗尽：{str(exc)[:300]}",
                     result_status="confirmed_absent",
                     error_code="retry_budget_exhausted",
-                )
+                ) or _audit_late_result(db, action_id, generation, "late_result_rate_limited")
                 return {"ok": False, "reason": "rate_limited_budget_exhausted"}
             # 其他平台明确拒绝 = 副作用未发生 → failed
             _finish(
@@ -1785,6 +1872,8 @@ def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: 
                 error_message=str(exc)[:500],
                 result_status="confirmed_absent",
                 error_code=f"reddit_rejected_{exc.status_code or 'unknown'}",
+            ) or _audit_late_result(
+                db, action_id, generation, f"late_result_rejected_{exc.status_code or 'unknown'}"
             )
             return {"ok": False, "reason": str(exc)[:200]}
         except Exception as exc:  # noqa: BLE001 — 超时/网络/未知：结果未知 → reconciling
@@ -1793,6 +1882,7 @@ def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: 
                 "Vote outcome unknown: action=%s gen=%s err=%s", action_id, generation, str(exc)[:200]
             )
             mark_action_reconciling(db, action_id, generation, f"请求结果未知：{str(exc)[:200]}")
+            _audit_late_result(db, action_id, generation, "late_result_unknown")
             return {"ok": False, "reason": "outcome_unknown_reconciling"}
 
         # 投票效果验证：best-effort 快照投票后目标帖分数，失败不影响动作本身
@@ -1838,8 +1928,10 @@ def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: 
             result_summary=summary,
         )
         if not ok:
-            # fencing 拒绝（租约已被接管）：回滚投票日志写入，外部结果交由对账
+            # fencing 拒绝（租约已被接管）：回滚投票日志写入，外部结果交由对账；
+            # 真实投票响应留痕 attempt 审计（迟到结果协议：输家留痕不裁决）
             db.rollback()
+            _audit_late_result(db, action_id, generation, "late_result_vote_ok")
             return {"ok": False, "reason": "fencing_rejected"}
         return {"ok": True, "action_id": action_id}
     except RedditActionRetryable:
@@ -2058,16 +2150,23 @@ def _fail_generation(
 
 
 def _mark_generation_request_started(db: Session, action_id: int, generation: int) -> bool:
-    """DeepSeek 调用即将发出：持久化 request_started_at（独立短事务，先于外部调用提交）。"""
+    """DeepSeek 调用即将发出：持久化 request_started_at（独立短事务，先于外部调用提交）。
+
+    与执行侧同协议：本条件更新是在途线性化边界——代次已被重投接管，或暂停/
+    取消先于本次更新提交时返回 False，调用方不得发起 AI 调用（省配额）。
+    """
     updated = db.execute(
         text(
             """
             UPDATE reddit_campaign_action_attempts AS t
             SET request_started_at = :now, updated_at = :now
             FROM reddit_campaign_actions AS a
+            JOIN reddit_campaigns AS c ON c.id = a.campaign_id
             WHERE t.action_id = a.id AND t.action_id = :id
               AND t.phase = 'generation' AND t.attempt_no = :gen
               AND a.generation_lease_generation = :gen
+              AND a.cancel_requested_at IS NULL
+              AND c.status = 'running'
             """
         ),
         {"now": now_bj(), "id": action_id, "gen": generation},
@@ -2150,7 +2249,12 @@ def generate_action_content(db: Session, action_id: int, *, worker_id: str | Non
         return {"ok": False, "reason": "ai_budget_exhausted"}
 
     # ---- DeepSeek 调用前最后一步：提交领取事务并持久化 request_started_at ----
-    _mark_generation_request_started(db, action_id, generation)
+    if not _mark_generation_request_started(db, action_id, generation):
+        # 线性化边界未通过（代次被重投接管 / 暂停取消先于边界提交）：
+        # 立即停止，不发起 AI 调用避免浪费配额；动作由重投/恢复路径接管。
+        # 最终写回仍有 fencing 校验（双重保护）
+        logger.warning("Generation gate closed: action=%s gen=%s", action_id, generation)
+        return {"ok": False, "reason": "stale_generation"}
 
     try:
         if action.action_type == "post":
@@ -2777,7 +2881,10 @@ def cleanup_expired_campaign_data(
 ) -> dict:
     """清理过期的动作台账与尝试审计（分批删除，避免长事务锁表）。
 
-    - attempts：保留 N 天（默认 180），无论动作是否仍存活；
+    - attempts：仅清理"所属动作已终态（done/failed/skipped）"且超过保留期
+      （默认 180 天）的记录；needs_review / reconciling 等未结案动作的审计
+      保留至动作落定（结案后按年龄正常清理）——避免"动作还在等核实，
+      请求是否发出的关键证据先被清掉"；
     - actions：终态（done/failed/skipped）保留 N 天（默认 365）后删除，
       FK CASCADE 级联清理其剩余 attempts；needs_review 留待人工，不自动删；
       executing/pending/reconciling 属活跃状态，永不清理。
@@ -2793,8 +2900,11 @@ def cleanup_expired_campaign_data(
                     """
                     DELETE FROM reddit_campaign_action_attempts
                     WHERE id IN (
-                        SELECT id FROM reddit_campaign_action_attempts
-                        WHERE created_at < :cutoff LIMIT :batch
+                        SELECT t.id FROM reddit_campaign_action_attempts t
+                        JOIN reddit_campaign_actions a ON a.id = t.action_id
+                        WHERE t.created_at < :cutoff
+                          AND a.status IN ('done', 'failed', 'skipped')
+                        LIMIT :batch
                     )
                     """
                 ),

@@ -230,9 +230,14 @@ def test_pg_batch_claim_skip_locked_no_overlap(db, site):
 
 @PG_SKIP
 def test_pg_recover_lease_expired_request_not_sent(db, site):
-    """场景 3：领取后崩溃、租约过期且请求未发出 → failed（confirmed_absent，可重试）。"""
+    """场景 3：领取后崩溃、租约过期且请求未发出 → 预算内回 pending（代次失效+退避）。
+
+    修复语义（评审 P1-1）：确认未发出不得直接落 failed 终态丢弃动作；
+    且代次必须随重取失效——停滞复活的旧 worker 无法再通过线性化边界发请求。
+    """
     campaign = _campaign(db, site.id)
     acc = _account(db, site.id, "a1")
+    _profile(db, site.id, acc.id)
     action = _action(db, campaign, acc)
     gen = rc.claim_action(db, action.id, worker_id="dead-worker")
     assert gen == 1
@@ -245,11 +250,13 @@ def test_pg_recover_lease_expired_request_not_sent(db, site):
     )
     db.commit()
     counts = rc.recover_stale_actions(db)
-    assert counts["failed"] == 1 and counts["reconciling"] == 0
+    assert counts["pending"] == 1 and counts["failed"] == 0 and counts["reconciling"] == 0
     db.expire_all()  # 同 session 原生 SQL 更新对 identity map 不可见
     refreshed = db.get(RedditCampaignAction, action.id)
-    assert refreshed.status == "failed"
+    assert refreshed.status == "pending"
     assert refreshed.result_status == "confirmed_absent"
+    assert refreshed.execution_lease_generation == 2  # 旧代次随重取失效
+    assert refreshed.available_at is not None  # 退避后由到期扫描重取
     attempt = (
         db.query(RedditCampaignActionAttempt)
         .filter_by(action_id=action.id, phase="execution", attempt_no=1)
@@ -257,6 +264,33 @@ def test_pg_recover_lease_expired_request_not_sent(db, site):
     )
     assert attempt.request_state == "responded"
     assert attempt.error_code == "lease_expired_not_sent"
+    # 旧 worker 复活：线性化边界凭旧代次必须失败 → 外部请求不会发出（无双投）
+    assert rc._mark_request_started(db, action.id, gen) is False
+    assert rc._finish_executing(db, action.id, gen, "done") is False
+
+
+@PG_SKIP
+def test_pg_recover_unsent_budget_exhausted_fails(db, site):
+    """场景 3b：确认未发出但重试预算耗尽 → failed 终态（不无限重试）。"""
+    campaign = _campaign(db, site.id)
+    acc = _account(db, site.id, "a1")
+    action = _action(db, campaign, acc)
+    rc.claim_action(db, action.id, worker_id="dead-worker")
+    db.execute(
+        text(
+            "UPDATE reddit_campaign_actions SET lease_until = :past, "
+            "execution_attempt_count = execution_max_attempts + 1 WHERE id = :id"
+        ),
+        {"past": now_bj() - timedelta(minutes=1), "id": action.id},
+    )
+    db.commit()
+    counts = rc.recover_stale_actions(db)
+    assert counts["failed"] == 1 and counts["pending"] == 0
+    db.expire_all()
+    refreshed = db.get(RedditCampaignAction, action.id)
+    assert refreshed.status == "failed"
+    assert refreshed.result_status == "confirmed_absent"
+    assert refreshed.last_error_code == "lease_expired_not_sent"
 
 
 @PG_SKIP
@@ -277,7 +311,11 @@ def test_pg_recover_request_sent_goes_reconciling_then_needs_review(db, site):
     counts = rc.recover_stale_actions(db)
     assert counts["reconciling"] == 1 and counts["failed"] == 0
     db.expire_all()  # 同 session 原生 SQL 更新对 identity map 不可见
-    assert db.get(RedditCampaignAction, action.id).status == "reconciling"
+    refreshed = db.get(RedditCampaignAction, action.id)
+    assert refreshed.status == "reconciling"
+    # 评审 P1-2：转 reconciling 时旧代次必须失效——旧 worker 迟到终态写入被拒
+    assert refreshed.execution_lease_generation == gen + 1
+    assert rc._finish_executing(db, action.id, gen, "done") is False
 
     # 对账分流：upvote 无权威投票查询 → 无法可靠判断 → needs_review（禁止凭目标帖存在推断成功）
     rc.reconcile_uncertain_actions(db)
@@ -285,6 +323,14 @@ def test_pg_recover_request_sent_goes_reconciling_then_needs_review(db, site):
     refreshed = db.get(RedditCampaignAction, action.id)
     assert refreshed.status == "needs_review"
     assert refreshed.result_status == "unknown"
+    # 对账审计对准最新执行尝试（attempt_no=1），而非失效后的当前代次
+    attempt = (
+        db.query(RedditCampaignActionAttempt)
+        .filter_by(action_id=action.id, phase="execution", attempt_no=1)
+        .one()
+    )
+    assert attempt.request_state == "responded"
+    assert attempt.error_code == "vote_outcome_unknown"
 
 
 @PG_SKIP
@@ -347,6 +393,48 @@ def test_pg_pause_race_stops_before_request(db, site):
     assert attempt.error_code == "paused_before_request"
     # 请求从未发出
     assert attempt.request_started_at is None
+
+
+@PG_SKIP
+def test_pg_pause_race_at_request_boundary(db, site, monkeypatch):
+    """场景 7b（评审 P1-4）：暂停提交于前置状态检查之后、请求边界之前 → 请求不得发出。
+
+    真实交错注入：get_reddit_client_for_account 在发出前校验之后被调用——
+    在其中用独立会话提交暂停，模拟"状态检查已过、暂停随后提交"的竞态窗口。
+    线性化边界（_mark_request_started 同条件校验 campaign 状态）必须拦截。
+    """
+    campaign = _campaign(db, site.id)
+    acc = _account(db, site.id, "a1")
+    _profile(db, site.id, acc.id)
+    action = _action(db, campaign, acc)
+
+    votes: list[str] = []
+    other = sessionmaker(bind=db.get_bind(), expire_on_commit=False)()
+
+    def _pause_then_client(account):
+        # 竞态交错点：execute_action 的 campaign 状态检查已通过，暂停此刻提交
+        other.execute(
+            text("UPDATE reddit_campaigns SET status = 'paused' WHERE id = :id"),
+            {"id": campaign.id},
+        )
+        other.commit()
+        return type("C", (), {"vote": lambda self, thing, d: votes.append(thing)})()
+
+    monkeypatch.setattr(rc, "get_reddit_client_for_account", _pause_then_client)
+    out = rc.execute_action(db, action.id, worker_id="worker-A")
+    assert out.get("reason") == "stale_generation"
+    assert votes == []  # 外部请求未发出
+    other.close()
+    db.expire_all()
+    refreshed = db.get(RedditCampaignAction, action.id)
+    assert refreshed.status == "pending"  # 已领取未发出 → 回 pending，恢复后可重取
+    attempt = (
+        db.query(RedditCampaignActionAttempt)
+        .filter_by(action_id=action.id, phase="execution", attempt_no=1)
+        .one()
+    )
+    assert attempt.request_started_at is None  # 线性化边界未通过
+    assert attempt.error_code == "paused_before_request"
 
 
 @PG_SKIP
@@ -528,6 +616,58 @@ def test_pg_generation_failure_returns_to_queue(db, site, monkeypatch):
     )
     assert attempt.request_state == "responded"
     assert attempt.error_code == "ai_transient_error"
+
+
+@PG_SKIP
+def test_pg_generation_stale_gate_skips_ai_call(db, site, monkeypatch):
+    """场景 12b（评审次级 1）：线性化边界未通过（代次被重投接管）→ 不发起 AI 调用。
+
+    交错注入：预算校验之后、请求边界之前，重投接管使代次失效——
+    mark 失败必须立即返回 stale_generation，AI 配额零消耗。
+    """
+    import app.services.reddit_content as content_mod
+
+    campaign = _campaign(db, site.id)
+    acc = _account(db, site.id, "a1")
+    action = RedditCampaignAction(
+        campaign_id=campaign.id,
+        site_id=campaign.site_id,
+        account_id=acc.id,
+        action_type="post",
+        status="pending",
+        planned_at=now_bj(),
+        dedup_key=f"post:{campaign.id}:{acc.id}:{now_bj():%Y%m%d}",
+        generation_status="queued",
+    )
+    db.add(action)
+    db.commit()
+
+    ai_calls = {"n": 0}
+
+    def _must_not_call(*a, **k):
+        ai_calls["n"] += 1
+        return {}
+
+    monkeypatch.setattr(content_mod, "generate_post_content", _must_not_call)
+
+    def _budget_then_invalidate(*a, **k):
+        # 竞态交错点：预算校验已过，重投接管（代次失效）此刻提交
+        db.execute(
+            text(
+                "UPDATE reddit_campaign_actions "
+                "SET generation_lease_generation = generation_lease_generation + 1 "
+                "WHERE id = :id"
+            ),
+            {"id": action.id},
+        )
+        db.commit()
+        return (True, 40)
+
+    monkeypatch.setattr(rc, "_ai_budget_available", _budget_then_invalidate)
+
+    out = rc.generate_action_content(db, action.id, worker_id="gen-worker")
+    assert out == {"ok": False, "reason": "stale_generation"}
+    assert ai_calls["n"] == 0  # AI 调用未发生，配额零消耗
 
 
 @PG_SKIP
