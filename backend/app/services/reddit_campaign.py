@@ -689,6 +689,20 @@ def _enqueue_comment_discovery(campaign_id: int, account_id: int) -> bool:
         return False
 
 
+def warmup_comment_discovery(db: Session, campaign: RedditCampaign) -> int:
+    """启动预热：无论当前是否在活跃窗口，为池内账号预入队候选发现。
+
+    窗口外启动时 tick 在 _can_plan_today 即返回，_plan_comments 不会被触达，
+    缓存保持空——等窗口开启后首轮 tick 还得再等一轮发现。这里提前补池
+    （600s 账号级去抖兜底成本），让窗口开启后的首轮 tick 即有候选可排。
+    """
+    queued = 0
+    for account in _pool_accounts(db, campaign):
+        if _enqueue_comment_discovery(campaign.id, account.id):
+            queued += 1
+    return queued
+
+
 def run_comment_discovery(db: Session, campaign_id: int, account_id: int) -> dict:
     """发现候选并写 Redis 缓存（serp 队列任务调用；账号级最小间隔去抖）。
 
@@ -727,6 +741,14 @@ def run_comment_discovery(db: Session, campaign_id: int, account_id: int) -> dic
     except Exception:  # noqa: BLE001 — 缓存写失败不致命：下轮 tick 重新发现
         logger.debug("candidate cache write failed", exc_info=True)
         return {"queued": 0, "reason": "cache_write_failed"}
+    # 事件加速：候选就绪立即定向排期，不再等下一轮 tick（触发频率已被
+    # 发现的 600s 账号级去抖限住）；入队失败静默降级为下轮 tick 拾取
+    try:
+        from app.tasks.reddit_campaign_tasks import schedule_campaign_comments
+
+        schedule_campaign_comments.apply_async(args=[campaign_id, account_id])
+    except Exception:  # noqa: BLE001
+        logger.debug("targeted comment schedule enqueue failed", exc_info=True)
     logger.info(
         "Campaign comment discovery cached: campaign=%s account=%s candidates=%d",
         campaign_id,
@@ -2690,30 +2712,89 @@ def _plan_posts(db: Session, campaign: RedditCampaign, pool, now, remaining, hou
     return created
 
 
+def _plan_comments_for_account(
+    db: Session, campaign: RedditCampaign, account: SocialAccount, now: datetime, stats: dict
+) -> int:
+    """单账号评论骨架规划（纯 DB）：候选来自 Redis 缓存，生成出环 generation 队列。
+
+    tick（_plan_comments）与定向排期（plan_campaign_comments_for_account）共用；
+    账号日限额 / 活跃窗口排期 / 25 分钟账号间隔 / dedup 约束在此统一执行，
+    事件驱动的提前排期不得绕过。返回创建的动作数（单次最多 1 条）。
+    """
+    profile = get_or_create_profile(db, campaign.site_id, account.id)
+    usage = get_account_daily_usage(db, account.id)
+    if profile.daily_comment_limit and usage["comments"] >= profile.daily_comment_limit:
+        stats["skipped"] += 1
+        return 0
+    hour_start = int(campaign.active_hour_start or 0)
+    hour_end = int(23 if campaign.active_hour_end is None else campaign.active_hour_end)
+    planned_at = _plan_time(db, account.id, now, hour_start, hour_end)
+    if planned_at.date() != now.date():
+        return 0  # 同账号间隔顺延越出今日窗口：留给明天自己的配额
+    candidate = _pop_comment_candidate(db, campaign, account)
+    if candidate is None:
+        return 0  # 缓存空：已异步触发发现补池，下轮消费
+    action = _create_campaign_comment(db, campaign, account, planned_at, candidate)
+    if action is None:
+        return 0  # dedup 冲突（该账号已评论/已计划同一目标）
+    if _generation_due(action.planned_at):
+        _try_enqueue_generation(action.id)
+    return 1
+
+
 def _plan_comments(db: Session, campaign: RedditCampaign, pool, now, remaining, hour_start, hour_end, stats) -> int:
     """评论骨架规划（纯 DB）：候选来自 Redis 发现缓存，发现调用出环到 serp 队列。"""
     created = 0
     for account in pool:
         if created >= remaining or created >= MAX_CONTENT_PER_TICK:
             break
-        profile = get_or_create_profile(db, campaign.site_id, account.id)
-        usage = get_account_daily_usage(db, account.id)
-        if profile.daily_comment_limit and usage["comments"] >= profile.daily_comment_limit:
-            stats["skipped"] += 1
-            continue
-        planned_at = _plan_time(db, account.id, now, hour_start, hour_end)
-        if planned_at.date() != now.date():
-            continue  # 同账号间隔顺延越出今日窗口：留给明天自己的配额
-        candidate = _pop_comment_candidate(db, campaign, account)
-        if candidate is None:
-            continue  # 缓存空：已异步触发发现补池，下个 tick 消费
-        action = _create_campaign_comment(db, campaign, account, planned_at, candidate)
-        if action is None:
-            continue  # dedup 冲突（该账号已评论/已计划同一目标）
-        created += 1
-        if _generation_due(action.planned_at):
-            _try_enqueue_generation(action.id)
+        created += _plan_comments_for_account(db, campaign, account, now, stats)
     return created
+
+
+def plan_campaign_comments_for_account(db: Session, campaign_id: int, account_id: int) -> dict:
+    """定向排期（事件驱动）：候选发现完成后为单账号立即规划评论，不等下轮 tick。
+
+    门控与 tick 一致（running / 日期区间 / 活跃窗口 / 当日配额），规划复用
+    _plan_comments_for_account；Redis 短锁避免与 15 分钟 tick 并发规划同一
+    账号时竞态破坏 25 分钟最小间隔校验（抢不到锁即放弃，留给 tick 兜底）。
+    动作落库自带 commit（_create_campaign_comment 内 dedup 原子提交）。
+    """
+    from app.utils.rate_limiter import get_redis
+
+    now = now_bj()
+    lock_key = f"lock:reddit:campaign_plan:{campaign_id}:{account_id}"
+    r = None
+    try:
+        r = get_redis()
+        if not r.set(lock_key, "1", nx=True, ex=60):
+            return {"planned": 0, "reason": "planning_locked"}
+    except Exception:  # noqa: BLE001 — Redis 不可用：无锁直排，dedup/配额仍兜底
+        r = None
+    try:
+        campaign = db.get(RedditCampaign, campaign_id)
+        account = db.get(SocialAccount, account_id)
+        if campaign is None or account is None or campaign.status != "running":
+            return {"planned": 0, "reason": "inactive"}
+        today = now.date()
+        if not (campaign.start_date <= today <= campaign.end_date):
+            return {"planned": 0, "reason": "out_of_date_range"}
+        hour_start = int(campaign.active_hour_start or 0)
+        hour_end = int(23 if campaign.active_hour_end is None else campaign.active_hour_end)
+        if not _can_plan_today(now, hour_start, hour_end):
+            return {"planned": 0, "reason": "out_of_active_window"}
+        quota = _quota_used(db, campaign_id, now)
+        remaining = max(0, int(campaign.daily_comments or 0) - quota["comments"])
+        if remaining <= 0:
+            return {"planned": 0, "reason": "quota_exhausted"}
+        stats = {"posts": 0, "comments": 0, "upvotes": 0, "skipped": 0}
+        return {"planned": _plan_comments_for_account(db, campaign, account, now, stats)}
+    finally:
+        if r is not None:
+            try:
+                r.delete(lock_key)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _tick_campaign(db: Session, campaign: RedditCampaign, now: datetime) -> dict:

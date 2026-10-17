@@ -431,3 +431,33 @@ def refresh_campaign_comment_candidates(campaign_id: int, account_id: int) -> di
         return result
     finally:
         db.close()
+
+
+@celery_app.task(
+    name="app.tasks.reddit_campaign_tasks.schedule_campaign_comments",
+    soft_time_limit=_TICK_SOFT_LIMIT,
+    time_limit=_TICK_HARD_LIMIT,
+    max_retries=0,
+)
+def schedule_campaign_comments(campaign_id: int, account_id: int) -> dict:
+    """default 队列：候选发现完成后的定向排期（事件驱动，首排不等下轮 tick）。
+
+    仅规划该 (campaign, account) 的评论骨架，门控与 tick 完全一致；
+    Redis 短锁防止与 tick 并发规划同一账号。任何失败静默降级：
+    候选已在 Redis，15 分钟 tick 照常拾取。
+    """
+    from app.services.reddit_campaign import plan_campaign_comments_for_account
+
+    db = SessionLocal()
+    try:
+        result = plan_campaign_comments_for_account(db, campaign_id, account_id)
+        if result.get("planned"):
+            logger.info(
+                "Campaign targeted comment scheduled: campaign=%s account=%s result=%s",
+                campaign_id,
+                account_id,
+                result,
+            )
+        return result
+    finally:
+        db.close()

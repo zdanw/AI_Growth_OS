@@ -2588,6 +2588,11 @@ def start_automation_campaign(
     campaign.status = "running"
     db.commit()
     db.refresh(campaign)
+    # 启动预热：无论是否在活跃窗口，立即为池内账号补池评论候选
+    # （窗口外启动时 tick 不会触达发现路径，600s 账号级去抖兜底成本）
+    from app.services.reddit_campaign import warmup_comment_discovery
+
+    warmup_comment_discovery(db, campaign)
     # 事件加速：启动即触发一轮 tick，立即完成首批动作排期
     trigger_campaign_tick()
     return _campaign_out(db, campaign)

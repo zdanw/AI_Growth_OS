@@ -45,6 +45,7 @@ celery_app.conf.update(
         "app.tasks.reddit_campaign_tasks.campaign_tick": {"queue": "default"},
         "app.tasks.reddit_campaign_tasks.generate_campaign_content": {"queue": "generation"},
         "app.tasks.reddit_campaign_tasks.refresh_campaign_comment_candidates": {"queue": "serp"},
+        "app.tasks.reddit_campaign_tasks.schedule_campaign_comments": {"queue": "default"},
         "app.tasks.reddit_tasks.recover_stale_reddit_posting": {"queue": "maintenance"},
         "app.tasks.reddit_tasks.sync_reddit_post_metrics": {"queue": "maintenance"},
         "app.tasks.reddit_campaign_tasks.expand_communities": {"queue": "maintenance"},
