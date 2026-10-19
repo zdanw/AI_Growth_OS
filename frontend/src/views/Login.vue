@@ -43,7 +43,7 @@ import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import type { FormInstance, FormRules } from 'element-plus'
 import { ElMessage } from 'element-plus'
-import http from '@/api/http'
+import http, { resetAuthExpiredFlag } from '@/api/http'
 
 const router = useRouter()
 const tab = ref<'login' | 'register'>('login')
@@ -72,6 +72,7 @@ async function doLogin() {
     loading.value = true
     const res: any = await http.post('/auth/login', loginForm)
     localStorage.setItem('access_token', res.access_token)
+    resetAuthExpiredFlag()
     localStorage.setItem('user_email', loginForm.email)
     ElMessage.success('登录成功')
     router.replace('/dashboard')

@@ -41,6 +41,15 @@ http.interceptors.request.use(
   (error: AxiosError) => Promise.reject(error),
 )
 
+// 401 去重：token 过期后，页面加载的并发请求与轮询定时器会各自收到 401，
+// 逐条弹 toast 就是登录页弹出一排"登录已过期"的原因。只提示并跳转一次，
+// 其余 401 静默处理；登录成功后复位（resetAuthExpiredFlag）。
+let authExpiredHandled = false
+
+export function resetAuthExpiredFlag(): void {
+  authExpiredHandled = false
+}
+
 // 响应拦截：统一错误处理
 http.interceptors.response.use(
   (response: AxiosResponse) => response.data,
@@ -48,8 +57,13 @@ http.interceptors.response.use(
     const status = error?.response?.status
     if (status === 401) {
       localStorage.removeItem('access_token')
-      ElMessage.error('登录已过期，请重新登录')
-      router.replace('/login')
+      if (!authExpiredHandled) {
+        authExpiredHandled = true
+        ElMessage.error('登录已过期，请重新登录')
+        if (router.currentRoute.value.path !== '/login') {
+          router.replace('/login')
+        }
+      }
     } else if (status === 403) {
       ElMessage.error('没有权限访问该资源')
     } else if (typeof status === 'number' && status >= 500) {
