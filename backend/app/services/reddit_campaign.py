@@ -53,6 +53,7 @@ from app.services.reddit_risk import (
     get_account_daily_usage,
     get_or_create_profile,
     mark_token_invalid,
+    risk_block_active,
 )
 
 logger = logging.getLogger(__name__)
@@ -1954,7 +1955,7 @@ def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: 
             return {"ok": False, "reason": "campaign_not_running"}
 
         profile = get_or_create_profile(db, action.site_id, action.account_id)
-        if profile.risk_status != "normal":
+        if risk_block_active(profile):
             _finish("skipped", skip_reason="account_risk_warning", error_code="account_risk_warning")
             return {"ok": False, "reason": "account_risk_warning"}
 

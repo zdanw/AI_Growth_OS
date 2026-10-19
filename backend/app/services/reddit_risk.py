@@ -12,7 +12,7 @@ from __future__ import annotations
 import difflib
 from dataclasses import dataclass, field
 from datetime import timedelta
-from app.core.timeutil import now_bj
+from app.core.timeutil import as_bj_naive, now_bj
 
 from sqlalchemy.orm import Session
 
@@ -112,6 +112,30 @@ def mark_token_invalid(db: Session, site_id: int, account_id: int, detail: str =
     """
     profile = get_or_create_profile(db, site_id, account_id)
     mark_warning(db, profile, f"reddit_token_invalid: {detail}"[:200])
+
+
+# Reddit 401（token 失效）预警冷却期（分钟）：Reddit access token 短时效（约 1 小时）
+# 且由上游 Zernio 自动刷新，401 多为"已过期、刷新未生效"的瞬时窗口（实测 00:22 连续
+# 401、00:37 同账号未重连自然恢复）。冷却内跳过动作避免逐条失败；冷却后放行重新
+# 探测——成功即恢复，仍失效则再次 401 续期。若持续阻塞到每日健康检查才解除，
+# 一次瞬时 401 会让账号停摆最长一天。
+TOKEN_INVALID_COOLDOWN_MINUTES = 30
+
+
+def risk_block_active(profile: RedditAccountProfile | None) -> bool:
+    """warning 状态是否应阻止营销动作。
+
+    低互动/限流预警持续阻塞（等人工解除或健康检查恢复）；token 失效预警只在
+    冷却期内阻塞，过期自动放行探测。
+    """
+    if profile is None or profile.risk_status != "warning":
+        return False
+    if (profile.risk_reason or "").startswith("reddit_token_invalid"):
+        if profile.last_warning_at is None:
+            return False
+        warned_at = as_bj_naive(profile.last_warning_at)
+        return (now_bj() - warned_at) < timedelta(minutes=TOKEN_INVALID_COOLDOWN_MINUTES)
+    return True
 
 
 # ============ 频次统计 ============
@@ -243,8 +267,8 @@ def check_post_publish(
 
     profile = get_or_create_profile(db, site_id, account_id)
 
-    # 1) 风控预警状态：暂停营销动作，切换养号模式
-    if profile.risk_status == "warning":
+    # 1) 风控预警状态：暂停营销动作，切换养号模式（token 失效预警有冷却期自动放行）
+    if risk_block_active(profile):
         errors.append(f"账号处于风控预警状态（{profile.risk_reason or '低互动/疑似限流'}），已暂停营销动作，请先养号并解除预警")
 
     # 2) 养号阶段：周 1-2 禁发帖；周 3-4 仅纯干货无链接帖
@@ -329,7 +353,7 @@ def check_comment_publish(
 
     profile = get_or_create_profile(db, site_id, account_id)
 
-    if profile.risk_status == "warning":
+    if risk_block_active(profile):
         errors.append(f"账号处于风控预警状态（{profile.risk_reason or '低互动/疑似限流'}），已暂停营销动作")
 
     usage = get_account_daily_usage(db, account_id)
