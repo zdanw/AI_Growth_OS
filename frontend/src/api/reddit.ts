@@ -649,8 +649,8 @@ export interface RedditCampaignPayload {
   product_id?: number | null
 }
 
-export function listCampaigns() {
-  return http.get<any, RedditCampaign[]>('/reddit/automation/campaigns')
+export function listCampaigns(params?: { account_id?: number }) {
+  return http.get<any, RedditCampaign[]>('/reddit/automation/campaigns', { params })
 }
 
 export function createCampaign(payload: RedditCampaignPayload) {

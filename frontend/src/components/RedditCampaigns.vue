@@ -50,6 +50,9 @@
       <el-table-column label="社区" min-width="120" show-overflow-tooltip>
         <template #default="{ row }">{{ (row.subreddits || []).length ? row.subreddits.map(normSub).join(', ') : '按人设社区' }}</template>
       </el-table-column>
+      <el-table-column label="执行账号" min-width="130" show-overflow-tooltip>
+        <template #default="{ row }">{{ accountNames(row.account_ids) }}</template>
+      </el-table-column>
       <el-table-column label="操作" width="270" fixed="right">
         <template #default="{ row }">
           <el-button v-if="row.status === 'draft' || row.status === 'paused'" size="small" type="success" @click="start(row)">启动</el-button>
@@ -243,7 +246,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, QuestionFilled, Refresh } from '@element-plus/icons-vue'
 import {
@@ -318,6 +321,16 @@ const editing = ref<RedditCampaign | null>(null)
 const dateRange = ref<[string, string] | null>(null)
 const subredditsText = ref('')
 
+// 账号隔离：跟随父组件"当前发布账号"只看该账号参与的 Campaign
+const props = defineProps<{ accountId?: number | null }>()
+
+function accountNames(ids?: number[] | null) {
+  const list = ids || []
+  if (!list.length) return '全部账号'
+  const names = list.map((id) => accounts.value.find((a) => a.id === id)?.account_name || `#${id}`)
+  return names.join(', ')
+}
+
 const form = reactive<RedditCampaignPayload>({
   name: '',
   start_date: '',
@@ -366,7 +379,7 @@ function fmtTime(v?: string | null) {
 async function load() {
   loading.value = true
   try {
-    campaigns.value = await listCampaigns()
+    campaigns.value = await listCampaigns({ account_id: props.accountId || undefined })
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.detail || '加载 Campaign 失败')
   } finally {
@@ -594,6 +607,11 @@ onMounted(() => {
   load()
   loadMeta()
 })
+
+watch(
+  () => props.accountId,
+  () => load(),
+)
 </script>
 
 <style scoped>

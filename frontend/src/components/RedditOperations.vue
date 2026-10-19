@@ -708,7 +708,7 @@
       </el-tab-pane>
 
       <el-tab-pane label="自动化 Campaign" name="campaigns">
-        <RedditCampaigns v-if="innerTab === 'campaigns'" />
+        <RedditCampaigns v-if="innerTab === 'campaigns'" :account-id="selectedAccountId" />
       </el-tab-pane>
     </el-tabs>
 

@@ -2491,7 +2491,9 @@ def _validate_campaign_dates(start, end) -> None:
 
 @router.get("/automation/campaigns", response_model=list[RedditCampaignOut])
 def list_automation_campaigns(
-    db: Session = Depends(get_db), ctx: SiteContext = Depends(get_site_context)
+    account_id: int | None = None,
+    db: Session = Depends(get_db),
+    ctx: SiteContext = Depends(get_site_context),
 ):
     # beat 停摆兜底：调度心跳过期时借本次读取补触发一轮 tick（内部有锁防抖，零常态开销）
     maybe_trigger_tick_on_activity()
@@ -2501,6 +2503,14 @@ def list_automation_campaigns(
         .order_by(RedditCampaign.id.desc())
         .all()
     )
+    # 按当前发布账号隔离：account_ids 为空表示全账号池，对任意账号可见
+    if account_id is not None:
+        rows = [
+            row
+            for row in rows
+            if not row.account_ids
+            or account_id in [int(a) for a in row.account_ids if str(a).lstrip("-").isdigit()]
+        ]
     return [_campaign_out(db, row) for row in rows]
 
 
