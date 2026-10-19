@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import itertools
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import Base
-from app.core.timeutil import now_bj
+from app.core.timeutil import as_bj_naive, as_utc, now_bj, now_utc
 from app.models.client_site import ClientSite
 from app.models.reddit import (
     RedditAccountProfile,
@@ -91,8 +91,15 @@ def _profile(db, site_id, account_id, risk_status="normal"):
     return row
 
 
+def _bj_from_db(dt: datetime) -> datetime:
+    """sqlite timestamptz 列读回 naive（UTC 墙钟）→ 还原为北京墙钟（模拟 PG aware 读回语义）。"""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return as_bj_naive(dt)
+
+
 def _campaign(db, site_id, **kwargs):
-    today = datetime.utcnow().date()
+    today = now_bj().date()
     defaults = dict(
         site_id=site_id,
         name="c1",
@@ -126,7 +133,7 @@ def _action(db, campaign, account, **kwargs):
         account_id=account.id,
         action_type="upvote_related",
         status="pending",
-        planned_at=now_bj(),
+        planned_at=as_utc(now_bj()),
         dedup_key=f"upvote:{account.id}:t3_x{next(_dedup_seq)}",
     )
     defaults.update(kwargs)
@@ -179,11 +186,11 @@ def test_quota_used_counts_by_planned_date(db, site):
     now = now_bj()
     _action(
         db, campaign, acc, action_type="post", status="pending",
-        created_at=now - timedelta(days=1), planned_at=now + timedelta(hours=1), dedup_key="p_old",
+        created_at=as_utc(now - timedelta(days=1)), planned_at=as_utc(now + timedelta(hours=1)), dedup_key="p_old",
     )
     _action(
         db, campaign, acc, action_type="upvote_related", status="pending",
-        created_at=now, planned_at=now + timedelta(days=1), dedup_key="u_tomorrow",
+        created_at=as_utc(now), planned_at=as_utc(now + timedelta(days=1)), dedup_key="u_tomorrow",
     )
     quota = rc._quota_used(db, campaign.id, now)
     assert quota == {"posts": 1, "comments": 0, "upvotes": 0}
@@ -195,20 +202,20 @@ def test_insert_action_dedup_unique_per_campaign(db, site):
     first = rc._insert_action(
         db, campaign_id=campaign.id, site_id=site.id, account_id=acc.id,
         action_type="upvote_related", status="pending",
-        planned_at=datetime.utcnow(), dedup_key="upvote:1:t3_x",
+        planned_at=now_utc(), dedup_key="upvote:1:t3_x",
     )
     assert first is not None
     dup = rc._insert_action(
         db, campaign_id=campaign.id, site_id=site.id, account_id=acc.id,
         action_type="upvote_related", status="pending",
-        planned_at=datetime.utcnow(), dedup_key="upvote:1:t3_x",
+        planned_at=now_utc(), dedup_key="upvote:1:t3_x",
     )
     assert dup is None  # 同 campaign 同 dedup 被唯一约束拦截
     other = _campaign(db, site.id, name="c2")
     cross = rc._insert_action(
         db, campaign_id=other.id, site_id=site.id, account_id=acc.id,
         action_type="upvote_related", status="pending",
-        planned_at=datetime.utcnow(), dedup_key="upvote:1:t3_x",
+        planned_at=now_utc(), dedup_key="upvote:1:t3_x",
     )
     assert cross is not None  # 不同 campaign 允许相同 dedup
 
@@ -226,27 +233,30 @@ def test_pool_accounts_filters_risk_and_inactive(db, site):
 
 
 # ============ 排期随机化 ============
-def test_plan_time_respects_min_gap_both_sides(db, site):
+def test_plan_time_respects_min_gap_both_sides(db, site, monkeypatch):
     """间隔双向校验：新动作与已排动作前后都保持 ≥25 分钟，可排在空档而非只顺延。"""
+    # sqlite 读回 planned_at 为 naive(UTC 墙钟)，补 _bj_from_db 还原北京墙钟（等价 PG aware 读回）
+    monkeypatch.setattr(rc, "as_bj_naive", _bj_from_db)
     acc = _account(db, site.id, "a1")
     campaign = _campaign(db, site.id)
     now = datetime(2026, 10, 9, 8, 0)
     gap = timedelta(minutes=rc.MIN_ACTION_GAP_MINUTES)
     # 已排动作 8:05，窗口起点 8:00 之前无空档 → 新动作必然顺延到 8:30 之后
     future = now + timedelta(minutes=5)
-    _action(db, campaign, acc, status="pending", planned_at=future, dedup_key="future")
+    _action(db, campaign, acc, status="pending", planned_at=as_utc(future), dedup_key="future")
     planned = rc._plan_time(db, acc.id, now, 0, 23)
     assert planned >= future + gap
     # 23:00 再排一条：[8:30, 22:35] 与 [23:25 后] 空档均可落点（双向校验通过）
     late = datetime(2026, 10, 9, 23, 0)
-    _action(db, campaign, acc, status="pending", planned_at=late, dedup_key="late")
+    _action(db, campaign, acc, status="pending", planned_at=as_utc(late), dedup_key="late")
     planned2 = rc._plan_time(db, acc.id, now, 0, 23)
     assert planned2 >= late + gap or planned2 <= late - gap
     assert planned2 >= future + gap
 
 
-def test_plan_time_returns_next_window_when_today_full(db, site):
+def test_plan_time_returns_next_window_when_today_full(db, site, monkeypatch):
     """今日窗口空档被已排动作占满时，返回下一个窗口起点（跨天由调用方跳过）。"""
+    monkeypatch.setattr(rc, "as_bj_naive", _bj_from_db)
     acc = _account(db, site.id, "a1")
     campaign = _campaign(db, site.id)
     now = datetime(2026, 10, 9, 14, 0)
@@ -256,7 +266,7 @@ def test_plan_time_returns_next_window_when_today_full(db, site):
     ):
         _action(
             db, campaign, acc, status="pending",
-            planned_at=now + timedelta(minutes=planned), dedup_key=f"fill{i}",
+            planned_at=as_utc(now + timedelta(minutes=planned)), dedup_key=f"fill{i}",
         )
     t = rc._plan_time(db, acc.id, now, 14, 16)
     # 今日无空档 → 顺延到次日窗口内随机取点
@@ -275,12 +285,12 @@ def test_self_upvote_requires_other_account(db, site):
     post = RedditPost(
         site_id=site.id, account_id=a1.id, post_type="auto", subreddit="test",
         keyword="", title="t", body="b", status="posted", reddit_post_id="t3_mine",
-        published_at=datetime.utcnow() - timedelta(minutes=60),
+        published_at=as_utc(now_utc() - timedelta(minutes=60)),
     )
     db.add(post)
     db.commit()
 
-    planned = rc._plan_self_upvotes(db, campaign, [a1, a2], datetime.utcnow(), 3, 0, 23)
+    planned = rc._plan_self_upvotes(db, campaign, [a1, a2], now_utc(), 3, 0, 23)
     assert planned == 1
     action = db.query(RedditCampaignAction).filter_by(action_type="upvote_self").one()
     assert action.account_id == a2.id  # 不能自己赞自己
@@ -291,7 +301,7 @@ def test_self_upvote_skips_single_account_pool(db, site):
     a1 = _account(db, site.id, "solo")
     _profile(db, site.id, a1.id)
     campaign = _campaign(db, site.id, self_upvote_enabled=True, daily_upvotes=3, account_ids=[a1.id])
-    assert rc._plan_self_upvotes(db, campaign, [a1], datetime.utcnow(), 3, 0, 23) == 0
+    assert rc._plan_self_upvotes(db, campaign, [a1], now_utc(), 3, 0, 23) == 0
 
 
 def test_self_upvote_respects_existing_votes(db, site):
@@ -303,13 +313,13 @@ def test_self_upvote_respects_existing_votes(db, site):
     post = RedditPost(
         site_id=site.id, account_id=a1.id, post_type="auto", subreddit="test",
         keyword="", title="t", body="b", status="posted", reddit_post_id="t3_mine",
-        published_at=datetime.utcnow() - timedelta(minutes=60),
+        published_at=as_utc(now_utc() - timedelta(minutes=60)),
     )
     db.add(post)
     db.commit()
     db.add(RedditVoteLog(site_id=site.id, account_id=a2.id, thing_id="t3_mine", direction=1))
     db.commit()
-    assert rc._plan_self_upvotes(db, campaign, [a1, a2], datetime.utcnow(), 3, 0, 23) == 0
+    assert rc._plan_self_upvotes(db, campaign, [a1, a2], now_utc(), 3, 0, 23) == 0
 
 
 def test_self_upvote_skips_existing_dedup_action(db, site):
@@ -322,7 +332,7 @@ def test_self_upvote_skips_existing_dedup_action(db, site):
     post = RedditPost(
         site_id=site.id, account_id=a1.id, post_type="auto", subreddit="test",
         keyword="", title="t", body="b", status="posted", reddit_post_id="t3_mine",
-        published_at=datetime.utcnow() - timedelta(minutes=60),
+        published_at=as_utc(now_utc() - timedelta(minutes=60)),
     )
     db.add(post)
     db.commit()
@@ -330,7 +340,7 @@ def test_self_upvote_skips_existing_dedup_action(db, site):
         db, campaign, a2, action_type="upvote_self", status="pending",
         target_thing_id="t3_mine", dedup_key=f"upvote_self:{a2.id}:{post.id}",
     )
-    assert rc._plan_self_upvotes(db, campaign, [a1, a2], datetime.utcnow(), 3, 0, 23) == 0
+    assert rc._plan_self_upvotes(db, campaign, [a1, a2], now_utc(), 3, 0, 23) == 0
 
 
 # ============ 执行：claim / vote / 对账 ============
@@ -416,7 +426,7 @@ def test_execute_action_rate_limited_resets_to_pending(db, site):
     assert exc_info.value.retry_after >= 30
     refreshed = db.get(RedditCampaignAction, action.id)
     assert refreshed.status == "pending"
-    assert refreshed.planned_at is not None and refreshed.planned_at > datetime.utcnow()
+    assert refreshed.planned_at is not None and refreshed.planned_at > now_utc()
     assert "限流(429)" in refreshed.error_message
     assert db.query(RedditVoteLog).count() == 0
 
@@ -546,7 +556,7 @@ def test_tick_respects_daily_quota(db, site):
 def test_tick_ignores_out_of_range_campaign(db, site):
     acc = _account(db, site.id, "a1")
     _profile(db, site.id, acc.id)
-    today = datetime.utcnow().date()
+    today = now_bj().date()
     campaign = _campaign(
         db, site.id, daily_posts=1, content_mode="auto", account_ids=[acc.id],
         start_date=today + timedelta(days=5), end_date=today + timedelta(days=6),
@@ -572,8 +582,9 @@ def test_tick_skips_planning_when_window_passed(db, site):
     assert db.query(RedditCampaignAction).filter_by(campaign_id=campaign.id).count() == 0
 
 
-def test_tick_plans_into_free_slot_before_tail_action(db, site):
+def test_tick_plans_into_free_slot_before_tail_action(db, site, monkeypatch):
     """窗口尾部已有 pending 动作时，新动作排进其之前的空档，而不是被顶出窗口饿死。"""
+    monkeypatch.setattr(rc, "as_bj_naive", _bj_from_db)
     acc = _account(db, site.id, "a1")
     _profile(db, site.id, acc.id)
     campaign = _campaign(
@@ -581,7 +592,7 @@ def test_tick_plans_into_free_slot_before_tail_action(db, site):
         account_ids=[acc.id], active_hour_start=14, active_hour_end=16,
     )
     # 同账号已有 pending 动作占住窗口尾（16:50）→ 空档为 [14:00, 16:25]
-    _action(db, campaign, acc, planned_at=datetime(2026, 10, 9, 16, 50), dedup_key="u_tail")
+    _action(db, campaign, acc, planned_at=as_utc(datetime(2026, 10, 9, 16, 50)), dedup_key="u_tail")
     with _patch_generation_enqueue():
         stats = rc._tick_campaign(db, campaign, datetime(2026, 10, 9, 14, 0))
     assert stats["posts"] == 1
@@ -590,11 +601,13 @@ def test_tick_plans_into_free_slot_before_tail_action(db, site):
         .filter_by(campaign_id=campaign.id, action_type="post")
         .one()
     )
-    assert datetime(2026, 10, 9, 14, 0) <= post_action.planned_at <= datetime(2026, 10, 9, 16, 25)
+    # sqlite 读回为 UTC 墙钟 → 还原北京墙钟后再断言
+    assert datetime(2026, 10, 9, 14, 0) <= _bj_from_db(post_action.planned_at) <= datetime(2026, 10, 9, 16, 25)
 
 
-def test_tick_skips_when_window_slots_exhausted(db, site):
+def test_tick_skips_when_window_slots_exhausted(db, site, monkeypatch):
     """今日窗口空档被已排动作占满：不再排今天的配额（明天由明天 tick 补足）。"""
+    monkeypatch.setattr(rc, "as_bj_naive", _bj_from_db)
     acc = _account(db, site.id, "a1")
     _profile(db, site.id, acc.id)
     campaign = _campaign(
@@ -605,7 +618,7 @@ def test_tick_skips_when_window_slots_exhausted(db, site):
     for i, minutes in enumerate((14, 40, 70, 100, 130, 160)):
         _action(
             db, campaign, acc,
-            planned_at=datetime(2026, 10, 9, 14, 0) + timedelta(minutes=minutes),
+            planned_at=as_utc(datetime(2026, 10, 9, 14, 0) + timedelta(minutes=minutes)),
             dedup_key=f"fill{i}",
         )
     stats = rc._tick_campaign(db, campaign, datetime(2026, 10, 9, 14, 0))
@@ -621,7 +634,7 @@ def test_each_day_gets_fresh_quota_round(db, site):
     now = now_bj()
     _action(
         db, campaign, acc, action_type="post", status="done",
-        planned_at=now - timedelta(days=1), dedup_key="post:yesterday",
+        planned_at=as_utc(now - timedelta(days=1)), dedup_key="post:yesterday",
     )
     with _patch_generation_enqueue():
         stats = rc._tick_campaign(db, campaign, now)
@@ -691,7 +704,7 @@ def test_run_campaign_tick_auto_ends_expired(db, site):
     """end_date 已过的 running campaign 自动置 ended，不再计划动作。"""
     acc = _account(db, site.id, "a1")
     _profile(db, site.id, acc.id)
-    today = datetime.utcnow().date()
+    today = now_bj().date()
     campaign = _campaign(
         db, site.id, daily_posts=1, content_mode="auto", account_ids=[acc.id],
         start_date=today - timedelta(days=3), end_date=today - timedelta(days=2),
@@ -710,7 +723,7 @@ def test_publish_scan_skips_paused_campaign_content(db, site, monkeypatch):
     acc = _account(db, site.id, "a1")
     running = _campaign(db, site.id, name="run")
     paused = _campaign(db, site.id, name="paused", status="paused")
-    now = datetime.utcnow()
+    now = now_utc()
 
     def _post(campaign_id, title):
         return RedditPost(

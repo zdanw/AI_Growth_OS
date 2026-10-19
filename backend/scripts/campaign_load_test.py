@@ -133,11 +133,12 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
     )
     from app.models.social import SocialAccount
     from app.models.user import User
-    from app.core.timeutil import now_bj
+    from app.core.timeutil import now_bj, now_utc
 
     rng = random.Random(42)
     db = factory()
-    now = now_bj()
+    now = now_bj()  # 北京墙钟：仅用于日期语义（day_tag / start_date / end_date）
+    now_utc_ = now_utc()  # DB timestamptz 写入统一 aware UTC
     print(f"[seed] campaigns={n_campaigns} accounts={n_accounts} ...")
 
     user = User(email="load-test@example.com", hashed_password="x")
@@ -213,7 +214,7 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
         for j in range(30):
             acc = pool[j % len(pool)]
             st = rng.choices(["done", "failed", "skipped"], weights=[8, 1, 1])[0]
-            p = now - timedelta(days=rng.randint(1, 10), minutes=rng.randint(0, 600))
+            p = now_utc_ - timedelta(days=rng.randint(1, 10), minutes=rng.randint(0, 600))
             action_rows.append(
                 {
                     "campaign_id": cid,
@@ -234,7 +235,7 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
             )
         # 今日 pending：1 条 queued 帖子骨架（生成重投扫描对象 + 关联内容对账对象）
         a0 = pool[0]
-        pp = now + timedelta(minutes=rng.randint(40, 160))
+        pp = now_utc_ + timedelta(minutes=rng.randint(40, 160))
         action_rows.append(
             {
                 "campaign_id": cid,
@@ -246,8 +247,8 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
                 "dedup_key": f"post:{cid}:{a0}:{day_tag}",
                 "generation_status": "queued",
                 "config_version": 1,
-                "created_at": now,
-                "updated_at": now,
+                "created_at": now_utc_,
+                "updated_at": now_utc_,
             }
         )
         # 到期点赞（due_upvote / claim 场景对象）
@@ -259,14 +260,14 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
                 "account_id": a1,
                 "action_type": "upvote_related",
                 "status": "pending",
-                "planned_at": now - timedelta(minutes=5),
+                "planned_at": now_utc_ - timedelta(minutes=5),
                 "target_thing_id": f"t3_due{cid}",
                 "target_post_url": f"https://reddit.com/r/technology/t3_due{cid}",
                 "dedup_key": f"upvote:{a1}:t3_due{cid}",
                 "generation_status": "not_required",
                 "config_version": 1,
-                "created_at": now,
-                "updated_at": now,
+                "created_at": now_utc_,
+                "updated_at": now_utc_,
             }
         )
         # 关联内容（reconcile_campaign_actions 对象）：scheduled 状态等待发布
@@ -282,8 +283,8 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
                 "status": "scheduled",
                 "scheduled_at": pp,
                 "campaign_id": cid,
-                "created_at": now,
-                "updated_at": now,
+                "created_at": now_utc_,
+                "updated_at": now_utc_,
             }
         )
         # 已发布帖子（自赞补赞场景对象）：发布 90 分钟，处于补赞窗口内
@@ -299,10 +300,10 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
                 "body": "body",
                 "status": "posted",
                 "reddit_post_id": f"t3_self{cid}",
-                "published_at": now - timedelta(minutes=90),
+                "published_at": now_utc_ - timedelta(minutes=90),
                 "campaign_id": cid,
-                "created_at": now - timedelta(minutes=120),
-                "updated_at": now,
+                "created_at": now_utc_ - timedelta(minutes=120),
+                "updated_at": now_utc_,
             }
         )
         # 僵尸样本：前 30 个 campaign 各 1 条 executing + 租约过期
@@ -314,17 +315,17 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
                     "account_id": pool[2],
                     "action_type": "upvote_related",
                     "status": "executing",
-                    "planned_at": now - timedelta(minutes=20),
+                    "planned_at": now_utc_ - timedelta(minutes=20),
                     "target_thing_id": f"t3_ghost{cid}",
                     "dedup_key": f"upvote:{pool[2]}:t3_ghost{cid}",
                     "generation_status": "not_required",
                     "lease_owner": "ghost-worker",
                     "execution_lease_generation": 1,
                     "execution_attempt_count": 1,
-                    "lease_until": now - timedelta(minutes=10),
+                    "lease_until": now_utc_ - timedelta(minutes=10),
                     "config_version": 1,
-                    "created_at": now,
-                    "updated_at": now,
+                    "created_at": now_utc_,
+                    "updated_at": now_utc_,
                 }
             )
             special_exec.append(cid)
@@ -337,8 +338,8 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
                     "account_id": pool[0],
                     "action_type": "upvote_related",
                     "status": "reconciling",
-                    "planned_at": now - timedelta(minutes=30),
-                    "executed_at": now - timedelta(minutes=25),
+                    "planned_at": now_utc_ - timedelta(minutes=30),
+                    "executed_at": now_utc_ - timedelta(minutes=25),
                     "target_thing_id": f"t3_unc{cid}",
                     "dedup_key": f"upvote:{pool[0]}:t3_unc{cid}",
                     "generation_status": "not_required",
@@ -347,8 +348,8 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
                     "result_status": "unknown",
                     "last_error_code": "lease_expired_unknown",
                     "config_version": 1,
-                    "created_at": now,
-                    "updated_at": now,
+                    "created_at": now_utc_,
+                    "updated_at": now_utc_,
                 }
             )
             special_rec.append(cid)
@@ -385,8 +386,8 @@ def seed(factory, n_campaigns: int, n_accounts: int) -> None:
                 "attempt_no": 1,
                 "request_state": "request_pending",
                 "worker_id": "ghost-worker",
-                "created_at": now,
-                "updated_at": now,
+                "created_at": now_utc_,
+                "updated_at": now_utc_,
             }
         )
     if attempt_rows:  # 空列表会触发单行默认值 INSERT（NotNullViolation 陷阱）

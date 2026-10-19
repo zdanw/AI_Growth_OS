@@ -1,5 +1,5 @@
 from datetime import datetime
-from app.core.timeutil import now_bj
+from app.core.timeutil import now_utc
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, validates
@@ -28,13 +28,13 @@ class ZernioApiKey(Base):
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=now_bj,
+        default=now_utc,
         nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=now_bj,
-        onupdate=now_bj,
+        default=now_utc,
+        onupdate=now_utc,
         nullable=False,
     )
 

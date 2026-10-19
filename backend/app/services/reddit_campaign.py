@@ -21,7 +21,7 @@ import socket
 from datetime import datetime, timedelta
 from fastapi import HTTPException
 from app.core.config import settings
-from app.core.timeutil import as_bj_naive, from_epoch_bj, now_bj
+from app.core.timeutil import as_bj_naive, as_utc, from_epoch_bj, now_bj, now_utc
 from types import SimpleNamespace
 
 from sqlalchemy import and_, func, or_, text
@@ -174,12 +174,12 @@ def _plan_time(db: Session, account_id: int, now: datetime, hour_start: int, hou
                 RedditCampaignAction.account_id == account_id,
                 RedditCampaignAction.status.in_(("pending", "executing")),
                 RedditCampaignAction.planned_at.isnot(None),
-                RedditCampaignAction.planned_at >= start_t - gap,
-                RedditCampaignAction.planned_at <= end_t + gap,
+                RedditCampaignAction.planned_at >= as_utc(start_t - gap),
+                RedditCampaignAction.planned_at <= as_utc(end_t + gap),
             )
             .all()
         ]
-        # timestamptz 列在 Postgres 读回带 +08 tzinfo，统一转北京墙钟 naive 再比较
+        # timestamptz 读回带会话时区标签（aware，瞬间正确）：统一转北京墙钟 naive 再做窗口数学
         free = _free_intervals(start_t, end_t, busy, gap)
         if free:
             # 按空档长度加权选空档，再在空档内均匀取点
@@ -211,8 +211,8 @@ def _quota_used(db: Session, campaign_id: int, now: datetime) -> dict[str, int]:
             RedditCampaignAction.campaign_id == campaign_id,
             RedditCampaignAction.status != "skipped",
             RedditCampaignAction.planned_at.isnot(None),
-            RedditCampaignAction.planned_at >= day_start,
-            RedditCampaignAction.planned_at < day_start + timedelta(days=1),
+            RedditCampaignAction.planned_at >= as_utc(day_start),
+            RedditCampaignAction.planned_at < as_utc(day_start + timedelta(days=1)),
         )
         .group_by(RedditCampaignAction.action_type)
         .all()
@@ -414,7 +414,7 @@ def _create_campaign_post(
         account_id=account.id,
         action_type="post",
         status="pending",
-        planned_at=planned_at,
+        planned_at=as_utc(planned_at),
         dedup_key=dedup_key,
         generation_status="queued",
         config_version=campaign.config_version,
@@ -598,7 +598,7 @@ def _create_campaign_comment(
         status="pending",
         target_thing_id=thing_id,
         target_post_url=candidate.get("url") or "",
-        planned_at=planned_at,
+        planned_at=as_utc(planned_at),
         dedup_key=dedup_key,
         generation_status="queued",
         generation_context=json.dumps(context, ensure_ascii=False),
@@ -895,7 +895,7 @@ def _plan_related_upvotes(
             status="pending",
             target_thing_id=cand["thing_id"],
             target_post_url=cand["url"],
-            planned_at=planned_at,
+            planned_at=as_utc(planned_at),
             dedup_key=f"upvote:{voter.id}:{cand['thing_id']}",
             config_version=campaign.config_version,
         )
@@ -997,7 +997,7 @@ def _plan_self_upvotes(
                 status="pending",
                 target_thing_id=post.reddit_post_id,
                 target_post_url=post.reddit_permalink,
-                planned_at=planned_at,
+                planned_at=as_utc(planned_at),
                 dedup_key=dedup_key,
                 config_version=campaign.config_version,
             )
@@ -1011,7 +1011,7 @@ def _plan_self_upvotes(
 # ============ 对账与执行 ============
 def _finish_action(db: Session, action: RedditCampaignAction, status: str, *, error_message: str | None = None, skip_reason: str | None = None) -> None:
     """非租约路径（pending reconcile）的状态迁移守卫：条件 UPDATE，不用 ORM 读-改-写。"""
-    now = now_bj()
+    now = now_utc()
     db.execute(
         text(
             """
@@ -1088,7 +1088,7 @@ def reconcile_uncertain_actions(db: Session, limit: int = 50) -> dict:
         .limit(limit)
         .all()
     )
-    now = now_bj()
+    now = now_utc()
     for action in rows:
         gen = action.execution_lease_generation
         # 审计对准"最新一次执行尝试"：reconciling 期间代次可能已被恢复程序递增
@@ -1208,7 +1208,7 @@ def _finish_reconciling(
     attempt_no 缺省时自动对准最新一次执行尝试（代次失效协议下可能与当前
     execution_lease_generation 不相等）。
     """
-    now = now_bj()
+    now = now_utc()
     if attempt_no is None:
         row = db.execute(
             text(
@@ -1287,7 +1287,7 @@ def _respond_attempt(
             """
         ),
         {
-            "now": now_bj(),
+            "now": now_utc(),
             "ec": error_code,
             "em": (error_message[:500] if error_message else None),
             "ext": external_object_id,
@@ -1310,7 +1310,7 @@ def recover_stale_actions(db: Session, timeout_minutes: int = STALE_EXECUTING_MI
       并使旧执行代次失效：旧 worker 迟到返回无法再写权威终态，其真实响应只能
       进 attempt 审计（_audit_late_result），最终状态由对账流程裁决。
     """
-    now = now_bj()
+    now = now_utc()
     cutoff = now - timedelta(minutes=timeout_minutes)
     rows = db.execute(
         text(
@@ -1439,7 +1439,7 @@ def due_upvote_action_ids(db: Session, limit: int = 30) -> list[int]:
       replan_stale_due_actions 按账号间隔重排（积压恢复后排空防扎堆）；
     - 账号忙碌守卫：同账号间隔窗口内已有真实执行活动 → 本轮不发放。
     """
-    now = now_bj()
+    now = now_utc()
     rows = (
         db.query(RedditCampaignAction.id)
         .join(RedditCampaign, RedditCampaignAction.campaign_id == RedditCampaign.id)
@@ -1479,8 +1479,8 @@ def replan_stale_due_actions(db: Session) -> int:
             RedditCampaignAction.status == "pending",
             RedditCampaignAction.action_type.in_(_UPVOTE_TYPES),
             RedditCampaignAction.planned_at.isnot(None),
-            RedditCampaignAction.planned_at < now - timedelta(minutes=STALE_REPLAN_MINUTES),
-            (RedditCampaignAction.available_at.is_(None)) | (RedditCampaignAction.available_at <= now),
+            RedditCampaignAction.planned_at < as_utc(now - timedelta(minutes=STALE_REPLAN_MINUTES)),
+            (RedditCampaignAction.available_at.is_(None)) | (RedditCampaignAction.available_at <= as_utc(now)),
             RedditCampaign.status == "running",
         )
         .order_by(RedditCampaignAction.planned_at.asc())
@@ -1502,7 +1502,7 @@ def replan_stale_due_actions(db: Session) -> int:
         hour_end = int(campaign.active_hour_end or 0)
         # 同会话内先前重排的 planned_at 由 _plan_time 入口的显式 flush 纳入
         # 忙碌区间（SessionLocal autoflush=False，不能依赖隐式 autoflush）
-        action.planned_at = _plan_time(db, action.account_id, now, hour_start, hour_end)
+        action.planned_at = as_utc(_plan_time(db, action.account_id, now, hour_start, hour_end))
         action.available_at = None
         action.last_error_code = "stale_replanned"
         replanned += 1
@@ -1592,7 +1592,7 @@ def claim_action(
 ) -> int | None:
     """单条原子领取（保持接口）：成功返回本次执行租约代次，失败返回 None。"""
     wid = (worker_id or _worker_id())[:64]
-    now = now_bj()
+    now = now_utc()
     generation = _claim_execute(db, action_id, wid, now, lease_minutes)
     if generation is None:
         db.rollback()
@@ -1611,7 +1611,7 @@ def claim_due_actions_batch(
     已有真实活动（动作/帖子/评论）不领取，防积压排空背靠背执行。
     """
     wid = _worker_id()
-    now = now_bj()
+    now = now_utc()
     rows = db.execute(
         text(
             """
@@ -1671,7 +1671,7 @@ def _finish_executing(
     终态与 attempts 回写（responded 段）在同一数据库事务提交；旧 worker 迟到
     返回时代次不匹配 → 返回 False，其外部结果不得直接写状态（只能进对账）。
     """
-    now = now_bj()
+    now = now_utc()
     updated = db.execute(
         text(
             """
@@ -1724,7 +1724,7 @@ def _release_unstarted(
     defer_seconds 非空时同时把 available_at 前推（执行侧账号间隔兜底用），
     否则动作仍处于 due 状态会被立即重发，形成紧密循环。
     """
-    now = now_bj()
+    now = now_utc()
     params: dict = {"code": code, "now": now, "id": action_id, "gen": generation}
     defer_sql = ""
     if defer_seconds:
@@ -1770,7 +1770,7 @@ def _mark_request_started(db: Session, action_id: int, generation: int) -> bool:
               AND c.status = 'running'
             """
         ),
-        {"now": now_bj(), "id": action_id, "gen": generation},
+        {"now": now_utc(), "id": action_id, "gen": generation},
     ).rowcount
     db.commit()
     return updated == 1
@@ -1783,7 +1783,7 @@ def mark_action_reconciling(db: Session, action_id: int, generation: int | None 
     """
     gen_clause = "AND execution_lease_generation = :gen" if generation is not None else "AND TRUE"
     params: dict = {
-        "now": now_bj(),
+        "now": now_utc(),
         "id": action_id,
         "msg": (message or "外部请求结果未知，待对账")[:500],
     }
@@ -1859,7 +1859,7 @@ def revalidate_campaign_content_config(db: Session, kind: str, item_id: int) -> 
         )
         return True
     # 已失效 → 取消：内容标 rejected（发布链路不再领取），动作标 skipped 留审计
-    now = now_bj()
+    now = now_utc()
     content.status = "rejected"
     content.error_message = f"配置变更后已失效（{reason}），内容作废"
     content.updated_at = now
@@ -1888,7 +1888,7 @@ def _account_execution_busy(db: Session, account_id: int, exclude_action_id: int
     发布中。发放侧守卫（due_upvote_action_ids 等）与领取之间存在并发窗口，
     外部请求发出前以此为准最后一道校验。命中时调用方应顺延而非失败。
     """
-    cutoff = now_bj() - timedelta(minutes=MIN_ACTION_GAP_MINUTES)
+    cutoff = now_utc() - timedelta(minutes=MIN_ACTION_GAP_MINUTES)
     busy_action = (
         db.query(RedditCampaignAction.id)
         .filter(
@@ -2022,7 +2022,7 @@ def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: 
                     wait is not None
                     and action.execution_attempt_count < action.execution_max_attempts
                 ):
-                    now = now_bj()
+                    now = now_utc()
                     db.execute(
                         text(
                             """
@@ -2245,7 +2245,7 @@ def _claim_generate(
 
 def _settle_generation_budget_exhausted(db: Session, action_id: int) -> bool:
     """领取失败后的预算判定：生成尝试已达上限 → 置 failed 终态，防心跳无限投递。"""
-    now = now_bj()
+    now = now_utc()
     updated = db.execute(
         text(
             """
@@ -2278,7 +2278,7 @@ def _release_generation(
     available_at 退避，由心跳重投拾取。AI 生成是纯读外部 API（无外部副作用承诺），
     崩溃恢复直接重试安全——这是生成阶段无需 reconciling 的根本原因。
     """
-    now = now_bj()
+    now = now_utc()
     db.execute(
         text(
             """
@@ -2340,7 +2340,7 @@ def _fail_generation(
     message: str | None = None,
 ) -> None:
     """生成终态失败（业务拒绝/上下文缺失）：generation_status=failed + status=skipped。"""
-    now = now_bj()
+    now = now_utc()
     db.execute(
         text(
             """
@@ -2385,7 +2385,7 @@ def _mark_generation_request_started(db: Session, action_id: int, generation: in
               AND c.status = 'running'
             """
         ),
-        {"now": now_bj(), "id": action_id, "gen": generation},
+        {"now": now_utc(), "id": action_id, "gen": generation},
     ).rowcount
     db.commit()
     return updated == 1
@@ -2410,7 +2410,7 @@ def generate_action_content(db: Session, action_id: int, *, worker_id: str | Non
     单个短事务内原子提交（阶段 1 P0-1 原则延续）。
     """
     wid = (worker_id or _worker_id())[:64]
-    now = now_bj()
+    now = now_utc()
     generation = _claim_generate(db, action_id, wid, now, GENERATION_LEASE_MINUTES)
     if generation is None:
         db.rollback()
@@ -2635,7 +2635,7 @@ def _generate_post_for_action(
         post.status = "pending_review"
     elif campaign.content_mode == "auto":
         post.status = "approved"
-        post.scheduled_at = action.planned_at or now_bj()
+        post.scheduled_at = action.planned_at or now_utc()
     else:
         post.status = "pending_review"
     db.add(post)
@@ -2656,7 +2656,7 @@ def _generate_post_for_action(
             "pid": post.id,
             "st": action_status,
             "skip": blocked_reason,
-            "now": now_bj(),
+            "now": now_utc(),
             "id": action.id,
             "gen": generation,
         },
@@ -2750,7 +2750,7 @@ def _generate_comment_for_action(
             skip_reason = "ai_detected_rewrite_failed"
         elif report.ok:
             comment.status = "approved"
-            comment.scheduled_at = action.planned_at or now_bj()
+            comment.scheduled_at = action.planned_at or now_utc()
             action_status = "pending"
         else:
             comment.status = "pending_review"  # 风控不过：留待审人工兜底
@@ -2777,7 +2777,7 @@ def _generate_comment_for_action(
             "cid": comment.id,
             "st": action_status,
             "skip": skip_reason,
-            "now": now_bj(),
+            "now": now_utc(),
             "id": action.id,
             "gen": generation,
         },
@@ -2812,7 +2812,7 @@ def requeue_stale_generation_actions(db: Session, limit: int = 20) -> int:
     （暂停即停，resume 后 available_at 已过自然重投）。消息丢失（骨架已落库
     但投递失败/worker 丢弃）由此兜底——这正是心跳存在的意义。
     """
-    now = now_bj()
+    now = now_utc()
     # 短窗口滚动规划：窗口外的骨架暂不生成（心跳到点自然拾取），减少作废浪费
     lead = settings.CAMPAIGN_GENERATION_LEAD_MINUTES
     gen_cutoff = now + timedelta(minutes=lead) if lead > 0 else None
@@ -3105,7 +3105,7 @@ def run_campaign_tick(db: Session) -> dict:
         try:
             stats = _tick_campaign(db, campaign, now)
             # last_tick_at 提交放在 try 内：campaign 可能被 API 并发删除（0 行匹配 → StaleDataError）
-            campaign.last_tick_at = now
+            campaign.last_tick_at = as_utc(now)
             db.commit()
         except Exception:  # noqa: BLE001 — 单 campaign 失败不阻断其他
             db.rollback()
@@ -3165,7 +3165,7 @@ def cleanup_expired_campaign_data(
       executing/pending/reconciling 属活跃状态，永不清理。
     保留天数 ≤0 表示永久保留。先删 attempts（短保留期），再删 actions。
     """
-    now = now_bj()
+    now = now_utc()
     result = {"attempts_deleted": 0, "actions_deleted": 0}
     if attempt_retention_days > 0:
         cutoff = now - timedelta(days=attempt_retention_days)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from app.core.timeutil import now_bj
+from app.core.timeutil import now_utc
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import text
@@ -75,7 +75,7 @@ def get_trends(
     ctx: SiteContext = Depends(get_site_context),
 ):
     ids = [int(x) for x in keyword_ids.split(",") if x.strip()]
-    start = now_bj() - timedelta(days=days)
+    start = now_utc() - timedelta(days=days)
     valid_ids = {
         k.id
         for k in db.query(Keyword.id)

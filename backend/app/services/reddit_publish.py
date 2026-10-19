@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from app.core.timeutil import now_bj
+from app.core.timeutil import now_utc
 
 from sqlalchemy.orm import Session
 
@@ -43,7 +43,7 @@ def _repair_posted_post(db: Session, post: RedditPost) -> RedditPost:
         post.status = "posted"
         changed = True
     if post.published_at is None:
-        post.published_at = now_bj()
+        post.published_at = now_utc()
         changed = True
     if post.error_message is not None:
         post.error_message = None
@@ -60,7 +60,7 @@ def _repair_posted_comment(db: Session, comment: RedditComment) -> RedditComment
         comment.status = "posted"
         changed = True
     if comment.published_at is None:
-        comment.published_at = now_bj()
+        comment.published_at = now_utc()
         changed = True
     if comment.error_message is not None:
         comment.error_message = None
@@ -83,7 +83,7 @@ def _claim_post(db: Session, post_id: int) -> bool:
         .update(
             {
                 "status": "posting",
-                "updated_at": now_bj(),
+                "updated_at": now_utc(),
             },
             synchronize_session="fetch",
         )
@@ -103,7 +103,7 @@ def _claim_comment(db: Session, comment_id: int) -> bool:
         .update(
             {
                 "status": "posting",
-                "updated_at": now_bj(),
+                "updated_at": now_utc(),
             },
             synchronize_session="fetch",
         )
@@ -167,7 +167,7 @@ def publish_post_now(
         if permalink and not permalink.startswith("http"):
             permalink = f"https://www.reddit.com{permalink}"
         post.reddit_permalink = permalink or None
-        post.published_at = now_bj()
+        post.published_at = now_utc()
         post.error_message = None
         post.scheduled_at = None
     except RedditApiError as exc:
@@ -183,7 +183,7 @@ def publish_post_now(
         if wait is not None and attempt < _PUBLISH_AUTO_RETRIES:
             # 回 approved + scheduled_at 前移：Celery retry 与定时扫描双保险
             post.status = "approved"
-            post.scheduled_at = now_bj() + timedelta(seconds=wait)
+            post.scheduled_at = now_utc() + timedelta(seconds=wait)
             post.error_message = (
                 f"限流({exc.status_code})，{wait}s 后自动重试"
                 f"（第 {attempt + 1}/{_PUBLISH_AUTO_RETRIES} 次）：{str(exc)[:300]}"
@@ -252,7 +252,7 @@ def publish_comment_now(
         result = client.submit_comment(comment.target_thing_id, comment.body, comment.subreddit)
         comment.status = "posted"
         comment.reddit_comment_id = result.get("name") or result.get("id")
-        comment.published_at = now_bj()
+        comment.published_at = now_utc()
         comment.error_message = None
         comment.scheduled_at = None
     except RedditApiError as exc:
@@ -268,7 +268,7 @@ def publish_comment_now(
         if wait is not None and attempt < _PUBLISH_AUTO_RETRIES:
             # 回 approved + scheduled_at 前移：Celery retry 与定时扫描双保险
             comment.status = "approved"
-            comment.scheduled_at = now_bj() + timedelta(seconds=wait)
+            comment.scheduled_at = now_utc() + timedelta(seconds=wait)
             comment.error_message = (
                 f"限流({exc.status_code})，{wait}s 后自动重试"
                 f"（第 {attempt + 1}/{_PUBLISH_AUTO_RETRIES} 次）：{str(exc)[:300]}"
@@ -303,7 +303,7 @@ def force_fail_post(
         raise ValueError("仅发布中（posting）的任务可强制失败")
     post.status = "failed"
     post.error_message = reason
-    post.updated_at = now_bj()
+    post.updated_at = now_utc()
     db.commit()
     db.refresh(post)
     return post
@@ -322,7 +322,7 @@ def force_fail_comment(
         raise ValueError("仅发布中（posting）的任务可强制失败")
     comment.status = "failed"
     comment.error_message = reason
-    comment.updated_at = now_bj()
+    comment.updated_at = now_utc()
     db.commit()
     db.refresh(comment)
     return comment
@@ -330,7 +330,7 @@ def force_fail_comment(
 
 def recover_stale_posting(db: Session, *, timeout_minutes: int = _DEFAULT_STALE_MINUTES) -> int:
     """将超时仍无外部 ID 的 posting 回收为 failed。返回回收条数。"""
-    cutoff = now_bj() - timedelta(minutes=timeout_minutes)
+    cutoff = now_utc() - timedelta(minutes=timeout_minutes)
     recovered = 0
 
     posts = (
@@ -345,7 +345,7 @@ def recover_stale_posting(db: Session, *, timeout_minutes: int = _DEFAULT_STALE_
     for post in posts:
         post.status = "failed"
         post.error_message = _STALE_MSG
-        post.updated_at = now_bj()
+        post.updated_at = now_utc()
         recovered += 1
 
     comments = (
@@ -360,7 +360,7 @@ def recover_stale_posting(db: Session, *, timeout_minutes: int = _DEFAULT_STALE_
     for comment in comments:
         comment.status = "failed"
         comment.error_message = _STALE_MSG
-        comment.updated_at = now_bj()
+        comment.updated_at = now_utc()
         recovered += 1
 
     if recovered:

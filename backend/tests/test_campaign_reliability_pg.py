@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import Base
-from app.core.timeutil import now_bj
+from app.core.timeutil import as_utc, now_bj, now_utc
 import app.models  # noqa: F401 — 导入完整模型注册表（FK 依赖全量建表）
 from app.models.client_site import ClientSite
 from app.models.reddit import (
@@ -176,7 +176,7 @@ def _action(
         account_id=account.id,
         action_type="upvote_related",
         status="pending",
-        planned_at=now_bj() - timedelta(minutes=5),
+        planned_at=as_utc(now_bj() - timedelta(minutes=5)),
         target_thing_id=thing_id,
         dedup_key=f"upvote:{account.id}:{thing_id}",
     )
@@ -246,7 +246,7 @@ def test_pg_recover_lease_expired_request_not_sent(db, site):
         text(
             "UPDATE reddit_campaign_actions SET lease_until = :past WHERE id = :id"
         ),
-        {"past": now_bj() - timedelta(minutes=1), "id": action.id},
+        {"past": as_utc(now_bj() - timedelta(minutes=1)), "id": action.id},
     )
     db.commit()
     counts = rc.recover_stale_actions(db)
@@ -281,7 +281,7 @@ def test_pg_recover_unsent_budget_exhausted_fails(db, site):
             "UPDATE reddit_campaign_actions SET lease_until = :past, "
             "execution_attempt_count = execution_max_attempts + 1 WHERE id = :id"
         ),
-        {"past": now_bj() - timedelta(minutes=1), "id": action.id},
+        {"past": as_utc(now_bj() - timedelta(minutes=1)), "id": action.id},
     )
     db.commit()
     counts = rc.recover_stale_actions(db)
@@ -305,7 +305,7 @@ def test_pg_recover_request_sent_goes_reconciling_then_needs_review(db, site):
     # 强杀点：请求已发出，响应永远没有回写
     db.execute(
         text("UPDATE reddit_campaign_actions SET lease_until = :past WHERE id = :id"),
-        {"past": now_bj() - timedelta(minutes=1), "id": action.id},
+        {"past": as_utc(now_bj() - timedelta(minutes=1)), "id": action.id},
     )
     db.commit()
     counts = rc.recover_stale_actions(db)
@@ -472,19 +472,19 @@ def test_pg_generation_claim_single_winner(db, site):
         account_id=acc.id,
         action_type="post",
         status="pending",
-        planned_at=now_bj(),
+        planned_at=as_utc(now_bj()),
         dedup_key=f"post:{campaign.id}:{acc.id}:{now_bj():%Y%m%d}",
         generation_status="queued",
     )
     db.add(action)
     db.commit()
 
-    gen_a = rc._claim_generate(db, action.id, "gen-worker-A", now_bj(), 20)
+    gen_a = rc._claim_generate(db, action.id, "gen-worker-A", now_utc(), 20)
     assert gen_a == 1
     db.expire_all()
     assert db.get(RedditCampaignAction, action.id).generation_status == "generating"
     # 有效租约内重复投递 → 不可领取（not_claimable）
-    assert rc._claim_generate(db, action.id, "gen-worker-B", now_bj(), 20) is None
+    assert rc._claim_generate(db, action.id, "gen-worker-B", now_utc(), 20) is None
     # attempts 预写
     attempt = (
         db.query(RedditCampaignActionAttempt)
@@ -508,7 +508,7 @@ def test_pg_generation_complete_atomic_writeback(db, site, monkeypatch):
         account_id=acc.id,
         action_type="post",
         status="pending",
-        planned_at=now_bj(),
+        planned_at=as_utc(now_bj()),
         dedup_key=f"post:{campaign.id}:{acc.id}:{now_bj():%Y%m%d}",
         generation_status="queued",
     )
@@ -573,7 +573,7 @@ def test_pg_generation_failure_returns_to_queue(db, site, monkeypatch):
         account_id=acc.id,
         action_type="post",
         status="pending",
-        planned_at=now_bj(),
+        planned_at=as_utc(now_bj()),
         dedup_key=f"post:{campaign.id}:{acc.id}:{now_bj():%Y%m%d}",
         generation_status="queued",
     )
@@ -635,7 +635,7 @@ def test_pg_generation_stale_gate_skips_ai_call(db, site, monkeypatch):
         account_id=acc.id,
         action_type="post",
         status="pending",
-        planned_at=now_bj(),
+        planned_at=as_utc(now_bj()),
         dedup_key=f"post:{campaign.id}:{acc.id}:{now_bj():%Y%m%d}",
         generation_status="queued",
     )
@@ -681,17 +681,17 @@ def test_pg_heartbeat_requeue_picks_up_lost_message(db, site, monkeypatch):
     # ① 消息丢失：骨架 queued 落库但投递失败 → 心跳拾取
     lost = RedditCampaignAction(
         campaign_id=campaign.id, site_id=campaign.site_id, account_id=acc.id,
-        action_type="post", status="pending", planned_at=now_bj(),
+        action_type="post", status="pending", planned_at=as_utc(now_bj()),
         dedup_key="post:lost", generation_status="queued",
     )
     db.add(lost)
     # ② 生成 worker 崩溃：generating 租约过期 → 原子失效回 queued 再重投
     crashed = RedditCampaignAction(
         campaign_id=campaign.id, site_id=campaign.site_id, account_id=acc.id,
-        action_type="comment", status="pending", planned_at=now_bj(),
+        action_type="comment", status="pending", planned_at=as_utc(now_bj()),
         dedup_key="comment:crashed", generation_status="generating",
         generation_lease_generation=1, generation_attempt_count=1,
-        lease_owner="dead-gen-worker", lease_until=now_bj() - timedelta(minutes=1),
+        lease_owner="dead-gen-worker", lease_until=as_utc(now_bj() - timedelta(minutes=1)),
     )
     db.add(crashed)
     db.flush()
@@ -699,7 +699,7 @@ def test_pg_heartbeat_requeue_picks_up_lost_message(db, site, monkeypatch):
     db.add(RedditCampaignActionAttempt(
         action_id=crashed.id, phase="generation", attempt_no=1,
         request_state="request_pending", worker_id="dead-gen-worker",
-        request_started_at=now_bj() - timedelta(minutes=2),
+        request_started_at=as_utc(now_bj() - timedelta(minutes=2)),
     ))
     # ③ 暂停 campaign 的骨架 → 不重投（暂停即停，独立 campaign 置 paused）
     paused_campaign = _campaign(db, site.id)
@@ -707,7 +707,7 @@ def test_pg_heartbeat_requeue_picks_up_lost_message(db, site, monkeypatch):
     db.commit()
     paused = RedditCampaignAction(
         campaign_id=paused_campaign.id, site_id=campaign.site_id, account_id=acc.id,
-        action_type="post", status="pending", planned_at=now_bj(),
+        action_type="post", status="pending", planned_at=as_utc(now_bj()),
         dedup_key="post:paused", generation_status="queued",
     )
     db.add(paused)

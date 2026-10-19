@@ -5,7 +5,7 @@ from typing import Optional
 
 import logging
 
-from app.core.timeutil import as_bj_naive, now_bj
+from app.core.timeutil import as_bj_naive, as_utc, now_bj, now_utc
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import RedirectResponse
@@ -917,7 +917,7 @@ def approve_post(
         if action and action.planned_at:
             planned = as_bj_naive(action.planned_at)
             # 计划时间已过：立即发布兜底，避免 approved 且无定时内容被发布扫描遗漏
-            post.scheduled_at = planned if planned > now_bj() else now_bj()
+            post.scheduled_at = as_utc(planned) if planned > now_bj() else now_utc()
     db.commit()
     db.refresh(post)
     if post.campaign_id:
@@ -1013,7 +1013,7 @@ def schedule_post(
     scheduled = as_bj_naive(payload.scheduled_at)
     if scheduled <= now_bj():
         raise HTTPException(status_code=400, detail="定时时间必须晚于当前时间")
-    post.scheduled_at = scheduled
+    post.scheduled_at = as_utc(scheduled)
     db.commit()
     db.refresh(post)
     return _fill_post_out(post)
@@ -1325,7 +1325,7 @@ def approve_comment(
         if action and action.planned_at:
             planned = as_bj_naive(action.planned_at)
             # 计划时间已过：立即发布兜底，避免 approved 且无定时内容被发布扫描遗漏
-            comment.scheduled_at = planned if planned > now_bj() else now_bj()
+            comment.scheduled_at = as_utc(planned) if planned > now_bj() else now_utc()
     db.commit()
     db.refresh(comment)
     if comment.campaign_id:
@@ -1439,7 +1439,7 @@ def schedule_comment(
     scheduled = as_bj_naive(payload.scheduled_at)
     if scheduled <= now_bj():
         raise HTTPException(status_code=400, detail="定时时间必须晚于当前时间")
-    comment.scheduled_at = scheduled
+    comment.scheduled_at = as_utc(scheduled)
     db.commit()
     db.refresh(comment)
     return _fill_comment_out(db, comment)
@@ -1625,7 +1625,7 @@ def discover_search(
 
 def _remaining_comment_slots(db: Session, site_id: int, account_id: int) -> int:
     profile = get_or_create_profile(db, site_id, account_id)
-    day_start = now_bj().replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start = as_utc(now_bj().replace(hour=0, minute=0, second=0, microsecond=0))
     used = (
         db.query(RedditComment)
         .filter(
@@ -2317,7 +2317,7 @@ def sync_post_metrics(
                 post_id=post.id,
                 score=int(match.get("score", 0)),
                 num_comments=int(match.get("num_comments", 0)),
-                synced_at=now_bj(),
+                synced_at=now_utc(),
             )
         )
         db.commit()
@@ -2335,8 +2335,8 @@ def reddit_overview(
     db: Session = Depends(get_db),
     ctx: SiteContext = Depends(get_site_context),
 ) -> RedditOverviewOut:
-    day_start = now_bj().replace(hour=0, minute=0, second=0, microsecond=0)
-    week_ago = now_bj() - timedelta(days=7)
+    day_start = as_utc(now_bj().replace(hour=0, minute=0, second=0, microsecond=0))
+    week_ago = as_utc(now_bj() - timedelta(days=7))
 
     def _count(model, *conditions):
         return db.query(model).filter(*conditions).count()
@@ -2630,7 +2630,7 @@ def pause_automation_campaign(
               AND cancel_requested_at IS NULL
             """
         ),
-        {"now": now_bj(), "cid": campaign.id},
+        {"now": now_utc(), "cid": campaign.id},
     )
     db.commit()
     db.refresh(campaign)
@@ -2791,7 +2791,7 @@ def _retry_one_action(db: Session, ctx: SiteContext, action_id: int) -> tuple[bo
         return False, "仅失败或需人工处理（needs_review）的动作可重试"
 
     was_review = action.status == "needs_review"
-    now = now_bj()
+    now = now_utc()
     # 状态迁移守卫语义：释放旧租约字段，代次保持单调（fencing 依据），审计字段留痕
     action.status = "pending"
     action.error_message = None
@@ -2886,7 +2886,7 @@ def campaign_daily_report(
         day = datetime.strptime(date, "%Y-%m-%d").date() if date else now_bj().date()
     except ValueError:
         raise HTTPException(status_code=400, detail="日期格式应为 YYYY-MM-DD")
-    day_start = datetime(day.year, day.month, day.day)
+    day_start = as_utc(datetime(day.year, day.month, day.day))
     rows = (
         db.query(
             RedditCampaignAction.status,

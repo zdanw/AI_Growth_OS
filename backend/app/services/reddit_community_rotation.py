@@ -21,7 +21,7 @@ from datetime import timedelta
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.timeutil import as_bj_naive, now_bj
+from app.core.timeutil import as_bj_naive, as_utc, now_bj
 from app.models.reddit import (
     RedditComment,
     RedditCommunity,
@@ -105,7 +105,7 @@ def content_performance_weights(
     score_col = getattr(RedditPost, field, None)
     if score_col is None:
         return {k: 1.0 for k in keys}
-    cutoff = now_bj() - timedelta(days=CONTENT_FEEDBACK_LOOKBACK_DAYS)
+    cutoff = as_utc(now_bj() - timedelta(days=CONTENT_FEEDBACK_LOOKBACK_DAYS))
     rows = (
         db.query(score_col, RedditPost.id, RedditPostMetric.score)
         .join(RedditPostMetric, RedditPostMetric.post_id == RedditPost.id)
@@ -289,14 +289,14 @@ def record_activity(
                     site_id=site_id,
                     account_id=account_id,
                     subreddit=name,
-                    last_action_at=when,
+                    last_action_at=as_utc(when),
                     action_count_7d=1,
                     action_count_30d=1,
                     recent_angles=angles,
                 )
             )
         else:
-            row.last_action_at = when
+            row.last_action_at = as_utc(when)
             row.action_count_7d = int(row.action_count_7d or 0) + 1
             row.action_count_30d = int(row.action_count_30d or 0) + 1
             if angle in ANGLE_LIBRARY:
@@ -317,7 +317,7 @@ def _today_count(db: Session, account_id: int, subreddit: str, now) -> int:
         .filter(
             RedditPost.account_id == account_id,
             func.lower(RedditPost.subreddit) == name.lower(),
-            RedditPost.created_at >= day,
+            RedditPost.created_at >= as_utc(day),
         )
         .scalar()
     )
@@ -326,7 +326,7 @@ def _today_count(db: Session, account_id: int, subreddit: str, now) -> int:
         .filter(
             RedditComment.account_id == account_id,
             func.lower(RedditComment.subreddit) == name.lower(),
-            RedditComment.created_at >= day,
+            RedditComment.created_at >= as_utc(day),
         )
         .scalar()
     )
@@ -453,7 +453,7 @@ def note_community_feedback(
         db.add(row)
     row.penalty = float(row.penalty or 0.0) + float(penalty)
     if cooldown_days > 0:
-        row.cooldown_until = when + timedelta(days=cooldown_days)
+        row.cooldown_until = as_utc(when + timedelta(days=cooldown_days))
     db.commit()
 
 
@@ -486,7 +486,7 @@ def apply_feedback_calibration(
         .join(RedditPostMetric, RedditPostMetric.post_id == RedditPost.id)
         .filter(
             RedditPost.site_id == site_id,
-            RedditPostMetric.synced_at >= now_n - timedelta(days=lookback_days),
+            RedditPostMetric.synced_at >= as_utc(now_n - timedelta(days=lookback_days)),
         )
         .order_by(RedditPostMetric.synced_at.asc(), RedditPostMetric.id.asc())
         .all()

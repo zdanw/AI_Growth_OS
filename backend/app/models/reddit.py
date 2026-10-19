@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from app.core.timeutil import now_bj
+from app.core.timeutil import now_utc
 
 import sqlalchemy as sa
 from sqlalchemy import (
@@ -65,10 +65,10 @@ class RedditPost(Base):
         Integer, ForeignKey("reddit_campaigns.id", ondelete="SET NULL"), nullable=True, index=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )
 
     __table_args__ = (Index("ix_reddit_posts_status_scheduled", "status", "scheduled_at"),)
@@ -118,10 +118,10 @@ class RedditComment(Base):
         Integer, ForeignKey("reddit_campaigns.id", ondelete="SET NULL"), nullable=True, index=True
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )
 
     __table_args__ = (Index("ix_reddit_comments_status_scheduled", "status", "scheduled_at"),)
@@ -159,10 +159,10 @@ class RedditAccountProfile(Base):
     last_warning_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     karma_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )
 
     account: Mapped["SocialAccount"] = relationship("SocialAccount")
@@ -209,10 +209,10 @@ class RedditCommunity(Base):
     activity_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     verify_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )
 
 
@@ -235,10 +235,10 @@ class RedditBrand(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )
 
     products: Mapped[list["RedditProduct"]] = relationship(
@@ -261,10 +261,10 @@ class RedditProduct(Base):
     talking_points: Mapped[list | None] = mapped_column(JSON, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )
 
     brand: Mapped["RedditBrand"] = relationship("RedditBrand", back_populates="products")
@@ -292,7 +292,7 @@ class RedditProductKeyword(Base):
     )
     keyword: Mapped[str] = mapped_column(String(200), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
 
     product: Mapped["RedditProduct"] = relationship("RedditProduct", back_populates="keyword_rows")
@@ -314,7 +314,7 @@ class RedditPostMetric(Base):
     num_comments: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     upvote_ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
     synced_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
 
     post: Mapped["RedditPost"] = relationship("RedditPost", back_populates="metrics")
@@ -362,10 +362,10 @@ class RedditCampaign(Base):
     config_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     last_tick_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )
 
 
@@ -479,10 +479,10 @@ class RedditCampaignAction(Base):
     # keyword} 随骨架持久化，generation 队列任务免重复抓取；帖子上下文全可重推导，为空
     generation_context: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )
 
 
@@ -519,10 +519,10 @@ class RedditCampaignActionAttempt(Base):
     external_object_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     result_summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )
 
 
@@ -555,7 +555,7 @@ class RedditVoteLog(Base):
     )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
 
 
@@ -591,8 +591,8 @@ class RedditCommunityActivity(Base):
     # 最近使用的叙事角度（最近优先，最多 8 个）
     recent_angles: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=now_bj, onupdate=now_bj, nullable=False
+        DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False
     )

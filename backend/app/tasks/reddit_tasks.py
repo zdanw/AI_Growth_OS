@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from app.core.timeutil import as_bj_naive, now_bj
+from app.core.timeutil import as_utc, now_utc
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import and_, or_, text
@@ -78,7 +78,7 @@ def schedule_publish(db: Session, kind: str, item_id: int, task, run_at) -> bool
     """
     if _ai_recheck_blocks(db, kind=kind, item_id=item_id):
         return False
-    delay = max(0.0, (as_bj_naive(run_at) - now_bj()).total_seconds())
+    delay = max(0.0, (as_utc(run_at) - now_utc()).total_seconds())
     r = get_redis()
     key = f"enqueue:reddit:publish:{kind}:{item_id}"
     if not r.set(key, "1", nx=True, ex=int(delay) + _ENQUEUE_TTL_SEC):
@@ -292,7 +292,7 @@ def publish_scheduled_reddit_content() -> dict:
     skipped_posts = 0
     skipped_comments = 0
     try:
-        now = now_bj()
+        now = now_utc()
         # campaign 内容仅在其 campaign 处于 running 且生成已完成（generation ready）时
         # 发放（暂停/结束/生成中即停）；普通内容（campaign_id 为空）不受影响。
         # 关联条件按业务 ID（post_id/comment_id）：同一内容只挂一条骨架动作。
@@ -401,7 +401,7 @@ def sync_reddit_post_metrics(days: int = 30) -> dict:
     missing = 0
     errors = 0
     try:
-        cutoff = now_bj() - timedelta(days=days)
+        cutoff = now_utc() - timedelta(days=days)
         posts = (
             db.query(RedditPost)
             .filter(
@@ -454,7 +454,7 @@ def sync_reddit_post_metrics(days: int = 30) -> dict:
                     post_id=post.id,
                     score=score,
                     num_comments=int(item.get("num_comments") or 0),
-                    synced_at=now_bj(),
+                    synced_at=now_utc(),
                 )
             )
             synced += 1
@@ -482,7 +482,7 @@ def reddit_account_health_check(min_posts: int = 3) -> dict:
     warned = 0
     recovered = 0
     try:
-        week_ago = now_bj() - timedelta(days=7)
+        week_ago = now_utc() - timedelta(days=7)
         profiles = db.query(RedditAccountProfile).all()
         for profile in profiles:
             usage = get_account_daily_usage(db, profile.account_id)

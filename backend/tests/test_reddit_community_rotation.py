@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import Base
-from app.core.timeutil import now_bj
+from app.core.timeutil import as_utc, now_bj
 from app.models.client_site import ClientSite
 from app.models.reddit import (
     RedditBrand,
@@ -133,7 +133,7 @@ def test_select_subreddit_skips_cooldown(db):
     acc = _acc(db)
     rot.record_activity(db, site_id=1, account_id=acc.id, subreddit="alpha")
     row = rot._activity_row(db, acc.id, "alpha")
-    row.cooldown_until = now_bj() + timedelta(days=2)
+    row.cooldown_until = as_utc(now_bj() + timedelta(days=2))
     db.commit()
     picked = rot.select_subreddit(db, account_id=acc.id, candidates=["alpha", "beta"])
     assert picked == "beta"
@@ -143,7 +143,7 @@ def test_select_subreddit_fallback_when_all_cooling(db):
     acc = _acc(db)
     for name in ("alpha", "beta"):
         rot.record_activity(db, site_id=1, account_id=acc.id, subreddit=name)
-        rot._activity_row(db, acc.id, name).cooldown_until = now_bj() + timedelta(days=2)
+        rot._activity_row(db, acc.id, name).cooldown_until = as_utc(now_bj() + timedelta(days=2))
     db.commit()
     picked = rot.select_subreddit(db, account_id=acc.id, candidates=["alpha", "beta"])
     assert picked in {"alpha", "beta"}  # 宁可重复也不停摆
@@ -153,7 +153,7 @@ def test_select_subreddit_avoids_last_community(db):
     acc = _acc(db)
     rot.record_activity(db, site_id=1, account_id=acc.id, subreddit="beta")
     rot.record_activity(
-        db, site_id=1, account_id=acc.id, subreddit="alpha", at=now_bj() + timedelta(minutes=5)
+        db, site_id=1, account_id=acc.id, subreddit="alpha", at=as_utc(now_bj() + timedelta(minutes=5))
     )
     assert rot.last_subreddit(db, acc.id) == "alpha"
     picked = rot.select_subreddit(db, account_id=acc.id, candidates=["alpha", "beta"])
@@ -288,7 +288,7 @@ def _content_post(db, acc, post_type, angle, scores):
     post = RedditPost(
         site_id=1, account_id=acc.id, post_type=post_type, subreddit="alpha",
         keyword="", title="t", body="b", content_intent="casual",
-        narrative_angle=angle, status="posted", published_at=now_bj(),
+        narrative_angle=angle, status="posted", published_at=as_utc(now_bj()),
     )
     db.add(post)
     db.commit()

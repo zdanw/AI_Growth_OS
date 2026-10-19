@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import Base
-from app.core.timeutil import now_bj
+from app.core.timeutil import as_utc, now_bj
 from app.models.client_site import ClientSite
 from app.models.reddit import (
     RedditCampaign,
@@ -99,7 +99,7 @@ def _action(db, campaign, account, **kwargs):
         account_id=account.id,
         action_type="upvote_related",
         status="pending",
-        planned_at=now_bj(),
+        planned_at=as_utc(now_bj()),
         dedup_key=f"upvote:{account.id}:t3_x{next(_dedup_seq)}",
         config_version=campaign.config_version,
     )
@@ -115,7 +115,7 @@ def _action(db, campaign, account, **kwargs):
 def test_cleanup_deletes_old_terminal_actions_and_old_attempts(db, site):
     acc = _account(db, site.id, "a1")
     campaign = _campaign(db, site.id, account_ids=[acc.id])
-    old = now_bj() - timedelta(days=400)
+    old = as_utc(now_bj() - timedelta(days=400))
     stale = _action(db, campaign, acc, status="done", created_at=old)
     db.execute(
         RedditCampaignAction.__table__.update()
@@ -141,7 +141,7 @@ def test_cleanup_keeps_attempts_of_unresolved_actions(db, site):
     needs_review 等未结案动作的审计保留至动作落定（人工结案后正常按龄清理）。"""
     acc = _account(db, site.id, "a1")
     campaign = _campaign(db, site.id, account_ids=[acc.id])
-    old = now_bj() - timedelta(days=200)
+    old = as_utc(now_bj() - timedelta(days=200))
     done_action = _action(db, campaign, acc, status="done", dedup_key="upvote:t3_done1")
     review_action = _action(db, campaign, acc, status="needs_review", dedup_key="upvote:t3_rev1")
     done_attempt = RedditCampaignActionAttempt(
@@ -165,7 +165,7 @@ def test_cleanup_keeps_attempts_of_unresolved_actions(db, site):
 def test_cleanup_zero_retention_keeps_everything(db, site):
     acc = _account(db, site.id, "a1")
     campaign = _campaign(db, site.id, account_ids=[acc.id])
-    _action(db, campaign, acc, status="failed", created_at=now_bj() - timedelta(days=900))
+    _action(db, campaign, acc, status="failed", created_at=as_utc(now_bj() - timedelta(days=900)))
     result = rc.cleanup_expired_campaign_data(db, action_retention_days=0, attempt_retention_days=0)
     assert result == {"attempts_deleted": 0, "actions_deleted": 0}
     assert db.query(RedditCampaignAction).count() == 1
@@ -269,11 +269,11 @@ def test_requeue_skips_out_of_window_actions(db, site, monkeypatch):
     campaign = _campaign(db, site.id, account_ids=[acc.id])
     far = _action(
         db, campaign, acc, action_type="post", generation_status="queued",
-        planned_at=now_bj() + timedelta(hours=10),
+        planned_at=as_utc(now_bj() + timedelta(hours=10)),
     )
     near = _action(
         db, campaign, acc, action_type="comment", generation_status="queued",
-        planned_at=now_bj() + timedelta(minutes=30),
+        planned_at=as_utc(now_bj() + timedelta(minutes=30)),
     )
     enqueue = MagicMock(return_value=True)
     monkeypatch.setattr(rc.settings, "CAMPAIGN_GENERATION_LEAD_MINUTES", 240)

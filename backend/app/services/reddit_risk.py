@@ -12,7 +12,7 @@ from __future__ import annotations
 import difflib
 from dataclasses import dataclass, field
 from datetime import timedelta
-from app.core.timeutil import as_bj_naive, now_bj
+from app.core.timeutil import as_utc, now_bj, now_utc
 
 from sqlalchemy.orm import Session
 
@@ -93,7 +93,7 @@ def apply_role_defaults(profile: RedditAccountProfile) -> None:
 def mark_warning(db: Session, profile: RedditAccountProfile, reason: str) -> None:
     profile.risk_status = "warning"
     profile.risk_reason = reason
-    profile.last_warning_at = now_bj()
+    profile.last_warning_at = now_utc()
     db.commit()
 
 
@@ -133,15 +133,15 @@ def risk_block_active(profile: RedditAccountProfile | None) -> bool:
     if (profile.risk_reason or "").startswith("reddit_token_invalid"):
         if profile.last_warning_at is None:
             return False
-        warned_at = as_bj_naive(profile.last_warning_at)
-        return (now_bj() - warned_at) < timedelta(minutes=TOKEN_INVALID_COOLDOWN_MINUTES)
+        warned_at = as_utc(profile.last_warning_at)
+        return (now_utc() - warned_at) < timedelta(minutes=TOKEN_INVALID_COOLDOWN_MINUTES)
     return True
 
 
 # ============ 频次统计 ============
 def get_account_daily_usage(db: Session, account_id: int) -> dict[str, int]:
     """统计账号当日（UTC）已发布的帖子 / 评论数量。"""
-    day_start = now_bj().replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start = as_utc(now_bj().replace(hour=0, minute=0, second=0, microsecond=0))
     posts = (
         db.query(RedditPost)
         .filter(
@@ -165,7 +165,7 @@ def get_account_daily_usage(db: Session, account_id: int) -> dict[str, int]:
 
 def get_subreddit_daily_usage(db: Session, site_id: int, subreddit: str) -> int:
     """统计当日（UTC）该站点在同一子版块已发布的帖子数。"""
-    day_start = now_bj().replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start = as_utc(now_bj().replace(hour=0, minute=0, second=0, microsecond=0))
     return (
         db.query(RedditPost)
         .filter(
@@ -217,7 +217,7 @@ def find_similar_on_site(
     norm = _norm_text(body)
     if len(norm) < 40:
         return None
-    week_ago = now_bj() - timedelta(days=DEDUP_WINDOW_DAYS)
+    week_ago = now_utc() - timedelta(days=DEDUP_WINDOW_DAYS)
     recent = (
         db.query(model)
         .filter(
@@ -309,7 +309,7 @@ def check_post_publish(
 
     # 6) 外链规范：同一条链接不重复多发不同子版块（7 天窗口）
     if site_url:
-        week_ago = now_bj() - timedelta(days=DEDUP_WINDOW_DAYS)
+        week_ago = now_utc() - timedelta(days=DEDUP_WINDOW_DAYS)
         dup = (
             db.query(RedditPost)
             .filter(

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import itertools
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 import app.tasks.reddit_campaign_tasks as rc_tasks
 from app.core.database import Base
-from app.core.timeutil import now_bj
+from app.core.timeutil import as_bj_naive, as_utc, now_bj
 from app.models.client_site import ClientSite
 from app.models.reddit import (
     RedditAccountProfile,
@@ -183,7 +183,7 @@ def _action(db, campaign, account, **kwargs):
         account_id=account.id,
         action_type="upvote_related",
         status="pending",
-        planned_at=now_bj(),
+        planned_at=as_utc(now_bj()),
         dedup_key=f"upvote:{account.id}:t3_x{next(_dedup_seq)}",
         config_version=campaign.config_version,
     )
@@ -237,7 +237,11 @@ def test_targeted_plan_creates_action_from_cached_candidate(db, site, fake_redis
     assert result == {"planned": 1}
     row = db.query(RedditCampaignAction).filter_by(action_type="comment").one()
     assert row.account_id == acc.id
-    assert row.planned_at.date() == now_bj().date()
+    # DB 读回为 aware(timestamptz) 或 sqlite naive(UTC 墙钟)，统一还原北京墙钟再断言日期
+    planned_bj = as_bj_naive(
+        row.planned_at.replace(tzinfo=timezone.utc) if row.planned_at.tzinfo is None else row.planned_at
+    )
+    assert planned_bj.date() == now_bj().date()
     assert row.generation_status == "queued"
     # 候选已消费、规划短锁用完即释放
     assert rc._candidate_cache_key(campaign.id, acc.id) not in fake_redis.data

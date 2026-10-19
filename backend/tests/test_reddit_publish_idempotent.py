@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.core.timeutil import now_utc
 from app.services import reddit_publish as pub
 from app.services.reddit_client import RedditActionRetryable, RedditApiError
 
@@ -144,7 +145,7 @@ def test_post_rate_limited_reschedules_and_raises(db):
             pub.publish_post_now(db, post, skip_risk_check=True)
     assert exc_info.value.retry_after >= 30
     assert post.status == "approved"  # 回队列，定时扫描可兜底重试
-    assert post.scheduled_at is not None and post.scheduled_at > datetime.utcnow()
+    assert post.scheduled_at is not None and post.scheduled_at > now_utc()
     assert "限流(429)" in post.error_message
 
 
@@ -189,4 +190,4 @@ def test_comment_rate_limited_reschedules_and_raises(db):
             pub.publish_comment_now(db, comment, skip_risk_check=True)
     assert exc_info.value.retry_after >= 30
     assert comment.status == "approved"
-    assert comment.scheduled_at is not None and comment.scheduled_at > datetime.utcnow()
+    assert comment.scheduled_at is not None and comment.scheduled_at > now_utc()
