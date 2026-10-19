@@ -148,6 +148,10 @@ def _plan_time(db: Session, account_id: int, now: datetime, hour_start: int, hou
     campaign 过滤，两个共用账号的 campaign 会把动作排到相邻分钟，形成
     机器人特征——勿改。
     """
+    # SessionLocal 为 autoflush=False：同会话内先前的 planned_at 变更（如重排
+    # 循环里前序动作的内存赋值）不会被下方忙碌区间查询看到，导致同批动作
+    # 间隔 <25 分钟。查询前显式 flush，保证间隔约束在同批内逐个生效。
+    db.flush()
     gap = timedelta(minutes=MIN_ACTION_GAP_MINUTES)
     if _in_active_window(now.hour, hour_start, hour_end):
         start_t = now
@@ -1496,7 +1500,8 @@ def replan_stale_due_actions(db: Session) -> int:
             continue
         hour_start = int(campaign.active_hour_start or 0)
         hour_end = int(campaign.active_hour_end or 0)
-        # 同会话内先前重排的 planned_at 会经 autoflush 纳入忙碌区间，间隔逐个生效
+        # 同会话内先前重排的 planned_at 由 _plan_time 入口的显式 flush 纳入
+        # 忙碌区间（SessionLocal autoflush=False，不能依赖隐式 autoflush）
         action.planned_at = _plan_time(db, action.account_id, now, hour_start, hour_end)
         action.available_at = None
         action.last_error_code = "stale_replanned"
