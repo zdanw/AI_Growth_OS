@@ -50,6 +50,31 @@ export function resetAuthExpiredFlag(): void {
   authExpiredHandled = false
 }
 
+// 502/503/504 自动重试：Vercel→魔搭代理层在部署后偶发连接挂起（约 30s 上游
+// 超时才返回 502），同一端点重试通常立即成功。仅对幂等 GET 重试（最多 2 次，
+// 间隔递增），网络错误（无 response）同样处理。注意：本拦截器必须注册在
+// 统一错误提示之前，重试成功即吞掉错误，不弹"服务器错误"toast。
+const RETRYABLE_STATUS = new Set([502, 503, 504])
+type RetryConfig = InternalAxiosRequestConfig & { __retryCount?: number }
+
+http.interceptors.response.use(undefined, (error: AxiosError) => {
+  const config = error?.config as RetryConfig | undefined
+  const status = error?.response?.status
+  const method = (config?.method || '').toLowerCase()
+  const retryable =
+    method === 'get' && config && (status === undefined || RETRYABLE_STATUS.has(status))
+  if (retryable) {
+    const count = config.__retryCount ?? 0
+    if (count < 2) {
+      config.__retryCount = count + 1
+      return new Promise((resolve) => setTimeout(resolve, 500 * (count + 1))).then(() =>
+        http(config),
+      )
+    }
+  }
+  return Promise.reject(error)
+})
+
 // 响应拦截：统一错误处理
 http.interceptors.response.use(
   (response: AxiosResponse) => response.data,
