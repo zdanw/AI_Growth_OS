@@ -12,7 +12,7 @@ from datetime import timedelta
 from app.core.timeutil import as_bj_naive, now_bj
 
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, text
 from sqlalchemy.orm import Session
 
 from app.core.celery_app import celery_app
@@ -31,7 +31,11 @@ from app.services.reddit_publish import (
     publish_post_now,
     recover_stale_posting,
 )
-from app.services.reddit_campaign import revalidate_campaign_content_config
+from app.services.reddit_campaign import (
+    MIN_ACTION_GAP_MINUTES,
+    _account_idle_guard_sql,
+    revalidate_campaign_content_config,
+)
 from app.services.reddit_risk import (
     clear_warning,
     ensure_karma_stage_consistency,
@@ -308,6 +312,11 @@ def publish_scheduled_reddit_content() -> dict:
                 RedditPost.scheduled_at.isnot(None),
                 RedditPost.scheduled_at <= now,
                 _campaign_gate,
+                # 执行侧账号间隔守卫：同账号间隔窗口内已有真实活动（动作/帖/评）
+                # → 本轮不发放，下轮扫描再取，防积压排空背靠背发布
+                text(_account_idle_guard_sql("reddit_posts")).bindparams(
+                    sp_cutoff=now - timedelta(minutes=MIN_ACTION_GAP_MINUTES)
+                ),
             )
             .limit(20)
             .all()
@@ -341,6 +350,10 @@ def publish_scheduled_reddit_content() -> dict:
                 RedditComment.scheduled_at.isnot(None),
                 RedditComment.scheduled_at <= now,
                 _campaign_gate_c,
+                # 执行侧账号间隔守卫（同 posts）
+                text(_account_idle_guard_sql("reddit_comments")).bindparams(
+                    sp_cutoff=now - timedelta(minutes=MIN_ACTION_GAP_MINUTES)
+                ),
             )
             .limit(50)
             .all()

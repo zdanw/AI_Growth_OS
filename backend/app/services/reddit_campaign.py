@@ -24,7 +24,7 @@ from app.core.config import settings
 from app.core.timeutil import as_bj_naive, from_epoch_bj, now_bj
 from types import SimpleNamespace
 
-from sqlalchemy import func, text
+from sqlalchemy import and_, func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -52,6 +52,7 @@ from app.services.reddit_risk import (
     check_post_publish,
     get_account_daily_usage,
     get_or_create_profile,
+    mark_token_invalid,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ PLANNING_SPAN_HOURS = 4          # 当日排期规划跨度：配额摊在"从�
 MAX_CONTENT_PER_TICK = 2         # 每 campaign 每 tick 最多生成内容条数（控制 AI 成本与 tick 耗时）
 MAX_UPVOTE_PLANS_PER_TICK = 5    # 每 campaign 每 tick 最多计划的点赞动作数
 STALE_EXECUTING_MINUTES = 15     # executing 僵尸回收阈值（分钟）——仅对无租约的遗留行兜底
+STALE_REPLAN_MINUTES = 60        # 过期动作重排阈值（分钟）：planned_at 落后超过该值不再直发，先重排
 EXECUTE_LEASE_MINUTES = 10       # 执行租约时长（> 动作硬超时 70s，留崩溃恢复余量）
 STALE_REQUEUE_BACKOFF_SECONDS = 60  # 僵尸回收确认未发出 → 回 pending 的重试退避
 GENERATION_LEASE_MINUTES = 20    # 生成租约时长（AI 流水线检测+humanize 多轮重写，显著长于执行）
@@ -1394,8 +1396,44 @@ def recover_stale_actions(db: Session, timeout_minutes: int = STALE_EXECUTING_MI
     return counts
 
 
+def _account_idle_guard_sql(base_table: str) -> str:
+    """执行侧账号级间隔守卫（SQL 片段，:sp_cutoff 由调用方绑定为 now - 间隔）。
+
+    排期间隔（_plan_time）只约束 planned_at；worker 积压后排空队列时实际执行
+    会背靠背扎堆（计划相隔几小时的动作秒级连发，直接触发 Reddit 429/平台频控）。
+    因此执行发放必须按真实执行时间补校验：同账号间隔窗口内已有
+    动作执行中/刚执行终态，或帖子/评论刚发布/正在发布 → 目标行不可发放。
+    """
+    return f"""
+        NOT EXISTS (
+            SELECT 1 FROM reddit_campaign_actions _ba
+            WHERE _ba.account_id = {base_table}.account_id
+              AND (_ba.status = 'executing'
+                   OR (_ba.executed_at IS NOT NULL AND _ba.executed_at >= :sp_cutoff))
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM reddit_posts _bp
+            WHERE _bp.account_id = {base_table}.account_id
+              AND _bp.status IN ('posted', 'posting')
+              AND _bp.published_at >= :sp_cutoff
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM reddit_comments _bc
+            WHERE _bc.account_id = {base_table}.account_id
+              AND _bc.status IN ('posted', 'posting')
+              AND _bc.published_at >= :sp_cutoff
+        )
+    """
+
+
 def due_upvote_action_ids(db: Session, limit: int = 30) -> list[int]:
-    """到期待执行的点赞动作 ID（仅 running campaign；暂停/结束的不再发放）。"""
+    """到期待执行的点赞动作 ID（仅 running campaign；暂停/结束的不再发放）。
+
+    两道执行侧防线：
+    - 过期门槛：planned_at 落后超过 STALE_REPLAN_MINUTES 的不直发，留给
+      replan_stale_due_actions 按账号间隔重排（积压恢复后排空防扎堆）；
+    - 账号忙碌守卫：同账号间隔窗口内已有真实执行活动 → 本轮不发放。
+    """
     now = now_bj()
     rows = (
         db.query(RedditCampaignAction.id)
@@ -1405,14 +1443,67 @@ def due_upvote_action_ids(db: Session, limit: int = 30) -> list[int]:
             RedditCampaignAction.action_type.in_(_UPVOTE_TYPES),
             RedditCampaignAction.planned_at.isnot(None),
             RedditCampaignAction.planned_at <= now,
+            RedditCampaignAction.planned_at >= now - timedelta(minutes=STALE_REPLAN_MINUTES),
             (RedditCampaignAction.available_at.is_(None)) | (RedditCampaignAction.available_at <= now),
             RedditCampaign.status == "running",
+            text(_account_idle_guard_sql("reddit_campaign_actions")).bindparams(
+                sp_cutoff=now - timedelta(minutes=MIN_ACTION_GAP_MINUTES)
+            ),
         )
         .order_by(RedditCampaignAction.planned_at.asc())
         .limit(limit)
         .all()
     )
     return [r[0] for r in rows]
+
+
+def replan_stale_due_actions(db: Session) -> int:
+    """过期未执行的点赞动作重排：planned_at 落后超过 STALE_REPLAN_MINUTES 的
+    pending 动作不再按原时间直发，而是按账号级最小间隔重新排入活跃窗口空闲处。
+
+    背景：worker 停摆/积压数小时后恢复时，若按 planned_at 直发会把计划相隔
+    几小时的动作在秒级内连发（实际执行间隔趋近 0），直接触发 Reddit 429。
+    重排后动作落入未来空闲槽位，配合发放侧守卫彻底消除扎堆。
+    每轮限量分批处理，剩余由后续 tick 接力。返回本轮重排数量。
+    """
+    now = now_bj()
+    stale = (
+        db.query(RedditCampaignAction)
+        .join(RedditCampaign, RedditCampaignAction.campaign_id == RedditCampaign.id)
+        .filter(
+            RedditCampaignAction.status == "pending",
+            RedditCampaignAction.action_type.in_(_UPVOTE_TYPES),
+            RedditCampaignAction.planned_at.isnot(None),
+            RedditCampaignAction.planned_at < now - timedelta(minutes=STALE_REPLAN_MINUTES),
+            (RedditCampaignAction.available_at.is_(None)) | (RedditCampaignAction.available_at <= now),
+            RedditCampaign.status == "running",
+        )
+        .order_by(RedditCampaignAction.planned_at.asc())
+        .limit(50)
+        .all()
+    )
+    if not stale:
+        return 0
+    campaign_cache: dict[int, RedditCampaign | None] = {}
+    replanned = 0
+    for action in stale:
+        campaign = campaign_cache.get(action.campaign_id)
+        if campaign is None:
+            campaign = db.get(RedditCampaign, action.campaign_id)
+            campaign_cache[action.campaign_id] = campaign
+        if campaign is None or campaign.status != "running":
+            continue
+        hour_start = int(campaign.active_hour_start or 0)
+        hour_end = int(campaign.active_hour_end or 0)
+        # 同会话内先前重排的 planned_at 会经 autoflush 纳入忙碌区间，间隔逐个生效
+        action.planned_at = _plan_time(db, action.account_id, now, hour_start, hour_end)
+        action.available_at = None
+        action.last_error_code = "stale_replanned"
+        replanned += 1
+    db.commit()
+    if replanned:
+        logger.info("Replanned %d stale due campaign actions", replanned)
+    return replanned
 
 
 def _worker_id() -> str:
@@ -1510,6 +1601,8 @@ def claim_due_actions_batch(
     """批量原子领取（FOR UPDATE SKIP LOCKED）：并发拉取式 worker 安全取活。
 
     返回 [{"action_id", "generation"}]；行级锁冲突跳过，不阻塞其他 worker。
+    与 due_upvote_action_ids 同守卫：过期动作不直发 + 同账号执行间隔窗口内
+    已有真实活动（动作/帖子/评论）不领取，防积压排空背靠背执行。
     """
     wid = _worker_id()
     now = now_bj()
@@ -1520,13 +1613,23 @@ def claim_due_actions_batch(
             WHERE status = 'pending'
               AND action_type IN ('upvote_related', 'upvote_self')
               AND planned_at IS NOT NULL AND planned_at <= :now
+              AND planned_at >= :stale_cutoff
               AND (available_at IS NULL OR available_at <= :now)
+              AND ("""
+            + _account_idle_guard_sql("reddit_campaign_actions")
+            + """
+              )
             ORDER BY planned_at ASC
             LIMIT :limit
             FOR UPDATE SKIP LOCKED
             """
         ),
-        {"now": now, "limit": limit},
+        {
+            "now": now,
+            "limit": limit,
+            "stale_cutoff": now - timedelta(minutes=STALE_REPLAN_MINUTES),
+            "sp_cutoff": now - timedelta(minutes=MIN_ACTION_GAP_MINUTES),
+        },
     ).all()
     claimed: list[dict] = []
     for (action_id,) in rows:
@@ -1606,22 +1709,31 @@ def _finish_executing(
     return True
 
 
-def _release_unstarted(db: Session, action_id: int, generation: int, code: str) -> None:
+def _release_unstarted(
+    db: Session, action_id: int, generation: int, code: str, *, defer_seconds: int | None = None
+) -> None:
     """暂停/结束协议：已领取但请求未发出 → 停止执行，回 pending 等恢复重取。
 
     暂停不得把在途动作伪装成成功或失败；已发出的请求走 reconciling 对账。
+    defer_seconds 非空时同时把 available_at 前推（执行侧账号间隔兜底用），
+    否则动作仍处于 due 状态会被立即重发，形成紧密循环。
     """
     now = now_bj()
+    params: dict = {"code": code, "now": now, "id": action_id, "gen": generation}
+    defer_sql = ""
+    if defer_seconds:
+        params["avail"] = now + timedelta(seconds=defer_seconds)
+        defer_sql = "available_at = :avail, "
     db.execute(
         text(
-            """
+            f"""
             UPDATE reddit_campaign_actions
-            SET status = 'pending', lease_until = NULL, lease_owner = NULL,
+            SET status = 'pending', lease_until = NULL, lease_owner = NULL, {defer_sql}
                 result_status = 'confirmed_absent', last_error_code = :code, updated_at = :now
             WHERE id = :id AND execution_lease_generation = :gen AND status = 'executing'
             """
         ),
-        {"code": code, "now": now, "id": action_id, "gen": generation},
+        params,
     )
     _respond_attempt(db, action_id, "execution", generation, error_code=code)
     db.commit()
@@ -1763,6 +1875,54 @@ def revalidate_campaign_content_config(db: Session, kind: str, item_id: int) -> 
     return False
 
 
+def _account_execution_busy(db: Session, account_id: int, exclude_action_id: int) -> bool:
+    """执行时点账号忙碌校验（领取后兜底）：同账号间隔窗口内已有真实活动。
+
+    覆盖三类来源：campaign 动作执行中/刚到终态、帖子刚发布/发布中、评论刚发布/
+    发布中。发放侧守卫（due_upvote_action_ids 等）与领取之间存在并发窗口，
+    外部请求发出前以此为准最后一道校验。命中时调用方应顺延而非失败。
+    """
+    cutoff = now_bj() - timedelta(minutes=MIN_ACTION_GAP_MINUTES)
+    busy_action = (
+        db.query(RedditCampaignAction.id)
+        .filter(
+            RedditCampaignAction.account_id == account_id,
+            RedditCampaignAction.id != exclude_action_id,
+            or_(
+                RedditCampaignAction.status == "executing",
+                and_(
+                    RedditCampaignAction.executed_at.isnot(None),
+                    RedditCampaignAction.executed_at >= cutoff,
+                ),
+            ),
+        )
+        .first()
+    )
+    if busy_action is not None:
+        return True
+    busy_post = (
+        db.query(RedditPost.id)
+        .filter(
+            RedditPost.account_id == account_id,
+            RedditPost.status.in_(("posted", "posting")),
+            RedditPost.published_at >= cutoff,
+        )
+        .first()
+    )
+    if busy_post is not None:
+        return True
+    busy_comment = (
+        db.query(RedditComment.id)
+        .filter(
+            RedditComment.account_id == account_id,
+            RedditComment.status.in_(("posted", "posting")),
+            RedditComment.published_at >= cutoff,
+        )
+        .first()
+    )
+    return busy_comment is not None
+
+
 def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: str | None = None) -> dict:
     """执行单条点赞动作：领取（租约+代次）→ 前置校验 → 标记请求发出 → vote →
     投票日志 upsert + 终态同事务提交。
@@ -1806,6 +1966,16 @@ def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: 
         if account is None:
             _finish("failed", error_message="账号不存在", error_code="missing_account")
             return {"ok": False, "reason": "missing_account"}
+
+        # ---- 执行侧账号间隔兜底（外部请求发出前最后一道校验）----
+        # 排期间隔只约束 planned_at；积压排空/并发领取窗口内实际执行可能背靠背，
+        # 命中时间隔顺延（回 pending + available_at 前推），绝不按原计划直发。
+        if _account_execution_busy(db, action.account_id, action_id):
+            _release_unstarted(
+                db, action_id, generation, "account_spacing_deferred",
+                defer_seconds=MIN_ACTION_GAP_MINUTES * 60,
+            )
+            return {"ok": False, "reason": "account_spacing_deferred"}
 
         # config_version 执行前校验（阶段 3 影响分级）：点赞目标为具体 thing，
         # 社区/配额类变更不影响该目标 → 继续执行；账号被移出 → 不再允许执行。
@@ -1888,6 +2058,24 @@ def execute_action(db: Session, action_id: int, attempt: int = 0, *, worker_id: 
                     error_code="retry_budget_exhausted",
                 ) or _audit_late_result(db, action_id, generation, "late_result_rate_limited")
                 return {"ok": False, "reason": "rate_limited_budget_exhausted"}
+            if exc.status_code == 401:
+                # Token 失效是账号级问题：先落终态，再标记账号风险预警——
+                # 该账号后续动作经 risk_status 前置检查被 skip（不再逐条失败烧尝试），
+                # 重连 Reddit 账号并恢复预警后自动回归
+                _finish(
+                    "failed",
+                    error_message=str(exc)[:500],
+                    result_status="confirmed_absent",
+                    error_code="reddit_rejected_401",
+                ) or _audit_late_result(db, action_id, generation, "late_result_rejected_401")
+                try:
+                    mark_token_invalid(
+                        db, action.site_id, action.account_id, str(exc)[:150]
+                    )
+                except Exception:  # noqa: BLE001 — 预警标记失败不影响已落终态
+                    db.rollback()
+                    logger.warning("mark token-invalid warning failed action=%s", action_id)
+                return {"ok": False, "reason": "reddit_token_invalid"}
             # 其他平台明确拒绝 = 副作用未发生 → failed
             _finish(
                 "failed",

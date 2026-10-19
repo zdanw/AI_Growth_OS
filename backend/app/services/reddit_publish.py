@@ -18,7 +18,12 @@ from app.services.reddit_client import (
     reddit_retry_delay,
 )
 from app.services.reddit_mix import count_mix_window, enforce_promo_quota
-from app.services.reddit_risk import RiskViolation, check_comment_publish, check_post_publish
+from app.services.reddit_risk import (
+    RiskViolation,
+    check_comment_publish,
+    check_post_publish,
+    mark_token_invalid,
+)
 
 _CLAIMABLE = ("approved", "failed")
 
@@ -169,6 +174,12 @@ def publish_post_now(
         wait = reddit_retry_delay(exc)
         db.rollback()
         db.refresh(post)
+        if exc.status_code == 401:
+            # Token 失效账号级预警：该账号后续发布被风控前置检查跳过，不再逐条失败
+            try:
+                mark_token_invalid(db, post.site_id, post.account_id, str(exc)[:150])
+            except Exception:  # noqa: BLE001 — 预警失败不改变本条错误处理
+                db.rollback()
         if wait is not None and attempt < _PUBLISH_AUTO_RETRIES:
             # 回 approved + scheduled_at 前移：Celery retry 与定时扫描双保险
             post.status = "approved"
@@ -248,6 +259,12 @@ def publish_comment_now(
         wait = reddit_retry_delay(exc)
         db.rollback()
         db.refresh(comment)
+        if exc.status_code == 401:
+            # Token 失效账号级预警（同 publish_post_now）
+            try:
+                mark_token_invalid(db, comment.site_id, comment.account_id, str(exc)[:150])
+            except Exception:  # noqa: BLE001 — 预警失败不改变本条错误处理
+                db.rollback()
         if wait is not None and attempt < _PUBLISH_AUTO_RETRIES:
             # 回 approved + scheduled_at 前移：Celery retry 与定时扫描双保险
             comment.status = "approved"

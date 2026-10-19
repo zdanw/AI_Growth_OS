@@ -126,6 +126,17 @@ def campaign_tick() -> dict:
     db = SessionLocal()
     try:
         summary = run_campaign_tick(db)
+        # 过期动作重排：积压恢复后 planned_at 已落后超阈值的动作先按账号间隔
+        # 重排入未来空闲槽位，再发放——避免排空时背靠背执行触发 Reddit 限流
+        try:
+            from app.services.reddit_campaign import replan_stale_due_actions
+
+            replanned = replan_stale_due_actions(db)
+            if replanned:
+                summary = {**summary, "stale_replanned": replanned}
+        except Exception:  # noqa: BLE001 — 重排失败不阻断发放（下轮 tick 再试）
+            db.rollback()
+            logger.exception("Stale action replan failed")
         due_ids = due_upvote_action_ids(db)
         queued = 0
         for action_id in due_ids:

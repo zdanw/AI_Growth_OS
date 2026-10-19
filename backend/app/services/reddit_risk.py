@@ -103,6 +103,17 @@ def clear_warning(db: Session, profile: RedditAccountProfile) -> None:
     db.commit()
 
 
+def mark_token_invalid(db: Session, site_id: int, account_id: int, detail: str = "") -> None:
+    """Reddit 401（access token 失效）→ 账号级风险预警。
+
+    语义与低互动 warning 共用 risk_status：置 warning 后该账号后续营销动作/
+    内容发布被前置检查跳过，不再逐条失败烧尝试。token 通常由上游刷新自愈，
+    健康检查在互动正常时也会自动解除；确需立即恢复可重连账号后手动清除预警。
+    """
+    profile = get_or_create_profile(db, site_id, account_id)
+    mark_warning(db, profile, f"reddit_token_invalid: {detail}"[:200])
+
+
 # ============ 频次统计 ============
 def get_account_daily_usage(db: Session, account_id: int) -> dict[str, int]:
     """统计账号当日（UTC）已发布的帖子 / 评论数量。"""
