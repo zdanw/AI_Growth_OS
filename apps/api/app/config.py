@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     jwt_secret_key: str = PLACEHOLDER_JWT_SECRET
     admin_seed_email: str = "admin@localhost"
     admin_seed_password: str = DEFAULT_ADMIN_SEED_PASSWORD
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_oauth_redirect_uri: str = ""
 
     @model_validator(mode="after")
     def reject_placeholder_in_production(self) -> Self:
