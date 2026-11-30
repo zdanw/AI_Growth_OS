@@ -1,43 +1,45 @@
-"""Admin JWT auth (Task 3). Requires Postgres with migrations applied."""
+"""Admin JWT auth (Task 3). Integration tests need Postgres; unit tests always run."""
 
 from __future__ import annotations
 
 import os
+import uuid
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
-from sqlalchemy.orm import sessionmaker
 
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL",
-    "postgresql+psycopg://postgres:postgres@localhost:5432/website_intelligence",
-)
+from app.security.jwt import create_access_token, decode_user_id
+from app.security.passwords import hash_password, verify_password
+from tests.postgres_support import DATABASE_URL, POSTGRES_SKIP_REASON, postgres_available
 
 ADMIN_EMAIL = "admin@test.local"
 ADMIN_PASSWORD = "test-admin-password"
 
-
-def _postgres_available() -> bool:
-    engine = create_engine(
-        DATABASE_URL,
-        pool_pre_ping=True,
-        connect_args={"connect_timeout": 2},
-    )
-    try:
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-        return True
-    except Exception:
-        return False
-    finally:
-        engine.dispose()
-
-
-pytestmark = pytest.mark.skipif(
-    not _postgres_available(),
-    reason="Postgres unavailable",
+requires_postgres = pytest.mark.skipif(
+    not postgres_available(),
+    reason=POSTGRES_SKIP_REASON,
 )
+
+
+def test_password_hash_and_verify_roundtrip():
+    plain = "integration-test-password"
+    digest = hash_password(plain)
+    assert digest != plain
+    assert verify_password(plain, digest)
+    assert not verify_password("wrong", digest)
+
+
+def test_jwt_encode_decode_roundtrip():
+    user_id = uuid.uuid4()
+    secret = "unit-test-jwt-secret-key"
+    token = create_access_token(user_id, secret)
+    assert decode_user_id(token, secret) == user_id
+
+    import jwt
+
+    with pytest.raises(jwt.PyJWTError):
+        decode_user_id(token, "other-secret")
 
 
 @pytest.fixture(scope="module")
@@ -84,6 +86,7 @@ def auth_client(auth_db_engine, monkeypatch):
     get_settings.cache_clear()
 
 
+@requires_postgres
 def test_login_returns_access_token(auth_client):
     response = auth_client.post(
         "/api/v1/auth/login",
@@ -96,6 +99,7 @@ def test_login_returns_access_token(auth_client):
     assert len(body["access_token"]) > 20
 
 
+@requires_postgres
 def test_login_wrong_password_returns_401(auth_client):
     response = auth_client.post(
         "/api/v1/auth/login",
@@ -106,6 +110,7 @@ def test_login_wrong_password_returns_401(auth_client):
     assert body["error"]["code"] == "invalid_credentials"
 
 
+@requires_postgres
 def test_protected_route_without_token_returns_401(auth_client):
     response = auth_client.get("/api/v1/auth/me")
     assert response.status_code == 401
@@ -113,6 +118,7 @@ def test_protected_route_without_token_returns_401(auth_client):
     assert body["error"]["code"] == "unauthorized"
 
 
+@requires_postgres
 def test_protected_route_with_valid_token(auth_client):
     login = auth_client.post(
         "/api/v1/auth/login",

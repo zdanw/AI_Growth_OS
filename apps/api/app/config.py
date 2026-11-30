@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PLACEHOLDER_CREDENTIAL_ENCRYPT_KEY = "0" * 64
 PLACEHOLDER_JWT_SECRET = "dev-only-change-me"
+DEFAULT_ADMIN_SEED_PASSWORD = "admin"
 
 
 class Settings(BaseSettings):
@@ -19,7 +20,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     jwt_secret_key: str = PLACEHOLDER_JWT_SECRET
     admin_seed_email: str = "admin@localhost"
-    admin_seed_password: str = "admin"
+    admin_seed_password: str = DEFAULT_ADMIN_SEED_PASSWORD
 
     @model_validator(mode="after")
     def reject_placeholder_in_production(self) -> Self:
@@ -31,6 +32,10 @@ class Settings(BaseSettings):
             )
         if self.jwt_secret_key == PLACEHOLDER_JWT_SECRET:
             raise ValueError("JWT_SECRET_KEY must not be the placeholder in production")
+        if self.admin_seed_password == DEFAULT_ADMIN_SEED_PASSWORD:
+            raise ValueError(
+                "ADMIN_SEED_PASSWORD must not be the default weak value in production"
+            )
         return self
 
 
