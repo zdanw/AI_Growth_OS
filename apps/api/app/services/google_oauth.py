@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import httpx
+from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -192,12 +193,7 @@ def complete_oauth_callback(
     settings = get_settings()
     _require_google_settings(settings)
 
-    # Exchange before the DB write txn; DB mutation stays atomic with GETDEL.
-    token_payload = exchange_code_for_tokens(
-        code=code,
-        redirect_uri=settings.google_oauth_redirect_uri,
-    )
-
+    # Consume state first (GETDEL). Never leave reusable state after this point.
     consumed = getdel_oauth_state(db, state)
     if consumed is None:
         db.rollback()
@@ -214,9 +210,26 @@ def complete_oauth_callback(
             invalid = True
 
     if invalid:
-        # Keep GETDEL consumed; do not write credentials/bindings.
         db.commit()
         raise api_error("oauth_state_invalid", "OAuth state is invalid or reused", 400)
+
+    # Persist consume before external exchange so failures cannot revive state.
+    db.commit()
+
+    try:
+        token_payload = exchange_code_for_tokens(
+            code=code,
+            redirect_uri=settings.google_oauth_redirect_uri,
+        )
+    except Exception as exc:
+        # State already consumed — client must restart OAuth; do not restore state.
+        if isinstance(exc, HTTPException):
+            raise
+        raise api_error(
+            "validation_error",
+            "Google token exchange failed; restart OAuth",
+            400,
+        ) from exc
 
     _upsert_credentials(
         db,

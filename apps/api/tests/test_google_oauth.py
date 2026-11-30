@@ -158,6 +158,17 @@ def _credential(site_uuid: uuid.UUID):
         db.close()
 
 
+def _oauth_state_exists(state: str) -> bool:
+    from app.db import get_session_factory
+    from app.models import OAuthState
+
+    db: Session = get_session_factory()()
+    try:
+        return db.get(OAuthState, state) is not None
+    finally:
+        db.close()
+
+
 @requires_postgres
 def test_oauth_start_uses_fixed_redirect_and_one_time_state(
     oauth_client: TestClient,
@@ -271,6 +282,58 @@ def test_no_refresh_does_not_overwrite_existing_refresh(
     assert new_access == "access-for-second"
     assert new_access != old_access
     assert len(_binding_rows(uuid.UUID(site_id))) == 1
+
+
+@requires_postgres
+def test_exchange_failure_after_getdel_requires_restart(
+    oauth_client: TestClient,
+    auth_headers: dict[str, str],
+    site_id: str,
+    monkeypatch,
+):
+    from app.services import google_oauth
+
+    call_order: list[str] = []
+    real_getdel = google_oauth.getdel_oauth_state
+
+    def tracking_getdel(db, state: str):
+        call_order.append("getdel")
+        return real_getdel(db, state)
+
+    def failing_exchange(*, code: str, redirect_uri: str) -> dict:
+        call_order.append("exchange")
+        raise RuntimeError("google token endpoint down")
+
+    monkeypatch.setattr(google_oauth, "getdel_oauth_state", tracking_getdel)
+    monkeypatch.setattr(google_oauth, "exchange_code_for_tokens", failing_exchange)
+
+    start = oauth_client.post(
+        f"/api/v1/sites/{site_id}/google/oauth/start",
+        headers=auth_headers,
+    )
+    assert start.status_code == 200
+    state = _parse_state(start.json()["authorize_url"])
+    assert _oauth_state_exists(state)
+
+    failed = oauth_client.get(
+        f"/api/v1/sites/{site_id}/google/oauth/callback",
+        params={"code": "ok", "state": state},
+        headers=auth_headers,
+    )
+    assert failed.status_code == 400
+    assert failed.json()["error"]["code"] == "validation_error"
+    assert call_order == ["getdel", "exchange"]
+    assert not _oauth_state_exists(state)
+    assert _binding_rows(uuid.UUID(site_id)) == []
+    assert _credential(uuid.UUID(site_id)) is None
+
+    replay = oauth_client.get(
+        f"/api/v1/sites/{site_id}/google/oauth/callback",
+        params={"code": "ok", "state": state},
+        headers=auth_headers,
+    )
+    assert replay.status_code == 400
+    assert replay.json()["error"]["code"] == "oauth_state_invalid"
 
 
 @requires_postgres
