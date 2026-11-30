@@ -1,7 +1,9 @@
-import os
-
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
+
+from app.config import get_settings
+from app.main import app
 
 PLACEHOLDER_KEY = "0" * 64
 
@@ -43,3 +45,42 @@ def test_production_accepts_non_placeholder_key(monkeypatch):
 
     settings = Settings()
     assert settings.credential_encrypt_key == real_key
+
+
+def test_get_settings_rejects_production_placeholder(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("CREDENTIAL_ENCRYPT_KEY", PLACEHOLDER_KEY)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+    with pytest.raises(ValidationError) as exc_info:
+        get_settings()
+
+    assert "CREDENTIAL_ENCRYPT_KEY" in str(exc_info.value)
+
+
+def test_api_startup_lifespan_rejects_production_placeholder(monkeypatch):
+    """Covers the same get_settings() path used by the API process at startup."""
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("CREDENTIAL_ENCRYPT_KEY", PLACEHOLDER_KEY)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+    with pytest.raises(ValidationError) as exc_info:
+        with TestClient(app):
+            pass
+
+    assert "CREDENTIAL_ENCRYPT_KEY" in str(exc_info.value)
+
+
+def test_api_startup_lifespan_loads_get_settings_in_development(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("CREDENTIAL_ENCRYPT_KEY", PLACEHOLDER_KEY)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    assert response.status_code == 200
+    assert get_settings().app_env == "development"
