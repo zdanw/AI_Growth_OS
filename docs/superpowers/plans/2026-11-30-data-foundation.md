@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans.  
 > **禁止**单 Agent 跑完 T1–T17；按四里程碑验收。  
 > **禁止**自行重定义公共字段。  
-> **T2 未完成完整字段级 `DATA_DICTIONARY.md` 前，禁止开始 ORM 编码。**
+> **硬性门禁（非建议）：T2 未完成完整字段级 `DATA_DICTIONARY.md` 并合并前，禁止开始 ORM 编码。**
 
 **Goal:** 交付第一期 Website Intelligence：GSC/GA4/爬虫/业务配置 → 可信 Landing Page Value 主榜 + 五页工作台。
 
@@ -20,13 +20,16 @@
 - **删除** PageValueRow 上泛化的 `value_status`；页面层用 `landing_page_realized_value_status` + `data_completeness` + `is_rankable`。
 - known+0 / unknown / partial 三分法；缺行 ≠ 0。
 - Unique scope = `site_id + conversion_definition_id + config_version + event_name + dedupe_key_name + dedupe_key_value`（**含 key_name**）。
-- 全局去重以 `ga4_dedupe_attribution` **UNIQUE + 事务内原子插入** 为保证；raw 表唯一索引 **不能**单独保证不双计。
+- 全局去重以 `ga4_dedupe_attribution` **UNIQUE + 事务内原子归属** 为保证；raw 表唯一索引 **不能**单独保证不双计。
+- **Winner 变更（P0）：** attributed winner **默认不可被普通重复同步覆盖**；发现新观察须同事务重评；仅当新证据证明原归属不可靠时撤销计数权 → conflict/unresolved，并触发**所有受影响日期**重聚合；attribution 与聚合结果须可追踪一致性。
+- **跨日去重（P0）：** unique 不可只在单日任务内闭包计算；新观察须检查同 dedupe_scope 下**全部**已有记录；日级重算**不得**擅自删除/重建全站 attribution；跨日观察不完整时 unique **不得**宣称完整。
 - `session_landing` 归属仅当能力探测证明可取得事件标识与会话入口；否则 unresolved → partial。
 - `SiteConfigVersion`：完整不可变 `snapshot_json` + `snapshot_hash`；并发用 DB 序列/唯一约束递增；快照禁止 UPDATE。
-- 重算必须钉住 `config_version` **与** 快照内 `identity_rules_version`（URL 归属按该版本解释，禁止用「当前关系」重放历史）。
+- **`identity_rule_versions` 独立不可变表**（含完整规则 JSON + `normalization_algorithm_version`）；禁止只存整数版本号却用升级后的归一化代码解释旧数据。
+- 重算必须钉住 `config_version`、`identity_rules_version`、`normalization_algorithm_version`（禁止用当前关系/当前算法重放历史）。
 - SafeHttpClient 唯一出站；钉住 IP；三层验收（DNS/Transport/TLS）。
 - OAuth GETDEL；审计无 Site cascade；生产禁占位密钥。
-- 四里程碑；可靠性矩阵必测；跨 LP unique + 历史配置重算 = **M3 必测**。
+- 四里程碑；可靠性矩阵必测；跨 LP unique、历史 config+identity+norm 重算、归属失效重聚合、跨日 unique 联动 = **M3 必测**。
 
 ## 里程碑
 
@@ -34,7 +37,7 @@
 | --- | --- | --- |
 | M1 | T1–T8 | 登录、建站、业务+快照、OAuth |
 | M2 | T9–T12 | 同步不翻倍、coverage、SafeHttp、GA4 能力门控 |
-| M3 | T13–T15 | LPV 可解释；跨 LP unique；历史 config+identity 重算；Disconnect/删站 |
+| M3 | T13–T15 | LPV 可解释；跨 LP unique；历史 config+identity+norm 重算；**归属失效重聚合**；**跨日 unique 联动**；Disconnect/删站 |
 | M4 | T16–T17 | 五页工作流；夹具；真实 Google 或正式延期单 |
 
 **并行（显式）：** T1→T2 串行；T2 字典完成后 T3∥T5 可有限并行；T4 在 T3 后；T6 在 T5 后；T7 在 T4 后；T8 在 T4 后；T9 在 T2 后；T10∥T12 在 T9 后；T11 在 T9+T7+字典后；T13 在 T5–T11 后单独集成；T14 在 T13 后；T15 在 T8+T2 后可与 T14 并行；T16 可基于 T14 冻结 OpenAPI 提前，合入在 T14 后；T17 最后。
@@ -101,6 +104,7 @@ docs/qa/{manual-google-checklist,manual-deferral-template,reliability-test-matri
 | `ga4_definition_date_status` | **定义×日×config 评估完成凭证** |
 | `source_date_coverage` | 来源 dataset 覆盖 |
 | `site_config_versions` | 不可变配置快照 |
+| `identity_rule_versions` | **不可变 URL 规则 + 归一化算法版本** |
 | `url_identities`, `url_relations`, … | URL |
 | `page_value_snapshots`, `page_value_rows` | 价值 |
 | `audit_events`, `sync_jobs`, `crawl_*` | 运维 |
@@ -250,11 +254,30 @@ CREATE UNIQUE INDEX uq_ga4_event_raw_obs ON ga4_landing_event_raw (
 | attribution_method | text | no | `session_landing` \| `deterministic_fallback` \| `unresolved` |
 | status | text | no | `attributed` \| `conflict` \| `unresolved` |
 | conflict_reason | text | yes | 具体原因，禁笼统 |
+| attribution_epoch | int | no | 每次有效归属变更递增；供聚合追踪 |
 | created_at | timestamptz | no | |
+| updated_at | timestamptz | no | |
 | **UK** | (site_id, conversion_definition_id, config_version, event_name, dedupe_key_name, dedupe_key_value) | | **全局唯一计数权** |
 
-归属在 **单事务** 内：`INSERT … ON CONFLICT DO NOTHING/UPDATE` 或先锁再写；只有拿到 attribution 行的 winner 可对 `ga4_conversion_daily` 计 known。  
-`session_landing` **仅当** GA4_CAPABILITIES 五项探测通过；否则 `unresolved`/`conflict` → partial。
+##### Winner 变更规则（P0 冻结 — 禁止随意 DO UPDATE 改 winner）
+
+1. **普通重复同步：** 若已有 `status=attributed` 且新观察与现 winner **不冲突** → **保留 winner**（`ON CONFLICT DO NOTHING` 或等价）；**禁止**无证据覆盖 winner。  
+2. **发现冲突观察（同 key 新 LP/新日/新渠道等）：** 必须在 **同一事务** 内重新评估归属：  
+   - 原 winner 仍成立 → 保留；  
+   - 新证据证明原归属不可靠 → **撤销**原计数权：`status=conflict|unresolved`，清空或作废 winner 字段，`attribution_epoch++`，`conflict_reason` 写明；  
+   - **禁止**静默把 winner 改成另一个 LP 却不重聚合。  
+3. **attribution 任一有效变更** 必须触发：所有受影响 `winner_date` / 相关 raw 观察日、相关 Landing Page 的 **conversion 重聚合** + 受影响日的 `ga4_definition_date_status` / LPV 快照标记为需重算（不得仍标完整）。  
+4. 聚合行须记录所依据的 `attribution_epoch`（或等价版本指针），以便发现 stale 聚合。  
+5. `session_landing` **仅当** 五项能力探测通过；否则 `unresolved`/`conflict` → partial，不得用聚合猜测入口。
+
+##### 跨日期去重与日级重算（P0 冻结）
+
+1. 全局去重 **不能**只在单日 sync 闭包内计算；写入新 raw 观察时必须查询同 dedupe_scope 下 **全部日期** 已有记录。  
+2. winner/status 变化时，**所有受影响日期**（旧 winner_date、新观察 date、以及同 key 其它观察日）必须进入重算队列。  
+3. 日级重算 **不得**删除或重建该站全部 `ga4_dedupe_attribution`；只更新涉及的 scope 键。  
+4. 若数据源无法保证跨日观察完整 → 相关 unique 结果 **不得**宣称 complete/known 完整（`definition_date_status`/`row_result_status` → partial，reasons 含 `cross_date_observation_incomplete`）。
+
+必测：`test_new_observation_invalidates_previous_unique_attribution_when_ambiguous`；`test_cross_date_unique_change_recomputes_all_affected_days`。
 
 #### `ga4_definition_date_status`（定义级评估凭证 — 完整）
 
@@ -265,13 +288,25 @@ CREATE UNIQUE INDEX uq_ga4_event_raw_obs ON ga4_landing_event_raw (
 | date | date | no | |
 | conversion_definition_id | uuid | no | |
 | config_version | int | no | |
+| requested_counting_mode | text | no | 评估时所请求的 `event_count` \| `unique_conversion_id`（来自快照定义） |
 | status | text | no | complete\|partial\|failed |
-| capability_status | text | no | |
+| capability_status | text | no | unique_ready\|aggregate_only\|unsupported\|unknown |
 | evaluated_at | timestamptz | no | |
 | reason | text | yes | |
 | **UK** | (site_id, date, conversion_definition_id, config_version) | | |
 
-**known zero** = 本表 `status=complete` + capability 满足 + 无 known 正贡献（可有 conversion_daily 全 0 或显式零结果）。  
+##### 状态映射（P1 冻结，须实现）
+
+| 场景 | status | capability_status |
+| --- | --- | --- |
+| 数据完整，能力满足所请求 mode，确认零次 | complete | 与请求 mode 匹配的可用能力（如 event_count 可用 / unique_ready） |
+| 来源到齐，但不支持所请求的 unique | **partial**（对 `unique_conversion_id`）；不得 known zero | aggregate_only 或 unsupported |
+| 同步截断 | partial | 实际探测结果 |
+| 请求失败 | failed | 实际探测结果 |
+| 尚未评估 | **无本表记录** | 未探测或 unknown |
+
+**硬规则：** 当 `requested_counting_mode=unique_conversion_id` 时，即便来源 coverage complete 且仅有 aggregate_only，**禁止**产生 known zero / known 正贡献；须 partial 或 failed，并写 reason。  
+**known zero** = 本表存在且 `status=complete` + capability **满足 requested_counting_mode** + 无 known 正贡献。  
 无本表行 → **不得**推断 known zero。
 
 #### `source_date_coverage`
@@ -287,6 +322,22 @@ CREATE UNIQUE INDEX uq_ga4_event_raw_obs ON ga4_landing_event_raw (
 | reason | text | yes |
 | **UK** | (site_id, source, dataset, date) | |
 
+#### `identity_rule_versions`（不可变 URL 规则历史 — P1 冻结，一期必建）
+
+| 字段 | 类型 | null | 业务 |
+| --- | --- | --- | --- |
+| id | uuid | no | PK |
+| site_id | uuid | no | FK CASCADE |
+| version | int | no | 站点内递增 |
+| rules_json | jsonb | no | 完整归一化/归属规则（preferred_host、strip params、slash 策略等） |
+| normalization_algorithm_version | text | no | 如 `norm-v1`；**代码升级必须 bump**，旧数据仍读旧算法实现分支或拒绝用不匹配算法重算 |
+| rules_hash | text | no | |
+| created_at | timestamptz | no | |
+| **UK** | (site_id, version) | | |
+| **禁止** | UPDATE rules_json / algorithm_version | | |
+
+重算/同步解释 URL 时：加载指定 `identity_rules_version` 的 `rules_json` + 匹配的 `normalization_algorithm_version` 实现；**禁止**用当前代码默认算法解释旧 version。
+
 #### `site_config_versions`
 
 | 字段 | 类型 | null | 业务 |
@@ -296,10 +347,12 @@ CREATE UNIQUE INDEX uq_ga4_event_raw_obs ON ga4_landing_event_raw (
 | version | int | no | |
 | snapshot_json | jsonb | no | 完整不可变 |
 | snapshot_hash | text | no | sha256(canonical json) |
+| identity_rules_version | int | no | FK 逻辑指向 identity_rule_versions.version |
 | created_at | timestamptz | no | |
 | **UK** | (site_id, version) | | 并发递增靠事务+UK |
 
-快照含：ConversionDefinitions、MoneyPages、BusinessProfile、currency、估算配置、`identity_rules_version`、创建元数据。  
+快照含：ConversionDefinitions、MoneyPages、BusinessProfile、currency、估算配置、**identity_rules_version**、创建元数据。  
+（完整规则本体在 `identity_rule_versions`，快照存版本指针 + 可选嵌入副本以自检。）  
 **禁止 UPDATE snapshot_json**（DB 触发器或无 update API）。
 
 #### 其它表（字典中仍须完整展开，此处列约束要点）
@@ -308,7 +361,8 @@ CREATE UNIQUE INDEX uq_ga4_event_raw_obs ON ga4_landing_event_raw (
 - `url_identities`, `url_relations`, `url_match_issues`  
 - `business_profiles`, `money_pages`（运行时编辑表；权威历史在 snapshot）  
 - `sync_jobs` 部分唯一 active(site_id,kind)；`crawl_jobs`, `crawl_pages`  
-- `data_versions`, `page_value_snapshots`（含 config_version, snapshot_hash, identity_rules_version, calculation_version）, `page_value_rows`（**无**泛化 value_status）  
+- `data_versions`, `page_value_snapshots`（含 config_version, snapshot_hash, identity_rules_version, normalization_algorithm_version, calculation_version, attribution_epoch_watermark）, `page_value_rows`（**无**泛化 value_status）  
+- `ga4_conversion_daily` 另须含 `attribution_epoch`（nullable；known unique 贡献必填）以便发现 stale 聚合
 - `audit_events`（无 Site FK cascade）
 
 - [ ] 写完整 `DATA_DICTIONARY.md`（每表全字段）并提交评审  
@@ -419,9 +473,12 @@ CREATE UNIQUE INDEX uq_ga4_event_raw_obs ON ga4_landing_event_raw (
 
 BigQuery Export = 后续可选，写入能力文档，一期不实现。
 
-同步带 `config_version`；加载 snapshot；写 definition_date_status。
+同步带 `config_version`；加载 snapshot；写 definition_date_status（含 `requested_counting_mode`）；归属遵循 Winner 变更与跨日规则。
 
 - [ ] 测：跨 LP 同 key；缺能力；缺 definition_date_status≠0；两定义同行  
+- [ ] 测：`test_new_observation_invalidates_previous_unique_attribution_when_ambiguous`  
+- [ ] 测：`test_cross_date_unique_change_recomputes_all_affected_days`  
+- [ ] 测：unique 请求 + aggregate_only → 非 known zero  
 - [ ] Commit `feat: GA4 sync with capability gates and atomic dedupe attribution`
 
 ---
@@ -454,11 +511,11 @@ BigQuery Export = 后续可选，写入能力文档，一期不实现。
 
 定义行用 `ga4_conversion_daily.row_result_status`；评估完成用 `ga4_definition_date_status`。
 
-**重算事务边界：** 读指定 `config_version` 的 snapshot_hash + identity_rules_version；URL 分组按该 identity 版本的关系快照/规则；结果写入新 PageValueSnapshot（config_version, snapshot_hash, identity_rules_version, calculation_version）；禁止 update 旧快照。
+**重算事务边界：** 读指定 `config_version` 的 snapshot_hash + `identity_rules_version` + 对应 `identity_rule_versions.normalization_algorithm_version`；URL 分组/normalize **仅**用该历史规则与算法版本；结果写入新 PageValueSnapshot（config_version, snapshot_hash, identity_rules_version, normalization_algorithm_version, calculation_version, 所用 attribution_epoch 范围）；禁止 update 旧快照；禁止用当前默认 normalize 解释旧 version。
 
 **公式：** Σ known 贡献；partial 时金额=小计且 status=partial，不进默认主榜。
 
-**必测：** 跨 LP unique；历史 config+identity 重算；组合 known/partial/currency/unique unsupported；缺 definition_date_status≠0；immutable snapshot  
+**必测：** 跨 LP unique；历史 config+identity+norm 重算；归属失效后旧聚合不可仍标完整；跨日 unique 联动；组合 known/partial/currency/unique unsupported；缺 definition_date_status≠0；unique+aggregate_only≠known0；immutable snapshot  
 **依赖：** T5–T11  
 - [ ] Commit `feat: page value engine with status field separation`
 
@@ -510,11 +567,14 @@ BigQuery Export = 后续可选，写入能力文档，一期不实现。
 | landing complete, unique unsupported | 不进 known realized | T11/T13 |
 | 同事件两定义 | 独立计算 | T11/T13 |
 | **同 unique 跨 LP** | 不双计；冲突 partial | T11/T13 **M3** |
-| **历史配置+identity 重算** | 指定 version | T7/T13 **M3** |
+| **历史配置+identity+norm 重算** | 钉住历史规则与算法 | T7/T13 **M3** |
+| **新观察使归属歧义** | 撤销 winner；受影响日重聚合；旧完整失效 | T11 **M3** |
+| **跨日 unique 变化** | 所有受影响日重算；不整表重建 attribution | T11 **M3** |
 | 无 definition_date_status | ≠ known zero | T11/T13 |
+| unique 请求但仅 aggregate_only | ≠ known zero | T11/T13 |
 | 一定义 known 另一 partial | 页面 realized_status=partial，不进主榜 | T13 |
 | currency mismatch | 不进 realized | T13 |
-| 重复同步 | 不翻倍 | T9–T11 |
+| 重复同步（无新冲突） | 不翻倍；**不改** winner | T9–T11 |
 | DNS 变化 | 阻止连接 | T12 Transport 层 |
 | 聚合无法证明入口 | unique → unresolved/partial | T11 |
 
@@ -524,30 +584,25 @@ BigQuery Export = 后续可选，写入能力文档，一期不实现。
 
 | 要点 | Task |
 | --- | --- |
-| 完整数据字典闸门 | T2 |
-| attribution 含 event/date/channel/method | T2/T11 |
-| definition_date_status | T2/T11/T13 |
-| GA4 五项能力硬门槛 | T11 + GA4_CAPABILITIES.md |
+| 完整数据字典硬性门禁 | T2 |
+| Winner 不可随意覆盖 + epoch | T2/T11 |
+| 跨日去重联动 | T11 |
+| definition_date_status + requested_counting_mode | T2/T11/T13 |
+| identity_rule_versions + norm 算法版本 | T2/T5/T7/T13 |
+| GA4 五项能力硬门槛 | T11 |
 | 无 PageValueRow.value_status | T13/T14 |
-| 快照事务/禁更新/identity 钉住 | T7/T13 |
-| dedupe_key_name in scope | T2/T11 |
 | SafeHttp 三层验收 | T12 |
-| 任务无「同前」省略 | 全文展开 |
-| M3 必测两项 | 矩阵 |
+| M3 必测四项 | 矩阵 |
 
 ---
 
-## 本轮修订
+## 本轮修订（相对上一冻结候选）
 
-1. `ga4_dedupe_attribution` 补齐 winner 事件/日/渠道/method/conflict_reason；原子 UK  
-2. 新增 `ga4_definition_date_status`  
-3. GA4 能力五项硬门槛  
-4. 删除页面 `value_status`；职责拆分  
-5. 快照并发/事务/禁更新；重算钉住 identity  
-6. dedupe_scope 含 `dedupe_key_name`  
-7. T2 全表字段级字典，禁省略  
-8. T12 DNS/Transport/TLS 三层验收  
-9. T1/T3–T6/T15/T16 展开可执行说明  
+1. **P0** Winner 变更：默认不覆盖；冲突同事务重评；撤销须重聚合；`attribution_epoch` 可追踪  
+2. **P0** 跨日 unique：全 scope 检查；受影响日全重算；禁止日任务整表重建 attribution  
+3. **P1** `requested_counting_mode` + 状态映射；unique 请求下 aggregate_only ≠ known zero  
+4. **P1** 独立 `identity_rule_versions` + `normalization_algorithm_version`  
+5. 矩阵与 M3 必测同步扩展；T2 门禁保持硬性  
 
 ---
 
