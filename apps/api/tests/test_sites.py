@@ -84,10 +84,46 @@ def auth_headers(sites_client: TestClient) -> dict[str, str]:
 
 
 @requires_postgres
-def test_list_sites_requires_auth(sites_client: TestClient):
-    response = sites_client.get("/api/v1/sites")
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "unauthorized"
+def test_sites_routes_require_auth(sites_client: TestClient):
+    site_id = uuid.uuid4()
+    cases: list[tuple[str, str, dict | None]] = [
+        ("get", "/api/v1/sites", None),
+        ("post", "/api/v1/sites", SITE_PAYLOAD),
+        ("get", f"/api/v1/sites/{site_id}", None),
+        ("patch", f"/api/v1/sites/{site_id}", {"name": "x"}),
+        ("delete", f"/api/v1/sites/{site_id}", None),
+    ]
+    for method, path, json_body in cases:
+        if method == "get":
+            response = sites_client.get(path)
+        elif method == "post":
+            response = sites_client.post(path, json=json_body)
+        elif method == "patch":
+            response = sites_client.patch(path, json=json_body)
+        else:
+            response = sites_client.delete(path)
+        assert response.status_code == 401, (method, path)
+        assert response.json()["error"]["code"] == "unauthorized"
+
+
+@requires_postgres
+def test_duplicate_domain_returns_409(
+    sites_client: TestClient, auth_headers: dict[str, str]
+):
+    first = sites_client.post(
+        "/api/v1/sites",
+        headers=auth_headers,
+        json={**SITE_PAYLOAD, "domain": "dup.example"},
+    )
+    assert first.status_code == 201
+
+    second = sites_client.post(
+        "/api/v1/sites",
+        headers=auth_headers,
+        json={**SITE_PAYLOAD, "domain": "dup.example", "name": "Other name"},
+    )
+    assert second.status_code == 409
+    assert second.json()["error"]["code"] == "conflict"
 
 
 @requires_postgres
@@ -95,12 +131,12 @@ def test_create_and_list_sites(sites_client: TestClient, auth_headers: dict[str,
     create = sites_client.post(
         "/api/v1/sites",
         headers=auth_headers,
-        json=SITE_PAYLOAD,
+        json={**SITE_PAYLOAD, "domain": "list.example"},
     )
     assert create.status_code == 201
     created = create.json()
     assert created["name"] == SITE_PAYLOAD["name"]
-    assert created["domain"] == SITE_PAYLOAD["domain"]
+    assert created["domain"] == "list.example"
     assert created["timezone"] == SITE_PAYLOAD["timezone"]
     assert created["currency"] == SITE_PAYLOAD["currency"]
     assert created["allowed_hosts"] == SITE_PAYLOAD["allowed_hosts"]
@@ -112,8 +148,7 @@ def test_create_and_list_sites(sites_client: TestClient, auth_headers: dict[str,
     assert listing.status_code == 200
     body = listing.json()
     assert "items" in body
-    assert len(body["items"]) == 1
-    assert body["items"][0]["id"] == created["id"]
+    assert any(item["id"] == created["id"] for item in body["items"])
     assert body.get("next_cursor") is None
 
 
