@@ -1,0 +1,34 @@
+from functools import lru_cache
+from typing import Self
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PLACEHOLDER_CREDENTIAL_ENCRYPT_KEY = "0" * 64
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_env: str = "development"
+    credential_encrypt_key: str = PLACEHOLDER_CREDENTIAL_ENCRYPT_KEY
+    database_url: str = (
+        "postgresql+psycopg://postgres:postgres@localhost:5432/website_intelligence"
+    )
+    redis_url: str = "redis://localhost:6379/0"
+
+    @model_validator(mode="after")
+    def reject_placeholder_in_production(self) -> Self:
+        if (
+            self.app_env == "production"
+            and self.credential_encrypt_key == PLACEHOLDER_CREDENTIAL_ENCRYPT_KEY
+        ):
+            raise ValueError(
+                "CREDENTIAL_ENCRYPT_KEY must not be the placeholder in production"
+            )
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
