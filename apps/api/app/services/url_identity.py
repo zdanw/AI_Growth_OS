@@ -2,7 +2,7 @@
 
 `normalization_algorithm_version` dispatches to a registered historical
 implementation — never silently falls through to the latest algorithm.
-Full DB immutability triggers for identity_rule_versions are Task 6.
+DB immutability of identity_rule_versions is enforced by triggers (Task 6).
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models import IdentityRuleVersion, UrlIdentity
+from app.models import IdentityRuleVersion, Site, UrlIdentity
 
 Rules = Mapping[str, Any]
 NormalizeFn = Callable[[str, Rules], str]
@@ -91,11 +91,18 @@ def create_or_advance_identity_rules(
     rules: Rules,
     algorithm_version: str,
 ) -> IdentityRuleVersion:
-    """Insert the next identity_rule_versions row; never UPDATE an existing version."""
+    """Insert the next identity_rule_versions row; never UPDATE an existing version.
+
+    Concurrent-safe: locks the site row (FOR UPDATE) before allocating version.
+    """
     if algorithm_version not in ALGORITHM_REGISTRY:
         raise UnknownAlgorithmVersion(
             f"No normalization implementation for {algorithm_version!r}"
         )
+
+    site = db.scalar(select(Site).where(Site.id == site_id).with_for_update())
+    if site is None:
+        raise ValueError(f"Site {site_id} not found")
 
     current_max = db.scalar(
         select(func.coalesce(func.max(IdentityRuleVersion.version), 0)).where(
