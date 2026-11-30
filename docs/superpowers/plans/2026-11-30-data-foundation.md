@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans.  
 > **禁止**单 Agent 跑完 T1–T17；按四里程碑验收。  
 > **禁止**自行重定义公共字段。  
-> **硬性门禁（非建议）：T2 未完成完整字段级 `DATA_DICTIONARY.md` 并合并前，禁止开始 ORM 编码。**
+> **硬性门禁（非建议）：T2 必须产出并评审通过独立文件 `apps/api/docs/DATA_DICTIONARY.md`（每表字段/类型/null/默认/UK/索引/FK/ON DELETE 齐全）。本 Implementation Plan 中的表摘要 ≠ 已完成字典；不得因计划已列部分字段而提前放行 ORM。**
 
 **Goal:** 交付第一期 Website Intelligence：GSC/GA4/爬虫/业务配置 → 可信 Landing Page Value 主榜 + 五页工作台。
 
@@ -22,7 +22,8 @@
 - Unique scope = `site_id + conversion_definition_id + config_version + event_name + dedupe_key_name + dedupe_key_value`（**含 key_name**）。
 - 全局去重以 `ga4_dedupe_attribution` **UNIQUE + 事务内原子归属** 为保证；raw 表唯一索引 **不能**单独保证不双计。
 - **Winner 变更（P0）：** 默认可保留、禁随意覆盖；冲突同事务重评；撤销 → conflict/unresolved；同事务递增 **attribution_revision** + Outbox 重算任务；聚合用 revision 判定 freshness，**不用**单 key epoch 的 max 冒充整体新鲜。
-- **跨日去重（P0）：** 全 scope 扫库内观察 + **`ga4_dedupe_scope_coverage`** 证明范围完整；范围不全 → unique 不得 complete；日级重算禁整表重建 attribution。
+- **跨日去重（P0）：** 全 scope 扫库内观察 + **`ga4_dedupe_scope_coverage` 可验证证明**（绑定来源 coverage 指纹；来源变更须使旧 scope 失效）；范围不全 → unique 不得 complete；日级重算禁整表重建 attribution。
+- **Outbox Worker（P0）：** 计算前后比对 revision；旧 Worker **不得**把更新的 stale head 清成 fresh；消费幂等；更新 head 须条件更新/行锁。
 - **Raw 幂等（P0）：** 有 key 用 **部分唯一索引 WHERE key IS NOT NULL**；无 key **禁止** NULLS NOT DISTINCT 压扁；无 key 观察用 source_observation_id 或只进 daily 聚合层。
 - `session_landing` 仅当能力+数据质量门槛通过；否则 unresolved → partial。
 - `SiteConfigVersion` 不可变快照；`(site_id, identity_rules_version)` **复合 FK** → `identity_rule_versions`。
@@ -204,7 +205,8 @@ docs/qa/{manual-google-checklist,manual-deferral-template,reliability-test-matri
 | unique_dedupe_claimed | bool | no | default false |
 | aggregation_only | bool | no | default true |
 | row_result_status | text | no | known\|unknown\|partial\|failed — **行级**，非页面 LPV status |
-| capability_status | text | no | unique_ready\|aggregate_only\|unsupported |
+| aggregate_count_capability | text | no | ready\|degraded\|unsupported\|unknown |
+| event_level_unique_capability | text | no | ready\|unsupported\|unknown |
 | reasons | jsonb | no | default [] |
 | attribution_revision | bigint | yes | 计算时所读定义级 revision；known unique 必填 |
 | created_at / updated_at | timestamptz | no | |
@@ -322,23 +324,51 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 
 **不可变** `page_value_snapshots` **永不**被改成 stale；过期通过 `site_value_head.is_stale` / 新快照替换指针表达。
 
-##### Winner 变更 + Outbox（P0 冻结）
+##### Winner 变更 + Outbox 入队（P0）
 
-1. 普通重复同步、无冲突 → 保留 winner（`ON CONFLICT DO NOTHING`）；禁无证据覆盖。  
-2. 发现冲突观察 → **同一事务**：重评归属；不可靠则撤销 winner + key `attribution_epoch++`；**递增** `ga4_attribution_revision.revision`；写入 `ga4_recompute_outbox`（受影响日）；将 `site_value_head.is_stale=true`（若当前头依赖该定义）。  
-3. **禁止**静默改 winner 却不入队重算。  
-4. `ga4_conversion_daily` / 新 LPV 快照记录计算时读取的 **`attribution_revision`**（按定义）；仅当与当前 revision **相等** 才可视为最新；**禁止**用 max(key epochs) 判断。  
-5. Worker 消费 Outbox 重算 conversion 日行 + LPV；成功后更新 `site_value_head`（新 snapshot_id，`is_stale=false` 若已追上）。  
-6. `session_landing` 仅当能力+数据质量门槛通过。
+1. 无冲突重复同步 → 保留 winner；禁无证据覆盖。  
+2. 冲突观察 → **同一事务**：重评；撤销则 key `attribution_epoch++`；**`ga4_attribution_revision.revision++`**；写 Outbox；`site_value_head.is_stale=true`。  
+3. 禁静默改 winner 却不入队。  
+4. 聚合/快照记录计算时 **`attribution_revision`**；禁 max(key epoch)。  
+5. `session_landing` 仅当能力+质量门槛通过。
 
-##### 跨日期去重 + scope coverage（P0 冻结）
+##### Outbox Worker 并发协议（P0 冻结）
 
-1. 新观察须查询同 dedupe_scope 下库内 **全部日期** 记录。  
-2. **额外**须满足 `ga4_dedupe_scope_coverage`：声明的 `[scope_start_date, scope_end_date]` 内，所有 GA4 来源日均已完整同步；否则 unique **不得** complete。  
-3. winner 变化 → 所有受影响日入 Outbox；禁整表重建 attribution。  
-4. 历史回补/延迟更新 → 提升 `reconciliation_generation` 并重新核对；缺失/截断 → partial。
+1. Worker 领取 Outbox 行（`FOR UPDATE SKIP LOCKED` 或等价）；记录 `target_revision = outbox.attribution_revision` 及涉及 definition 集合。  
+2. **开始计算时**读取各定义当前 `ga4_attribution_revision.revision` → `revision_at_start`。  
+3. 若任一 `revision_at_start > target_revision`（已有更新观察）→ 仍可算历史快照，但 **不得** 将 head 标 fresh；将本 Outbox 标 done/superseded，依赖更新的 Outbox。  
+4. **写入快照 / 更新 head 前** 再次读取 `revision_now`。  
+5. **仅当** 对所有参与定义：`revision_at_start == revision_now ==` 计算所用 revision，**且** 不存在同 site+定义+config 下 `status=pending|processing` 且 `attribution_revision >` 本任务 revision 的 Outbox 时，才允许：  
+   `UPDATE site_value_head SET current_snapshot_id=$new, is_stale=false WHERE … AND is_stale=true AND expected_attribution_revision 匹配`（条件更新失败则保留 stale，不倒退）。  
+6. **旧 Worker 完成较新 stale 头时：禁止 clear stale**（`test_old_recompute_worker_cannot_clear_newer_stale_head`）。  
+7. Outbox 消费 **幂等**：以 `(outbox_id)` 或 `(site, def, config, revision, affected_dates_hash)` 去重；重复消费不得双计 conversion。  
+8. 多 Worker 更新 head 必须行锁或 CAS；失败即重试/放弃，不得覆盖更新的 revision watermark。
 
-#### `ga4_dedupe_scope_coverage`（完整）
+##### 跨日期去重 + scope coverage 证明（P0 冻结）
+
+1. 新观察扫描库内同 scope 全日期。  
+2. **`ga4_dedupe_scope_coverage` 必须可证明，而非仅声明**：见下表与失效规则。  
+3. winner 变化 → 受影响日入 Outbox；禁整表重建 attribution。  
+4. 来源回补/重同步 → **使旧 scope coverage 失效**（status≠complete），须全范围重新核对后才能恢复 complete。
+
+#### `source_date_coverage`
+
+| 字段 | 类型 | null | 业务 |
+| --- | --- | --- | --- |
+| id | uuid | no | PK |
+| site_id | uuid | no | |
+| source | text | no | gsc\|ga4\|crawl |
+| dataset | text | no | …\|ga4_landing_event\|… |
+| date | date | no | |
+| status | text | no | complete\|partial\|delayed\|failed |
+| coverage_generation | bigint | no | 该日该 dataset 每次成功同步/状态变更递增 |
+| content_fingerprint | text | yes | 可选：行数/校验和，辅助证明 |
+| reason | text | yes | |
+| **UK** | (site_id, source, dataset, date) | | |
+
+**complete 含义：** 该日通过完整性检查（非截断、非 delayed、非「仅有行存在」）；禁止「有记录即 complete」。
+
+#### `ga4_dedupe_scope_coverage`（可验证证明）
 
 | 字段 | 类型 | null | 业务 |
 | --- | --- | --- | --- |
@@ -346,17 +376,25 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | site_id | uuid | no | |
 | conversion_definition_id | uuid | no | |
 | config_version | int | no | |
-| scope_start_date | date | no | 如定义在该 config 下生效最早日 |
-| scope_end_date | date | no | 已纳入核对的终止日 |
-| status | text | no | complete\|partial\|failed |
-| reconciliation_generation | bigint | no | 全范围核对代数 |
+| scope_start_date | date | no | |
+| scope_end_date | date | no | |
+| status | text | no | complete\|partial\|failed\|**stale** |
+| reconciliation_generation | bigint | no | 本轮全范围核对代数 |
+| source_dataset | text | no | 固定 `ga4_landing_event`（或字典规定的去重所依赖 dataset） |
+| source_coverage_fingerprint | jsonb | no | 核对时刻范围内每日 `{date, coverage_generation, status}` 快照 |
 | reconciled_at | timestamptz | yes | |
 | reason | text | yes | |
 | **UK** | (site_id, conversion_definition_id, config_version) | | |
 
-必测：`test_new_observation_invalidates_previous_unique_attribution_when_ambiguous`；`test_cross_date_unique_change_recomputes_all_affected_days`；`test_scope_coverage_incomplete_blocks_unique_complete`；`test_max_key_epoch_does_not_hide_stale_aggregate`。
+**语义（P0）：**
+1. `complete` **当且仅当** 范围内 **每一日** `source_date_coverage` 均为通过完整性检查的 complete，且 `source_coverage_fingerprint` 记录了核对时各日 `coverage_generation`。  
+2. 范围内任一日 `source_date_coverage` 状态或 `coverage_generation` **变化**（回补、重同步、变 partial）→ 必须将对应 scope 行标为 **`stale` 或 partial**，并使依赖其的 unique 结果不得再宣称完整。  
+3. 只有 **重新核对整个声明范围**（新 `reconciliation_generation` + 新 fingerprint）后才能恢复 `complete`。  
+4. 「所有日期都有某行」≠ complete；必须以每日完整性检查为准。
 
-#### `ga4_definition_date_status`（定义级评估凭证 — 完整）
+必测：`test_source_coverage_change_invalidates_dedupe_scope_coverage`；`test_old_recompute_worker_cannot_clear_newer_stale_head`；跨日/歧义归属既有测试。
+
+#### `ga4_definition_date_status`（定义级评估凭证）
 
 | 字段 | 类型 | null | 业务 |
 | --- | --- | --- | --- |
@@ -365,43 +403,33 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | date | date | no | |
 | conversion_definition_id | uuid | no | |
 | config_version | int | no | |
-| requested_counting_mode | text | no | 评估时所请求的 `event_count` \| `unique_conversion_id`（来自快照定义） |
+| requested_counting_mode | text | no | event_count \| unique_conversion_id |
 | status | text | no | complete\|partial\|failed |
-| capability_status | text | no | unique_ready\|aggregate_only\|unsupported\|unknown |
+| aggregate_count_capability | text | no | ready\|degraded\|unsupported\|unknown — **聚合计数能力** |
+| event_level_unique_capability | text | no | ready\|unsupported\|unknown — **事件级 unique 能力** |
 | evaluated_at | timestamptz | no | |
 | reason | text | yes | |
 | **UK** | (site_id, date, conversion_definition_id, config_version) | | |
 
-##### 兼容矩阵（P1 冻结 — 写入 GA4_CAPABILITIES.md 与 T11）
+> **废弃**单一模糊的 `capability_status` 作为唯一字段；若保留兼容列，必须明确映射自上述两维，禁止混用。
 
-| 请求口径 | 能力状态 | 来源完整 | 跨日 scope | 定义日 status |
-| --- | --- | --- | --- | --- |
-| event_count | aggregate_only | 是 | n/a | **complete**（可 known zero） |
-| event_count | unique_ready | 是 | n/a | **complete** |
-| event_count | unsupported | 任意 | n/a | partial 或 failed |
-| unique_conversion_id | unique_ready | 是 | **scope complete** | **complete** |
-| unique_conversion_id | aggregate_only | 是 | 任意 | **partial**（禁 known zero） |
-| unique_conversion_id | unsupported | 任意 | 任意 | partial 或 failed |
-| 任意 | unknown | 任意 | 任意 | **不得 complete** |
-| 任意 | 任意 | 截断/缺失 | 任意 | **partial** |
-| 任意 | 任意 | 请求失败 | 任意 | **failed** |
+##### 兼容矩阵（P1 冻结 — 双能力维度）
 
-**complete + known zero 必须同时满足：**  
-(1) 存在 `ga4_definition_date_status`；(2) 来源日完整；(3) capability 满足 `requested_counting_mode`；(4) unique 口径下 **scope coverage complete**；(5) 无已确认正向贡献。  
-无本表行 → **不得**推断 known zero。
+| 请求口径 | 聚合能力 | Unique 能力 | 来源完整 | 跨日 scope | 定义日 status |
+| --- | --- | --- | --- | --- | --- |
+| event_count | ready | unsupported | 是 | n/a | **complete**（可 known zero） |
+| event_count | ready | ready | 是 | n/a | **complete** |
+| event_count | degraded/unsupported | 任意 | 任意 | n/a | partial 或 failed |
+| unique_conversion_id | ready | ready | 是 | **scope complete 且未 stale** | **complete** |
+| unique_conversion_id | ready | unsupported | 是 | 任意 | **partial**（禁 known zero；**不**因 unique 不可用而否定「若改用 event_count 本可 complete」——但本行仍按 unique 请求判 partial） |
+| unique_conversion_id | 非 ready | 任意 | 任意 | 任意 | partial 或 failed |
+| 任意 | unknown | 任意 | 任意 | 任意 | **不得 complete** |
+| 任意 | 任意 | 任意 | 截断/缺失 | 任意 | **partial** |
+| 任意 | 任意 | 任意 | 失败 | 任意 | **failed** |
 
-#### `source_date_coverage`
-
-| 字段 | 类型 | null |
-| --- | --- | --- |
-| id | uuid | no |
-| site_id | uuid | no |
-| source | text | no | gsc\|ga4\|crawl |
-| dataset | text | no | gsc_page\|gsc_query\|gsc_query_page\|ga4_landing_event\|crawl_pages |
-| date | date | no |
-| status | text | no | complete\|partial\|delayed\|failed |
-| reason | text | yes |
-| **UK** | (site_id, source, dataset, date) | |
+**原则：** Unique 不可用 ≠ 否定 Event Count 完整性；聚合完整 ≠ Unique 完整。  
+**complete + known zero：** 有 definition_date_status；来源日完整；**对应请求口径的能力维 ready**；unique 时 scope complete 且未 stale；无正向贡献。  
+无本表行 → 不得推断 known zero。
 
 #### `identity_rule_versions`（不可变 URL 规则）
 
@@ -415,23 +443,25 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | rules_hash | text | no | |
 | created_at | timestamptz | no | |
 | **UK** | (site_id, version) | | |
-| **禁止** | UPDATE | | |
+| **禁止** | UPDATE / DELETE（应用层禁权 + DB 触发器或 revoke）；被快照引用时 **ON DELETE RESTRICT** | | |
 
-#### `url_relation_versions`（不可变关系图 — P0/P1 一期必建）
+`normalization_algorithm_version` 必须映射到仓库内 **可执行** 的历史实现（registry：`norm-v1` → 模块路径）；仅存字符串而无实现 → 历史重算失败。
+
+#### `url_relation_versions`（不可变关系图 — 一期必建）
 
 | 字段 | 类型 | null | 业务 |
 | --- | --- | --- | --- |
 | id | uuid | no | PK |
 | site_id | uuid | no | |
 | version | int | no | |
-| graph_json | jsonb | no | 完整关系边快照，或可还原的变更日志+基线 |
+| graph_json | jsonb | no | 完整关系边快照，或可还原变更日志+基线 |
 | graph_hash | text | no | |
 | created_at | timestamptz | no | |
 | **UK** | (site_id, version) | | |
-| **禁止** | UPDATE | | |
+| **禁止** | UPDATE / DELETE；被 `page_value_snapshots` 引用时 **ON DELETE RESTRICT** | | |
 
-运行时 `url_relations` 仅表示**当前**图；每次人工修复/重算冲突并提交后 **递增** `url_relation_versions` 并写入完整快照。  
-历史 LPV 重算 **必须**钉住 `url_relation_version`，不得读当前 `url_relations` 表替代。
+运行时 `url_relations` = 当前图；提交修复后递增版本快照。  
+历史重算钉住 `url_relation_version`；**任一钉住版本对象缺失 → 重算失败**，禁止回退读当前图（`test_historical_recompute_fails_if_pinned_version_unavailable`）。
 
 #### `site_config_versions`
 
@@ -464,14 +494,17 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 - `url_identities`, `url_relations`（当前）, `url_match_issues`  
 - `business_profiles`, `money_pages`  
 - `sync_jobs` 部分唯一；`crawl_*`  
-- `page_value_snapshots`：config_version, snapshot_hash, identity_rules_version, normalization_algorithm_version, **url_relation_version**, calculation_version, **attribution_revision_by_definition** (jsonb)  
+- `page_value_snapshots`：config_version, snapshot_hash, identity_rules_version, normalization_algorithm_version, url_relation_version, calculation_version, attribution_revision_by_definition；对 identity/relation 版本 **FK RESTRICT**  
 - `page_value_rows`：无泛化 value_status  
-- `ga4_conversion_daily`：含 **`attribution_revision`**（计算时所读），不用 max(key epoch)  
+- `ga4_conversion_daily`：`attribution_revision`；`capability` 拆维时与 definition_date_status 一致  
 - `audit_events`：无 Site cascade  
 
-- [ ] 写完整 `DATA_DICTIONARY.md`（每表全字段）并评审  
-- [ ] 约束测试：部分唯一 raw 索引、attribution UK、revision、scope coverage、复合 FK、relation versions  
-- [ ] **禁止**实现 NULLS NOT DISTINCT 压扁无 key 行  
+**T2 完成定义（再次强调）：**  
+本计划内的字段表是设计摘要。**真正门禁交付物**是独立 `DATA_DICTIONARY.md`，须覆盖 **全部** 表（含 users/sites/credentials/business/money/sync/crawl/snapshots/rows/outbox/revision/scope…）的字段、约束、索引、FK、删除策略，经评审合并后才可 ORM。摘要齐全 ≠ 字典完成。
+
+- [ ] 写并评审通过完整 `DATA_DICTIONARY.md`  
+- [ ] 约束测试：部分唯一 raw、attribution、revision、scope fingerprint 失效、复合 FK、版本 RESTRICT、禁删历史版本  
+- [ ] 禁止 NULLS NOT DISTINCT 压无 key  
 - [ ] 再写 ORM + migration  
 - [ ] Commit: `feat: complete data dictionary and ORM constraints`
 
@@ -587,7 +620,7 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 聚合≠明细入口；失败 → partial。同步写 definition_date_status、scope_coverage、revision/outbox。
 
 - [ ] 测：跨 LP；能力/质量门槛；缺 definition_date_status≠0；两定义  
-- [ ] 测：归属失效 Outbox；跨日重算；scope 不全；max epoch 不掩盖 stale；unique+aggregate_only≠known0；时区不一致不得 complete  
+- [ ] 测：归属失效 Outbox；跨日重算；scope 不全；`test_source_coverage_change_invalidates_dedupe_scope_coverage`；`test_old_recompute_worker_cannot_clear_newer_stale_head`；max epoch 不掩盖；event_count 在 unique unsupported 时仍可 complete；unique+unique-unsupported≠known0；时区不一致不得 complete  
 - [ ] Commit `feat: GA4 sync with capability, revision outbox, scope coverage`
 
 ---
@@ -626,7 +659,7 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 
 **公式：** Σ known 贡献；partial 小计不进默认主榜。
 
-**必测：** 跨 LP；历史全套版本钉住；归属失效→head stale→重算；跨日+scope；max epoch 不掩盖；组合状态；缺 definition_date_status≠0；unique+aggregate_only≠known0  
+**必测：** 跨 LP；历史全套版本钉住；`test_historical_recompute_fails_if_pinned_version_unavailable`；归属失效→stale→旧 Worker 不能 clear；跨日+scope 失效；双能力维矩阵；缺 definition_date_status≠0  
 **依赖：** T5–T11  
 - [ ] Commit `feat: page value engine with revision-aware freshness`
 
@@ -682,9 +715,13 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | **历史 config+identity+norm+relation 重算** | 全套版本钉住 | T6/T7/T13 **M3** |
 | **归属歧义失效** | revision++；Outbox；head stale；重算 | T11/T13 **M3** |
 | **跨日 unique + scope 不全** | 受影响日重算；不得 complete | T11 **M3** |
-| **max(key epoch) 不变但某 key 变了** | 旧聚合仍被标 stale（靠 revision） | T11 **M3** |
+| **来源 coverage 变更** | 旧 scope coverage 失效 | T11 **M3** |
+| **旧 Outbox 完成时已有更新 revision** | 不得把更新的 stale head 清成 fresh | T11/T13 **M3** |
+| **max(key epoch) 不变但某 key 变了** | 靠 revision 标 stale | T11 **M3** |
+| **钉住版本对象缺失** | 历史重算失败，不读当前 | T13 **M3** |
 | 无 definition_date_status | ≠ known zero | T11/T13 |
-| unique + aggregate_only | ≠ known zero | T11/T13 |
+| event_count + unique 能力 unsupported | 仍可 complete（聚合维 ready） | T11/T13 |
+| unique + unique 能力 unsupported | ≠ known zero（partial） | T11/T13 |
 | 时区不一致 | 日数据不得 complete | T11 |
 | 一定义 known 另一 partial | 页面 partial，不进主榜 | T13 |
 | 重复同步无冲突 | 不翻倍；不改 winner | T9–T11 |
@@ -698,10 +735,11 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | --- | --- |
 | 数据字典硬性门禁 | T2 |
 | Raw 部分唯一索引（禁 NULLS NOT DISTINCT 压无 key） | T2/T11 |
-| attribution_revision + Outbox + site_value_head | T2/T11/T13 |
-| dedupe_scope_coverage | T2/T11 |
-| url_relation_versions | T2/T6/T13 |
-| 兼容矩阵 + 质量元数据门槛 | T11 |
+| attribution_revision + Outbox 并发协议 | T2/T11/T13 |
+| scope coverage 指纹证明 + 失效 | T2/T11 |
+| 双能力维矩阵 | T11/T13 |
+| 历史版本 RESTRICT + 可执行算法 registry | T2/T6/T7/T13 |
+| 计划摘要 ≠ DATA_DICTIONARY 完成 | T2 门禁 |
 | ga4_property_timezone | T2/T8/T11 |
 | 并行：T5 等 T4；normalize 可与 T3 并行准备 | 依赖图 |
 | 复合 FK (site_id, identity_rules_version) | T2 |
@@ -709,16 +747,13 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 
 ---
 
-## 本轮修订（冻结前 v1.0 候选）
+## 本轮修订（v1.0 冻结前）
 
-1. **P0** 修复 raw 唯一索引：有 key 部分唯一；无 key 不压扁  
-2. **P0** `attribution_revision` + Outbox + `site_value_head`；禁用 max(epoch)  
-3. **P0** `ga4_dedupe_scope_coverage` 证明跨日范围完整  
-4. **P0** `url_relation_versions`；历史重算钉住关系图  
-5. **P1** `ga4_property_timezone` 与日期口径  
-6. **P1** GA4 抽样/(other)/截断/threshold 等质量门槛  
-7. **P1** 完整 counting_mode×capability 兼容矩阵  
-8. 校正 T3/T5 并行表述；复合 FK  
+1. **P0** Scope coverage：绑定 `source_coverage_fingerprint` / `coverage_generation`；来源变更 → stale；须全范围重核  
+2. **P0** Outbox Worker：revision 双读、旧任务不得 clear 新 stale、幂等、CAS 更新 head  
+3. **P1** 能力拆为 `aggregate_count_capability` × `event_level_unique_capability`；重写兼容矩阵  
+4. **P1** 历史版本生命周期：禁 UPDATE/DELETE、FK RESTRICT、缺失则重算失败、算法版本可执行 registry  
+5. **澄清** 计划摘要 ≠ `DATA_DICTIONARY.md` 完成；T2 门禁仍硬性  
 
 **不新增里程碑；仍为 17 Tasks。**
 
@@ -726,4 +761,4 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 
 **Plan:** `docs/superpowers/plans/2026-11-30-data-foundation.md`
 
-修完本轮后可作为 **v1.0 冻结候选**。请确认是否冻结并开始 **M1**；选择 Subagent-Driven 或 Inline。
+请确认是否冻结 **v1.0** 并开始 **M1**；选择 Subagent-Driven 或 Inline。
