@@ -2,8 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans.  
 > **禁止**单 Agent 跑完 T1–T17；按四里程碑验收。  
-> **禁止**自行重定义公共字段。  
-> **硬性门禁（非建议）：T2 必须产出并评审通过独立文件 `apps/api/docs/DATA_DICTIONARY.md`（每表字段/类型/null/默认/UK/索引/FK/ON DELETE 齐全）。本 Implementation Plan 中的表摘要 ≠ 已完成字典；不得因计划已列部分字段而提前放行 ORM。**
+> **禁止**自行重定义公共字段（以设计冻结包为准）。  
+> **流程硬门禁：** **M0 设计冻结包**全部评审合并后，才允许声明 v1.0 冻结并开始 **任何实现**（含 T1 脚手架）。本计划内表摘要 ≠ 字典完成。
 
 **Goal:** 交付第一期 Website Intelligence：GSC/GA4/爬虫/业务配置 → 可信 Landing Page Value 主榜 + 五页工作台。
 
@@ -11,7 +11,24 @@
 
 **Tech Stack:** Python 3.12, FastAPI, SQLAlchemy 2, Alembic, Pydantic v2, ARQ, httpx, PostgreSQL 16, Redis 7, React 18 + Vite + TS, Docker Compose.
 
-**Spec:** `docs/superpowers/specs/2026-11-30-data-foundation-design.md`
+**Spec:** `docs/superpowers/specs/2026-11-30-data-foundation-design.md`  
+**Design Freeze Package:** `docs/superpowers/design-freeze/` → 实现期只读权威副本同步至 `apps/api/docs/`、`docs/ops/`、`docs/qa/`。
+
+## M0 — 设计冻结包（实现前强制）
+
+| 文档 | 路径（冻结权威） | 实现阶段职责 |
+| --- | --- | --- |
+| `DATA_DICTIONARY.md` | `docs/superpowers/design-freeze/DATA_DICTIONARY.md` | **T2** 按字典实现 ORM + Migration（**禁止**在 T2 首次编写字典） |
+| `openapi-frozen.md` | `docs/superpowers/design-freeze/openapi-frozen.md` | **T14** 按契约实现/验收 API（冻结前已齐；T14 不发明字段） |
+| `GA4_CAPABILITIES.md` | `docs/superpowers/design-freeze/GA4_CAPABILITIES.md` | **T11** 按矩阵实现探测与评估 |
+| `reliability-test-matrix.md` | `docs/superpowers/design-freeze/reliability-test-matrix.md` | 各 Task 实现并跑通对应测项 |
+| `backup-retention.md` | `docs/superpowers/design-freeze/backup-retention.md` | 按策略配置运维/Compose |
+| `egress-firewall.md` | `docs/superpowers/design-freeze/egress-firewall.md` | 按策略配置部署与 SafeHttp 第二道防线 |
+| `QUEUE_CONTRACTS.md` | `docs/superpowers/design-freeze/QUEUE_CONTRACTS.md` | Outbox + Value Recompute 并发/依赖/重试 |
+| `LPV_STATUS_RULES.md` | `docs/superpowers/design-freeze/LPV_STATUS_RULES.md` | 日/窗口状态、rankable、适用性 |
+
+**冻结声明条件：** 上表文档全部存在、无「…/同理/待定」缺口、人工评审勾选通过。  
+**未完成 M0 = 不得开始 T1。**
 
 ## Global Constraints
 
@@ -36,20 +53,23 @@
 - **`identity_rule_versions` + `url_relation_versions`** 不可变；重算钉住完整 input_manifest。
 - **GA4 Property：** 验证 Property ID + timezone + currency；切换/口径变更 → 新 binding 行 + 新 SiteConfigVersion；Daily/Raw UK 含 binding。
 - SafeHttpClient：开发←T1，集成验收←T9 后；OAuth GETDEL；审计无 Site cascade；生产禁占位密钥。
-- **T2 `DATA_DICTIONARY.md` = P0 阻断条件**（ORM 前硬门禁）。
-- 四里程碑；M3 必测含：跨 LP、历史钉住、归属失效、跨日+scope 缺口日 partial、coverage 原子批、Value Recompute、input_manifest CAS。
+- **M0 设计冻结包 = 实现前 P0 阻断**；T2 = 按已冻结字典实现 ORM（不再编写字典）。
+- 失效入队原子性：输入变更事务内写 head stale + `value_recompute_queue`（或同事务 transactional outbox）；禁「已 stale 无任务」。
+- Manifest 读取：一致性快照 / 版本锁；禁拼出从未同时存在的输入组合。
+- 四里程碑 + **M0**；M3 必测含：跨 LP、历史钉住、归属失效、缺口日 partial、coverage 原子批、Outbox↔Value 依赖、manifest CAS。
 
 ## 里程碑
 
 | M | Tasks | 验收 |
 | --- | --- | --- |
-| M1 | T1–T8 | 登录、建站、业务+快照、OAuth |
-| M2 | T9–T12 | 同步不翻倍、coverage、SafeHttp、GA4 能力+数据质量门控 |
-| M3 | T13–T15 | LPV；跨 LP；历史全套版本钉住；归属失效；跨日+scope coverage；Disconnect/删站 |
-| M4 | T16–T17 | 五页工作流；夹具；真实 Google 或正式延期单 |
+| **M0** | 设计冻结包 | 字典/OpenAPI/能力/矩阵/运维/队列契约/LPV 规则评审通过；**才可 v1.0 冻结** |
+| M1 | T1–T8 | 登录、建站、业务+快照、OAuth（**T2=ORM from 冻结字典**） |
+| M2 | T9–T12 | 同步不翻倍、coverage 原子批、SafeHttp、GA4 按已冻结能力矩阵 |
+| M3 | T13–T15 | LPV；Value Recompute；跨 LP；历史钉住；Disconnect/删站 |
+| M4 | T16–T17 | 五页；夹具；真实 Google 或延期单 |
 
-**并行（显式，已校正）：**  
-T1→T2 串行。T2 后仅 T3。`normalize_url` 纯函数单测可与 T3 并行；完整 T5（含 DB）←T4。T4←T3；T6←T5；T7←T4；T8←T4；T9←T2；T10←T9；**T12 可自 T1 开发 SafeHttp，集成验收与爬虫调用须在 T9 之后**；T11←T9+T7；T13←T5–T11；T14←T13；T15∥T14；T16←T14 合入；T17 最后。
+**并行（M0 通过后）：**  
+T1→T2 串行。T2 后仅 T3。`normalize_url` 纯函数单测可与 T3 并行；完整 T5（含 DB）←T4。T4←T3；T6←T5；T7←T4；T8←T4；T9←T2；T10←T9；**T12 可自 T1 开发 SafeHttp，集成验收与爬虫调用须在 T9 之后**；T11←T9+T7（对照冻结 `GA4_CAPABILITIES.md`）；T13←T5–T11；T14←T13（对照冻结 OpenAPI）；T15∥T14；T16←T14 合入；T17 最后。
 
 ## 页面范围
 
@@ -66,9 +86,8 @@ apps/api/app/schemas/*.py
 apps/api/app/api/routes_{auth,sites,google,sync,crawl,business,urls,values,health}.py
 apps/api/app/services/{url_identity,url_relations,conversions,page_value,coverage,data_health,google_oauth,google_gsc,google_ga4,safe_http,sync_lock,dedupe_attribution}.py
 apps/api/app/workers/{settings,tasks_sync,tasks_crawl,tasks_value}.py
-apps/api/docs/DATA_DICTIONARY.md          # T2 完整字段级，无省略号
-apps/api/docs/GA4_CAPABILITIES.md         # 能力探测硬门槛
-apps/api/docs/openapi-frozen.md
+docs/superpowers/design-freeze/*          # M0 权威；实现前必须齐
+apps/api/docs/{DATA_DICTIONARY,GA4_CAPABILITIES,openapi-frozen}.md  # 自冻结包同步
 apps/web/src/...
 docker-compose.yml
 scripts/migrate.sh
@@ -85,7 +104,7 @@ docs/qa/{manual-google-checklist,manual-deferral-template,reliability-test-matri
 
 **Files:** `docker-compose.yml`, `.env.example`, `scripts/migrate.sh`, `apps/api/app/{main,config,db}.py`, `apps/web` 最小壳, `apps/api/tests/test_health.py`, `test_prod_secrets.py`
 
-**依赖：** 无  
+**依赖：** **M0 已冻结**  
 **接口：** `GET /health` → `{status}`；`Settings` 在 `APP_ENV=production` 拒绝 `CREDENTIAL_ENCRYPT_KEY="0"*64`
 
 - [ ] 写失败测试 → 实现（postgres/redis healthcheck；api/worker depends_on healthy；默认不抢跑 migrate；`VITE_API_BASE_URL=http://localhost:8000`）→ 绿  
@@ -94,12 +113,14 @@ docs/qa/{manual-google-checklist,manual-deferral-template,reliability-test-matri
 
 ---
 
-### Task 2: 完整字段级数据字典 → 再 ORM
+### Task 2: 按已冻结数据字典实现 ORM + Migration
 
-**目标：** 每张表完整字段（名/类型/null/默认/业务含义/UK/索引/FK/ON DELETE）；**无「同理」「…」**。字典合并进 git 并评审后才允许建模型。  
-**不做：** 同步业务逻辑。
+**目标：** 严格按 `design-freeze/DATA_DICTIONARY.md`（已同步至 `apps/api/docs/`）实现 SQLAlchemy 模型与 Alembic migration；约束/索引/FK/ON DELETE/生成列与字典一字不差。  
+**不做：** 编写或「补充发明」字典字段；同步业务逻辑。
 
-**闸门：** `DATA_DICTIONARY.md` 合并前禁止 ORM PR。
+**闸门：** 字典已在 **M0** 评审通过；ORM PR 若偏离字典 → 拒绝。字典缺口 → **回 M0**，禁止在实现 Task 内补设计。
+
+**下列「分层 / 表摘要」仅便于阅读；权威字段级定义以冻结字典为准。**
 
 #### 分层
 
@@ -381,19 +402,51 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 | site_id | uuid | |
 | channel | text | |
 | window_days | int | |
-| reason | text | attribution\|gsc_sync\|ga4_sync\|crawl\|config\|identity\|relation\|calculation\|… |
-| trigger_ref | jsonb | 如 outbox_id / sync_batch_id / config_version |
-| requested_input_fingerprint | text null | 可选目标 |
-| status | pending\|leased\|processing\|done\|failed\|superseded | |
-| lease_owner / lease_until | | |
+| reason_codes | text[] | 合并后的原因集合 |
+| trigger_refs | jsonb | 数组：outbox_id / sync_batch_id / config_version / … |
+| blocking_ga4_outbox_ids | uuid[] | 必须先 done/superseded 的 GA4 Outbox（可空） |
+| merge_key | text | 规范化 `(site_id, channel, window_days)` |
 | payload_version | int | pending 合并时递增 |
-| attempt_count / last_error | | |
+| lease_token | text null | 领取时生成；完成须带回 |
+| status | pending\|leased\|processing\|done\|failed\|dead\|superseded | |
+| lease_owner / lease_until | | default 租约 **60s**；可续约 |
+| attempt_count | int | |
+| max_attempts | int | **默认 8** |
+| next_attempt_at | timestamptz | 退避后可领时间 |
+| last_error | text null | |
+| successor_queue_id | uuid null | |
 | created_at / updated_at / completed_at | | |
 
-**P0 规则：**
-1. **所有**使 head stale 的输入变化必须产生可追踪的 Value Recompute 请求（幂等合并、租约、重试）。  
-2. Worker 整页重算 → 写 snapshot → **仅当** `input_manifest` 全等且无更新中的冲突任务时 CAS head → fresh。  
-3. GA4 Outbox done **只是**触发原因之一，不是 head 完成条件。
+##### Value Recompute 可靠性契约（P0 — 详见 `QUEUE_CONTRACTS.md`）
+
+| 项 | 规则 |
+| --- | --- |
+| **合并键** | 逻辑范围 = `(site_id, channel, window_days)`；协调锁同此三元组 |
+| **pending 合并** | 合并 `reason_codes`、`trigger_refs`、`blocking_ga4_outbox_ids`（并集）；`payload_version++`；不新建第二条 pending |
+| **leased/processing** | **禁止**改已领载荷；新输入 → 后继 pending（同 merge_key）；旧任务仅在后继已入队后可 `superseded` |
+| **失败重试** | 指数退避：`min(300, 2^attempt)` 秒；`attempt_count >= max_attempts` → `dead`；恢复入口：运维/API `requeue_dead` 或新输入再入队 pending |
+| **Worker 崩溃** | `lease_until` 过期且 status∈{leased,processing} → 可被其他 Worker 重新领取（`attempt_count++`，新 lease_token） |
+| **完成 CAS** | 须 `lease_token` 匹配 + `payload_version` 未变 + manifest fingerprint CAS；失败不得标 done |
+| **重复消费** | 同 id 已 done → no-op；禁止用过期 lease_token 更新 head |
+
+##### GA4 Outbox → Value Recompute 依赖（P0）
+
+1. 归属变更事务：GA4 Outbox upsert **且** Value Recompute 入队，`blocking_ga4_outbox_ids` 含该 outbox（及同窗口未完成相关 outbox）。  
+2. Value Worker **领取后**：若任一 `blocking_ga4_outbox_ids` 仍为 pending/leased/processing → **等待**（续租或放回 pending，`next_attempt_at` 短延迟）；**禁止**用旧 `ga4_conversion_daily` 写出并 CAS fresh。  
+3. Outbox 变 done/superseded → 唤醒/允许 Value 任务推进（轮询或 notify）。  
+4. Outbox `dead`/`failed` 超过策略 → Value 任务不得假装成功；页面保持 stale/partial，记录 blocker。  
+5. **Outbox done ≠ head fresh**；仅 Value Worker manifest CAS 成功才 fresh。
+
+##### 非 GA4 输入失效入队原子性（P0）
+
+| 触发 | 同事务必须完成 |
+| --- | --- |
+| GSC/GA4/crawl sync_batch 提交 | 来源+coverage 提交 **或** 其后紧随的同一应用事务：相关 head stale + Value Recompute 入队；推荐 **事务内写 queue**，提交后 worker 只轮询 DB（禁只发易丢的 Redis 消息） |
+| Config / identity / relation 新版本提交 | 同事务：head stale（受影响 channel×window）+ Value Recompute |
+| calculation_version 变更 | 同事务：站点所有 LPV head stale + 全窗口 Value Recompute |
+| 站点删除 | 同事务：取消/supersede 该 site 队列任务 → audit → 级联删；执行中 Worker 见 site 不存在 → no-op 且不写 head |
+
+**禁止**「输入已提交、head 已 stale、queue 未入队」的永久卡死；若用 transactional outbox 表，flush 必须有至少一次投递保证。
 
 #### `site_value_head`（可变当前默认快照指针）
 
@@ -453,10 +506,18 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 
 `page_value_snapshots` 同步写入同一 `input_manifest` + `input_fingerprint`。
 
-**失效义务：** SiteConfig / identity / normalization / url_relation / calculation_version / 来源 coverage 或 attribution revision **任一变化**，必须在同一事务或可靠失效流程中：相关 head `is_stale=true` **且** 入队 `value_recompute_queue`（不得只标 stale 而无重算入口）。
+##### Input Manifest 一致性读取（P0 — T13）
 
-非 head 的渠道/窗口查询：按需计算或读历史 snapshot，**不**占用/覆盖其他 head。  
-**不可变** snapshots 永不改 stale；新鲜度只经 head + Value Recompute CAS。
+1. Worker 组装 `manifest_at_start` / `manifest_now` 必须来自 **同一数据库一致性视图**：`REPEATABLE READ` 或更高，或对相关行（coverage 指针、attribution_revision、config/identity/relation 版本行、head）在同一事务内 `FOR SHARE`/`FOR UPDATE` 锁定后再读。  
+2. **禁止**跨多次非事务查询拼接「从未同时存在」的 coverage generation × revision × config 组合。  
+3. 来源数据行、coverage generation、definition revision 必须属于同一可验证输入版本（manifest 内记录的 generations/revisions 互相指称）。  
+4. 最终 CAS：`lease_token` + `payload_version` + `expected_input_fingerprint` + `expected_definition_revisions` 全部匹配。  
+5. 新输入已使 head 进入更新 stale / 更高 fingerprint 后，旧 Worker **无权** clear。
+
+**失效义务：** 见上表；必须 stale **且** 入队。
+
+非 head 渠道/窗口：按需或历史 snapshot，不覆盖其他 head。  
+**不可变** snapshots 永不改 stale。
 
 ##### Winner 变更 + GA4 Outbox 入队（P0）— 单事务
 
@@ -507,13 +568,15 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 
 **来源↔Coverage 原子批（P0 — T9/T10/T11 共同约束）：**
 1. 每次同步批次有唯一 `sync_batch_id`。  
-2. **同一 DB 事务**内完成：来源数据写入/upsert + Coverage History insert + Coverage 当前指针更新（`coverage_generation++`、fingerprint、quality）。  
-3. `content_fingerprint` 必须对应本次实际提交的数据集。  
-4. 事务失败 → 数据与 Coverage **均不得**部分可见。  
-5. **仅事务提交成功后**，才允许触发依赖该 Coverage 的 Value Recompute / 下游重算。  
-6. 禁止 Worker 读到「新 generation 指针」却读到旧/残缺来源行。
+2. **同一 DB 事务**内完成：来源数据写入/upsert/删除 + Coverage History insert + Coverage 当前指针更新（`coverage_generation++`、fingerprint、quality、`current_history_id`）。  
+3. **并发：** 对 `(site_id, source, dataset, date)` coverage 行 `FOR UPDATE` 后再递增 generation；禁两批次交错写同一日。  
+4. **`content_fingerprint`：** 覆盖本批实际提交结果，含 upsert、删除、分页与查询分片完成集合的规范化摘要；部分分片失败 → status=`partial`（或 failed），**禁止**误写 complete。  
+5. History.insert 与当前指针 `current_history_id` 同事务一致。  
+6. 事务失败 → 数据与 Coverage **均不得**部分可见。  
+7. **提交后下游：** 同事务写入 Value Recompute（推荐）或 transactional outbox；**提交成功 ≠ 下游已入队**除非入队在同一事务。禁只依赖易丢的进程内回调。  
+8. 禁止 Worker 读到「新 generation」却读到旧/残缺来源行。
 
-**complete 含义：** 该日通过完整性检查（非截断、非 delayed、非「仅有行存在」）；禁止「有记录即 complete」。
+**complete 含义：** 该日通过完整性检查（非截断、非 delayed、非「仅有行存在」、全部分片成功）；禁止「有记录即 complete」。
 
 #### `ga4_dedupe_scope_proof`（不可变证明记录）+ `ga4_dedupe_scope_coverage_head`（当前指针）
 
@@ -608,10 +671,55 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 | 所有适用定义均 complete **且**无正向金额贡献 | **known + 0** |
 | 币种不一致 / `currency_mismatch` | **partial**；禁止相加与静默换汇；**不得**进默认主榜 |
 
-「适用」= config 快照中启用、且日期落在定义生效区间内、且与请求 channel/window 相关。  
-「必要」：由 **SiteConfigVersion 内明确标记**（默认：所有适用定义均为必要）；**禁止** Worker 临时判定。
+「适用」= **对该历史日**所钉住的 `config_version` 快照中启用、且日期落在该快照内定义生效区间、且与 channel 相关。定义变更后：**历史日按该日计算时钉住的 config** 判断适用，禁止用「当前 config」回写历史适用性。  
+「必要」：由 **该 config 快照**明确标记（默认：所有适用定义均为必要）；**禁止** Worker 临时判定。
 
 **币种（T13）：** 汇总仅同一 `value_currency`；`source_currency` ≠ 定义 `value_currency` → `currency_mismatch`，不得作 known contribution；诊断小计可展示，禁入主榜。
+
+##### LPV 窗口状态汇总（P1 冻结 — 28/90 天）
+
+窗口 `[end_date - window_days + 1, end_date]` 内，对每个适用日先算「页面日状态」，再汇总：
+
+| 窗口内日状态集合 | 窗口 `landing_page_realized_value_status` |
+| --- | --- |
+| 全部 known（含 known+0） | **known**（金额 = 各日 known 之和） |
+| 存在任一 **failed**（必要定义失败映射到日） | **failed** |
+| 无 failed，但存在 partial | **partial**（诊断可展示已知日小计；**不得**进默认主榜） |
+| 无 failed/partial，但存在 unknown / 缺日评估 | **unknown** 或 **partial**（冻结：**缺评估凭证的日 → 窗口至少 partial**；完全无法判定窗口边界时 → unknown） |
+| 定义仅在窗口中间段生效 | 未生效日 **不**计入缺失；仅对生效日应用上表 |
+| head `is_stale` | API 拒绝将该窗口当默认完整主榜（即使行上曾有 known） |
+
+##### Rankable（P1 冻结）
+
+日级：`is_rankable_day := gsc_page coverage complete ∧ ga4_landing_event coverage complete`（按当日 binding）。  
+特例：
+- **未绑定 GA4 / 无 Property：** `ga4_landing_event` 不得 complete → 日不可 rankable。  
+- **已绑定但无启用 ConversionDefinition：** 来源日仍可 rankable（流量日）；**LPV known 主榜**要求有适用定义且窗口状态 known；无适用定义 → LPV status=`unknown`（或配置允许的 empty），**不得** known+0 冒充「无转化＝零价值完整」。  
+- 默认主榜行：`is_rankable=true` **且** 窗口 LPV status=`known` **且** head 非 stale。
+
+#### Binding / Config 引用矩阵（P0 — 字典必须逐表写死 FK）
+
+| 表 | Binding 约束 |
+| --- | --- |
+| `site_google_bindings` | PK `id`；UK `(site_id, binding_version)`；UK `(site_id, binding_version, id)` |
+| `site_config_versions` | 列 `ga4_binding_id`+`ga4_binding_version`；复合 FK 证明同属一行 |
+| `ga4_landing_event_raw` | `ga4_binding_id` NOT NULL；复合 FK `(site_id, config_version, ga4_binding_id)` → config 暴露 UK |
+| `ga4_landing_event_daily` | `ga4_binding_id` NOT NULL；UK 含该列；FK → bindings.id |
+| `ga4_conversion_daily` | **不存**独立 binding_id；**必须** `FOREIGN KEY (site_id, config_version) REFERENCES site_config_versions(site_id, version)`；binding 仅经不可变 config 推导——字典写明「间接引用，禁止应用层跳过 FK」 |
+| `ga4_dedupe_attribution` | FK `(site_id, config_version)` → config；winner raw 复合 scope 一致（raw 已钉 binding） |
+| `ga4_attribution_revision` | PK 含 `config_version`；FK → config |
+| `ga4_recompute_outbox` | FK `(site_id, config_version)` → config |
+| `ga4_definition_date_status` | FK `(site_id, config_version)` → config |
+| `ga4_dedupe_scope_proof` | 存 `ga4_binding_id`+`version`；FK → bindings；并 FK config |
+
+**禁止**部分表 DB 约束、部分表仅应用约定。
+
+#### Crawl / URL Identity / 删站 / API（P1 冻结摘要）
+
+- **Crawl：** URL 上限默认 5000/站/任务；遵守 robots.txt（可配置严格模式）；重定向最多 5；SafeHttp 三层；状态 `pending|running|partial|complete|failed`；部分失败 → coverage partial；指纹含成功/失败 URL 集合摘要。  
+- **URL Identity：** 规则升级 → 新 `identity_rules_version`；旧 `url_identities` 行保留；新观察映射到新 identity；历史快照钉住旧 version，**禁止**把旧 identity 静默改写成新规则结果。  
+- **删站：** 锁 site 行 → supersede 队列与 running sync/crawl → audit → 级联删；与进行中 sync_batch 互斥（batch 持有 site 锁或失败回滚）。  
+- **API：** 权威契约见冻结 `openapi-frozen.md`（每 endpoint 请求/响应/错误码/分页/过滤/权限/缓存）；T14 只实现不扩 scope。
 
 #### `identity_rule_versions`（不可变 URL 规则）
 
@@ -700,14 +808,14 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 - `value_recompute_queue`；`source_date_coverage_history`  
 - `audit_events`：无 Site cascade  
 
-**T2 完成定义（再次强调 — P0 阻断）：**  
-本计划内的字段表是设计摘要。**真正门禁交付物**是独立 `DATA_DICTIONARY.md`，须覆盖 **全部** 表（含 users/sites/credentials/business/money/sync/crawl/snapshots/rows/outbox/revision/scope/coverage_history…）的字段、约束、索引、FK、删除策略，经评审合并后才可 ORM。摘要齐全 ≠ 字典完成。**未通过 = 禁止进入 ORM。**
+**T2 完成定义：**  
+对照 **M0 已冻结** `DATA_DICTIONARY.md` 实现模型与 migration；跑约束测试。计划摘要仅供导航。**字典未在 M0 完成 = 本 Task 不得开始。**
 
-- [ ] 写并评审通过完整 `DATA_DICTIONARY.md`（**P0 阻断**）  
-- [ ] 约束测试：raw CHECK/生成列、attribution、revision、scope fingerprint 失效、复合 FK、版本 RESTRICT、禁删历史版本、coverage history  
+- [ ] 同步冻结字典至 `apps/api/docs/DATA_DICTIONARY.md`  
+- [ ] ORM + migration 与字典逐字段一致  
+- [ ] 约束测试：raw CHECK/生成列、attribution、revision、scope、复合 FK（含 conversion→config、raw→config+binding）、版本 RESTRICT、coverage history  
 - [ ] 禁止 NULLS NOT DISTINCT 压无 key  
-- [ ] 再写 ORM + migration  
-- [ ] Commit: `feat: complete data dictionary and ORM constraints`
+- [ ] Commit: `feat: ORM and migrations from frozen data dictionary`
 
 ---
 
@@ -801,27 +909,12 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 ### Task 11: GA4 + 能力硬门槛 + 全局归属 + 定义日状态
 
 **目标：** 来源日表（UK 含 `ga4_binding_id`）；按 snapshot 评估每定义；写 `ga4_definition_date_status`；unique 经 `ga4_dedupe_attribution` 原子归属。  
-**共同约束：** 同 T9 原子批；GA4 Outbox ≠ LPV fresh；Outbox 完成后入 Value Recompute。  
-**依赖：** T7,T9 + `GA4_CAPABILITIES.md`
+**共同约束：** 同 T9 原子批；GA4 Outbox ≠ LPV fresh；Outbox 完成后入 Value Recompute（含 blocking ids）。  
+**依赖：** T7,T9 + **M0 已冻结** `GA4_CAPABILITIES.md`（本 Task **只实现**，不改门槛）。
 
-#### `GA4_CAPABILITIES.md`（全部满足才 `unique_ready`）
+能力五项、质量元数据门槛、双能力维矩阵：以冻结包为准（计划内矩阵为导航摘要）。
 
-**基础五项：** (1) 所需事件 (2) dedupe key name+value (3) 会话入口 (4) 归属到 date/channel/landing (5) 次数与金额同一事件集合  
-
-**数据质量硬门槛（响应元数据）：**
-
-| 检查 | 处理 |
-| --- | --- |
-| samplingMetadatas / 抽样 | 相关查询 → partial，不得 unique 完整 |
-| dataLossFromOtherRow / `(other)` | 不得宣称完整 |
-| dataTruncationReasons | partial |
-| subjectToThresholding | 相关数据不得直接完整 |
-| schemaRestrictionResponse / 缺自定义 dedupe 维 | 不得 unique_ready |
-| 增维后事件集合变化 | 次数与金额必须可证明同源集合 |
-
-`runReport` 行 **不是**天然单事件；高基数维可能折叠进 `(other)`。完整未抽样事件级数据优先路径为 BigQuery Export（**一期可选/文档化**，未接 BQ 则不得假装事件级全量）。
-
-聚合≠明细入口；失败 → partial。同步写 definition_date_status、scope proof/head、revision、**GA4 Outbox**；事务提交后再触发 Value Recompute。  
+聚合≠明细入口；失败 → partial。同步写 definition_date_status、scope proof/head、revision、**GA4 Outbox**；同事务/可靠 outbox 入 Value Recompute。  
 同步前验证 Property ID / timezone / currency；Raw/Daily 钉住 `ga4_binding_id`。  
 Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteConfigVersion（id+version）**；禁跨 Property 覆盖 Daily 或入同一 attribution scope。
 
@@ -879,11 +972,12 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 
 ---
 
-### Task 14: Values API
+### Task 14: Values API（按已冻结 OpenAPI）
 
-**目标：** dashboard / page-values / data-health；schema_version；`is_rankable` 服务端计算；OpenAPI 冻结。  
-**依赖：** T13  
-- [ ] Commit `feat: values APIs and frozen OpenAPI contract`
+**目标：** 按 M0 `openapi-frozen.md` 实现 dashboard / page-values / data-health；schema_version；`is_rankable` 服务端计算。  
+**不做：** 在实现中新增未冻结字段或改错误码语义。  
+**依赖：** T13 + M0 OpenAPI  
+- [ ] 契约测试对照冻结 OpenAPI → Commit `feat: values APIs per frozen OpenAPI`
 
 ---
 
@@ -944,8 +1038,14 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 | head 复合键多 channel/window | 互不覆盖 | T2/T13 |
 | 非 GA4 输入变更 | head stale **且** Value Recompute 入队 | T9–T13 |
 | GA4 Outbox done | ≠ LPV head fresh | T11/T13 |
+| Value 先于 Outbox 完成 | 须等待 blocking outbox；禁用旧 conversion CAS fresh | T13 |
+| Manifest 跨非事务拼接 | 禁止；须一致性快照 | T13 |
+| 输入更新但 queue 未入队 | 禁止；同事务 stale+enqueue | T9–T13 |
+| 窗口 27 known + 1 partial | 窗口 partial；不进主榜 | T13 |
+| 窗口含必要 failed 日 | 窗口 failed | T13 |
+| 无启用定义 | LPV ≠ known+0 冒充完整 | T13 |
 | config/identity/relation/coverage 变更 | stale + Value Recompute；manifest CAS | T13 |
-| 同步批数据与 coverage | 同事务；失败无部分提交 | T9–T11 |
+| 同步批数据与 coverage | 同事务；失败无部分提交；入队同事务 | T9–T11 |
 | Outbox pending 重复入队 | 合并 dates（协调锁） | T11 |
 | Outbox leased 时新变更 | 不改载荷；后继任务 | T11 |
 | 跨 Property 同日同 path | Daily UK 含 binding_id，不覆盖 | T2/T11 |
@@ -963,17 +1063,14 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 
 | 要点 | Task |
 | --- | --- |
-| 数据字典硬性门禁（P0 阻断） | T2 |
-| Binding：UUID PK + (site, version) UK；Config 双字段复合 FK；Daily UK 含 binding_id | T2/T11 |
-| Raw 生成列 + CHECK + 部分唯一索引 | T2/T11 |
-| 来源↔Coverage 同 sync_batch 事务 | T9/T10/T11 |
-| GA4 Outbox（定义级）≠ Value Recompute（LPV 级） | T11/T13 |
-| Value Recompute：全输入入队；manifest CAS 才 fresh | T13 |
-| scope proof 只证实际范围；缺口日 partial；禁静默缩短 | T2/T11 |
-| Attribution↔Raw 复合一致 + RESTRICT | T2 |
-| 页面映射：必要 failed→failed；币种→partial | T13 |
-| 双能力维矩阵 | T11/T13 |
-| 历史版本 RESTRICT + 算法 registry | T2/T6/T7/T13 |
+| **M0 设计冻结包**（字典/OpenAPI/能力/矩阵/运维/队列/LPV 规则） | 实现前 |
+| T2 = 按冻结字典 ORM（不写字典） | T2 |
+| Binding FK 矩阵全表写死 | M0 字典 |
+| Value Recompute 契约 + Outbox 依赖等待 | M0/T13 |
+| Manifest 一致性快照读取 | T13 |
+| 失效入队同事务 | T9–T13 |
+| Coverage 并发锁 + fingerprint + partial | T9–T11 |
+| 窗口状态 / rankable / 适用性 | M0 LPV 规则 / T13 |
 | T12 开发←T1 / 集成←T9 | 依赖图 |
 | M3 必测 | 矩阵 |
 
@@ -981,38 +1078,42 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 
 ## 本轮修订（v1.0 冻结前）
 
-1. **P0** Binding 统一：`bindings.id` UUID PK；Config 同时存 id+version 复合 FK；Daily/Raw 用 `ga4_binding_id`；Daily UK 含 binding  
-2. **P0** 来源数据与 Coverage 同 `sync_batch_id` 事务；提交后才触发重算（T9/T10/T11）  
-3. **P0** `value_recompute_queue`：全输入变更入队；GA4 Outbox done ≠ LPV head fresh  
-4. **P0** Scope：proof 只证实际范围；生效日至 scope_start 前缺口日保持 partial/unknown  
-5. **P1** 页面状态最终映射：必要 failed→**failed**；缺凭证→partial/unknown；币种不一致→partial  
-6. **P1** Outbox 与 Value Recompute 完成条件分界写死  
+1. **流程：** 引入 **M0 设计冻结包**；字典/OpenAPI/能力等 **实现前**完成；**T2 改为按字典实现 ORM**  
+2. **P0** Value Recompute 完整契约（合并键、后继、租约、重试、dead、Outbox 依赖等待）  
+3. **P0** Manifest 一致性读取（RR / 行锁）；CAS 含 lease+payload+fingerprint  
+4. **P0** 非 GA4 失效入队同事务；删站与队列串行  
+5. **P0** Binding 引用矩阵；`conversion_daily` 经 config FK 间接 binding  
+6. **P0** Coverage 并发锁、fingerprint 范围、partial、入队同事务  
+7. **P1** 窗口状态、rankable 特例、历史适用性钉住 config、crawl/identity/API 摘要  
 
-**不新增里程碑；仍为 17 Tasks**（Value Recompute 落在 T13/`tasks_value`，不另开 Task）。
+**仍为 17 实现 Tasks + M0 门禁。**
 
 ---
 
 ## 冻结前检查清单（最终验收）
 
-> 全部勾选后才可声明 **v1.0 冻结**。当前：**0/12 已确认**（人工勾选）。
+> **先完成 M0 文档包，再声明 v1.0。** 当前：**0/14 已确认**。
 
 | # | 项 | 优先级 |
 | --- | --- | --- |
-| [ ] | Binding：UUID PK + version UK；Config 双字段复合 FK；Raw/Daily 引用一致；Daily UK 含 binding | P0 |
-| [ ] | 来源写入与 Coverage generation 同事务；`sync_batch_id`；提交后才触发重算 | P0 |
-| [ ] | Value Recompute Queue 覆盖全部使 head stale 的输入；manifest CAS 才 fresh | P0 |
-| [ ] | GA4 Outbox done ≠ LPV head fresh；二者完成条件分界明确 | P0 |
-| [ ] | Scope proof 只证实际范围；缺口日 partial/unknown；禁静默缩短；coverage history | P0 |
-| [ ] | `site_value_head` 复合键 + definition vector + input_manifest；Attribution↔Raw RESTRICT/CHECK | P0 |
-| [ ] | 独立 `DATA_DICTIONARY.md` 全表评审通过（**ORM 前阻断**） | P0 |
-| [ ] | 页面状态最终映射（含必要 failed→failed、币种→partial） | P1 |
-| [ ] | Outbox pending/leased 合并与后继规则 | P1 |
-| [ ] | GA4 Property 元数据与 binding 历史 | P1 |
+| [ ] | **M0** `DATA_DICTIONARY.md` 全表字段/UK/索引/FK/ON DELETE（含 users/sites/…）无摘要缺口 | P0 |
+| [ ] | **M0** `openapi-frozen.md` / `GA4_CAPABILITIES.md` / `reliability-test-matrix.md` / ops 两份 | P0 |
+| [ ] | **M0** `QUEUE_CONTRACTS.md` + `LPV_STATUS_RULES.md` | P0 |
+| [ ] | Value Recompute：合并/后继/租约/重试/dead；Outbox 依赖等待；完成 CAS | P0 |
+| [ ] | Manifest 一致性快照读取 + 旧 Worker 不得 clear 新 stale | P0 |
+| [ ] | 输入变更同事务 stale+enqueue；Coverage 批与下游入队不丢 | P0 |
+| [ ] | Binding FK 矩阵覆盖 Raw/Daily/Conversion/Attribution/Outbox/Status/Proof | P0 |
+| [ ] | Scope 缺口日 / proof 边界；head+input_manifest；Raw CHECK | P0 |
+| [ ] | T2 定义为「按冻结字典实现」，非「编写字典」 | P0 |
+| [ ] | 窗口状态 + rankable 特例 + 历史适用性 | P1 |
+| [ ] | 两类队列状态机分界 | P1 |
+| [ ] | Crawl / URL Identity 迁移 / 删站串行 | P1 |
 | [ ] | T12 开发←T1 / 集成←T9 | P1 |
-| [ ] | 相关必测列入可靠性矩阵 | P1 |
+| [ ] | 矩阵含 Outbox↔Value 竞态与窗口汇总测项 | P1 |
 
 ---
 
 **Plan:** `docs/superpowers/plans/2026-11-30-data-foundation.md`
 
-请确认是否冻结 **v1.0** 并开始 **M1**；选择 Subagent-Driven 或 Inline。
+**下一步：** 完成 **M0 设计冻结包**（尤其全表 `DATA_DICTIONARY.md`）后，再确认是否冻结 **v1.0** 并开始 **M1**；选择 Subagent-Driven 或 Inline。  
+**当前不得开始 T1 实现。**
