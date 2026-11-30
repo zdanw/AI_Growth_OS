@@ -38,6 +38,7 @@ def test_production_accepts_non_placeholder_key(monkeypatch):
     real_key = "a" * 64
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("CREDENTIAL_ENCRYPT_KEY", real_key)
+    monkeypatch.setenv("JWT_SECRET_KEY", "production-jwt-secret-with-enough-entropy")
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("REDIS_URL", raising=False)
 

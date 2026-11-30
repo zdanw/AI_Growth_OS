@@ -5,6 +5,7 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PLACEHOLDER_CREDENTIAL_ENCRYPT_KEY = "0" * 64
+PLACEHOLDER_JWT_SECRET = "dev-only-change-me"
 
 
 class Settings(BaseSettings):
@@ -16,16 +17,20 @@ class Settings(BaseSettings):
         "postgresql+psycopg://postgres:postgres@localhost:5432/website_intelligence"
     )
     redis_url: str = "redis://localhost:6379/0"
+    jwt_secret_key: str = PLACEHOLDER_JWT_SECRET
+    admin_seed_email: str = "admin@localhost"
+    admin_seed_password: str = "admin"
 
     @model_validator(mode="after")
     def reject_placeholder_in_production(self) -> Self:
-        if (
-            self.app_env == "production"
-            and self.credential_encrypt_key == PLACEHOLDER_CREDENTIAL_ENCRYPT_KEY
-        ):
+        if self.app_env != "production":
+            return self
+        if self.credential_encrypt_key == PLACEHOLDER_CREDENTIAL_ENCRYPT_KEY:
             raise ValueError(
                 "CREDENTIAL_ENCRYPT_KEY must not be the placeholder in production"
             )
+        if self.jwt_secret_key == PLACEHOLDER_JWT_SECRET:
+            raise ValueError("JWT_SECRET_KEY must not be the placeholder in production")
         return self
 
 
