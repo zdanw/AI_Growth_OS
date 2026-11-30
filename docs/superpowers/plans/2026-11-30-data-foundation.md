@@ -19,22 +19,23 @@
 - 默认主榜：`is_rankable=true` **且** `landing_page_realized_value_status=known`（后端强制，前端不推断）。
 - **删除** PageValueRow 上泛化的 `value_status`；页面层用 `landing_page_realized_value_status` + `data_completeness` + `is_rankable`。
 - known+0 / unknown / partial 三分法；缺行 ≠ 0。
-- Unique scope = `site_id + conversion_definition_id + config_version + event_name + dedupe_key_name + dedupe_key_value`（**含 key_name**）。
+- Unique scope = `site_id + conversion_definition_id + config_version + event_name + dedupe_key_name + dedupe_key_value`（**含 key_name**）；`config_version` **必须**不可变引用对应 `ga4_binding_version`，禁跨 Property 合并。
 - 全局去重以 `ga4_dedupe_attribution` **UNIQUE + 事务内原子归属** 为保证；raw 表唯一索引 **不能**单独保证不双计。
 - **Winner 变更（P0）：** 默认可保留、禁随意覆盖；冲突同事务重评；撤销 → conflict/unresolved；同事务递增 **attribution_revision** + Outbox 重算任务；聚合用 revision 判定 freshness，**不用**单 key epoch 的 max 冒充整体新鲜。
-- **跨日去重（P0）：** 全 scope 扫库内观察 + **不可变 `ga4_dedupe_scope_proof` + `ga4_dedupe_scope_coverage_head` 指针**（起止边界/水位/指纹；来源变更立即失效）；范围不全 → unique 不得 complete；日级重算禁整表重建 attribution。
-- **Outbox Worker（P0）：** 入队幂等键合并；任务租约/重试；计算前后比对 **完整 definition revision vector**；旧 Worker 不得 clear 新 stale；快照须整页重算（禁跨定义拼旧新结果）；CAS 更新复合键 head。
-- **`site_value_head` PK = (site_id, channel, window_days)**；`expected_definition_revisions` 为完整向量 JSON，比较规则冻结。
-- **Scope coverage：** 起止边界与水位明确；不可变证明记录 + 当前指针；来源变更失效联动。
-- **Attribution↔Raw：** 复合一致引用 + ON DELETE RESTRICT；无 key：`dedupe_key_name`/`value` 允许 NULL + `has_dedupe_key`（禁空串冒充）。
-- **Raw 幂等（P0）：** 有 key 用 **部分唯一索引 WHERE key IS NOT NULL**；无 key **禁止** NULLS NOT DISTINCT 压扁；无 key 观察用 source_observation_id 或只进 daily 聚合层。
-- **页面多定义汇总（P1）：** 适用定义全 complete→known；任一 partial→partial；必要 failed→不得 known；缺 status 行≠known zero；未生效定义不计缺失；全 complete 无贡献才 known+0；complete=全日分片齐。
+- **跨日去重（P0）：** 全 scope 扫库内观察 + **不可变 `ga4_dedupe_scope_proof` + `ga4_dedupe_scope_coverage_head` 指针**（起止边界/水位/指纹含 binding/质量元数据；来源或 binding 变更立即失效）；范围不全 → unique 不得 complete；日级重算禁整表重建 attribution；已签发 proof **禁静默缩短**起点。
+- **Outbox Worker（P0）：** pending 可合并 dates；**leased/processing 禁改载荷**，新变更入后继任务；完成时校验 payload hash；协调锁 `(site, def, config)`；比对 **完整 input_manifest**；旧 Worker 不得 clear 新 stale；整页重算；CAS 更新复合键 head。
+- **`site_value_head` PK = (site_id, channel, window_days)**；保留 `expected_definition_revisions`；另增 **`expected_input_manifest` / fingerprint** 覆盖全部 LPV 输入；任一输入变更须同事务或可靠失效流程标相关 head stale。
+- **Scope coverage：** 起止边界与水位明确；不可变证明 + 当前指针；coverage history 可审计；指纹含 Property/binding/时区/质量。
+- **Attribution↔Raw：** 复合一致引用 + ON DELETE RESTRICT；同 binding/config 口径；无 key：DB 生成列 + CHECK（禁空串冒充）。
+- **Raw 幂等（P0）：** 有 key 用 **部分唯一索引 WHERE has_dedupe_key**；无 key **禁止** NULLS NOT DISTINCT 压扁；无 key 且无 `source_observation_id` → 无事件级幂等；无 key **不入** Attribution。
+- **页面多定义汇总（P1）：** 适用定义全 complete→known；任一 partial→partial；**必要** failed（配置决定）→不得 known；缺 status 行≠known zero；未生效不计缺失；全 complete 无贡献才 known+0；**同币种**才可汇总；禁静默换汇；`currency_mismatch` 不得进 known。
 - `session_landing` 仅当能力+数据质量门槛通过；否则 unresolved → partial。
-- `SiteConfigVersion` 不可变快照；`(site_id, identity_rules_version)` **复合 FK** → `identity_rule_versions`。
-- **`identity_rule_versions` + `url_relation_versions`（或 graph versions）** 均不可变；重算钉住 config / identity_rules / normalization_algorithm / **url_relation** / attribution_revision / calculation_version。
-- **GA4 Property：** 验证 Property ID + timezone + currency；`binding_version` 历史；属性切换不得覆盖旧口径；raw 钉住写入时 binding/时区。
+- `SiteConfigVersion` 不可变快照；`(site_id, identity_rules_version)` **复合 FK**；**必须钉住 `ga4_binding_version`**。
+- **`identity_rule_versions` + `url_relation_versions`（或 graph versions）** 均不可变；重算钉住 config / identity_rules / normalization_algorithm / **url_relation** / attribution_revision / calculation_version / **source coverage**。
+- **GA4 Property：** 验证 Property ID + timezone + currency；切换或口径变更 → 新 `binding_version` **且** 新 `SiteConfigVersion`；raw 钉住写入时 binding/时区。
 - SafeHttpClient：开发←T1，集成验收←T9 后；OAuth GETDEL；审计无 Site cascade；生产禁占位密钥。
-- 四里程碑；M3 必测含：跨 LP、历史钉住全套版本、归属失效、跨日联动、scope coverage 不全→partial。
+- **T2 `DATA_DICTIONARY.md` = P0 阻断条件**（ORM 前硬门禁）。
+- 四里程碑；M3 必测含：跨 LP、历史钉住全套版本、归属失效、跨日联动、scope coverage 不全→partial、input_manifest CAS。
 
 ## 里程碑
 
@@ -112,7 +113,8 @@ docs/qa/{manual-google-checklist,manual-deferral-template,reliability-test-matri
 | `ga4_definition_date_status` | **定义×日×config 评估完成凭证** |
 | `ga4_dedupe_scope_proof` | **不可变**跨日去重范围完整性证明（append-only） |
 | `ga4_dedupe_scope_coverage_head` | 当前 proof 指针（可变） |
-| `source_date_coverage` | 来源 dataset 覆盖 |
+| `source_date_coverage` | 来源 dataset 覆盖（当前指针） |
+| `source_date_coverage_history` | 不可变 coverage generation / 质量证据 |
 | `site_config_versions` | 不可变配置快照 |
 | `identity_rule_versions` | 不可变 URL 规则 + 归一化算法版本 |
 | `url_relation_versions` | **不可变关系图/变更快照** |
@@ -229,12 +231,12 @@ docs/qa/{manual-google-checklist,manual-deferral-template,reliability-test-matri
 | event_name | text | no | |
 | conversion_definition_id | uuid | no | |
 | config_version | int | no | |
-| dedupe_key_name | text | **yes** | 无 key 时 **NULL**（禁止用 `''`）；有 key 时非空 |
-| dedupe_key_value | text | **yes** | NULL=缺键，**不入** attribution；禁空串 |
-| has_dedupe_key | bool | no | 生成列或应用维护：`dedupe_key_value IS NOT NULL`；查询勿猜 |
+| dedupe_key_name | text | **yes** | 无 key 时 **NULL**；有 key 时 trim 后非空 |
+| dedupe_key_value | text | **yes** | NULL=缺键，**不入** attribution |
+| has_dedupe_key | bool | no | **GENERATED ALWAYS**（见下）；禁止应用手写矛盾值 |
 | event_value | numeric(18,4) | yes | |
 | source_currency | char(3) | yes | |
-| ga4_binding_id | uuid | yes | 写入时绑定版本；保留属性时区/币种口径，禁只依赖当前 binding |
+| ga4_binding_id | uuid | no | FK → bindings；写入时钉住；须与 config 引用的 binding_version 一致 |
 | property_timezone_at_write | text | no | 事件所属属性时区 |
 | session_id | text | yes | |
 | session_landing_path | text | yes | |
@@ -244,32 +246,53 @@ docs/qa/{manual-google-checklist,manual-deferral-template,reliability-test-matri
 | created_at | timestamptz | no | |
 | **复合 UK（有 key，供 attribution 引用）** | (site_id, conversion_definition_id, config_version, event_name, dedupe_key_name, dedupe_key_value, id) 或字典规定的可引用唯一键 | | 见 attribution FK |
 
+**无 key 数据库约束（P0 冻结 — 禁止仅靠应用约定）：**
+
+```sql
+-- 写入前规范化：trim；空串 → NULL（应用或 BEFORE INSERT 触发器）
+ALTER TABLE ga4_landing_event_raw
+  ADD COLUMN has_dedupe_key boolean
+  GENERATED ALWAYS AS (
+    dedupe_key_name IS NOT NULL AND dedupe_key_value IS NOT NULL
+  ) STORED;
+
+ALTER TABLE ga4_landing_event_raw
+  ADD CONSTRAINT chk_ga4_raw_dedupe_key_consistency CHECK (
+    (has_dedupe_key = TRUE
+      AND dedupe_key_name IS NOT NULL AND dedupe_key_name <> ''
+      AND dedupe_key_value IS NOT NULL AND dedupe_key_value <> '')
+    OR
+    (has_dedupe_key = FALSE
+      AND dedupe_key_name IS NULL
+      AND dedupe_key_value IS NULL)
+  );
+```
+
 **幂等索引（P0 — 禁止对 NULL key 使用 NULLS NOT DISTINCT）：**
 
 ```sql
--- 仅有 dedupe key 的观察：防重复写入
 CREATE UNIQUE INDEX uq_ga4_event_raw_obs_with_key
 ON ga4_landing_event_raw (
   site_id, date, raw_path, channel_group, event_name,
   conversion_definition_id, config_version,
   dedupe_key_name, dedupe_key_value
 )
-WHERE dedupe_key_value IS NOT NULL;
+WHERE has_dedupe_key = TRUE;
 
--- 无 key：必须有稳定 source_observation_id，另建部分唯一索引
 CREATE UNIQUE INDEX uq_ga4_event_raw_obs_no_key
 ON ga4_landing_event_raw (
   site_id, date, raw_path, channel_group, event_name,
   conversion_definition_id, config_version,
   source_observation_id
 )
-WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
+WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 ```
 
 规则：
 - **禁止**把「仅聚合报告行」写入 raw 伪装成单次事件；聚合只进 `ga4_landing_event_daily`。
-- 无 key 且无 `source_observation_id` → **不得**插入多行互相覆盖的 raw；应只更新 daily 聚合或标记 partial 无法事件级计数。
-- `dedupe_key_value` 规范化：trim；空串视为 NULL；NULL key **不入** attribution。
+- `has_dedupe_key=FALSE` **不得**进入 Attribution。
+- 无 key 且无 `source_observation_id` → **不得**假装具备事件级幂等；只更新 daily 或标 partial。
+- `dedupe_key_name` / `dedupe_key_value` 均 trim；空串视为 NULL。
 
 #### `ga4_dedupe_attribution`（全局计数权 — 完整）
 
@@ -297,7 +320,8 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 1. `FOREIGN KEY (winner_raw_event_id) REFERENCES ga4_landing_event_raw(id) ON DELETE RESTRICT`（禁 CASCADE 静默拆归属）。  
 2. 另建可引用复合唯一：attribution 的 (site_id, conversion_definition_id, config_version, event_name, dedupe_key_name, dedupe_key_value, winner_raw_event_id) 必须能匹配 raw 同行同 scope；用复合 FK 或触发器强制 winner 的 site/def/config/event/key 与 attribution 自身一致。  
 3. 删除被引用 raw：**禁止**静默 CASCADE；须先跑归属失效事务（revision++、Outbox、head stale）再删，或 RESTRICT 失败。  
-4. Attribution / Raw / Revision / Outbox / Conversion 的 (site_id, conversion_definition_id, config_version) 须复合 FK 或 CHECK，防跨站引用。
+4. Attribution / Raw / Revision / Outbox / Conversion 的 (site_id, conversion_definition_id, config_version) 须复合 FK 或 CHECK，防跨站引用。  
+5. **Binding 口径：** Raw / Attribution / ConversionDaily 引用的 `config_version` 必须指向同一 `ga4_binding_version`；禁止不同 Property 的观察落入同一 attribution scope（即便 event_name + dedupe key 碰巧相同）。
 
 #### `ga4_attribution_revision`（站点×定义×config 单调修订号）
 
@@ -318,19 +342,26 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | site_id | uuid | |
 | conversion_definition_id | uuid | 触发定义；**重算 LPV 时仍要整页重算所有参与定义** |
 | config_version | int | |
-| affected_dates | date[] | 合并后的日期集合 |
-| affected_dates_hash | text | 规范化排序后的 hash |
+| affected_dates | date[] | 任务载荷中的日期集合 |
+| affected_dates_hash | text | 规范化排序后的 hash；**载荷指纹一部分** |
+| payload_version | int | 任务创建时 =1；仅 pending 合并时递增 |
 | attribution_revision | bigint | 该定义入队时 revision |
 | status | pending\|leased\|processing\|done\|failed\|superseded | |
 | lease_owner | text null | Worker id |
 | lease_until | timestamptz null | 租约 |
 | attempt_count | int | default 0 |
 | last_error | text null | |
+| successor_outbox_id | uuid null | 被 supersede 时指向后继 |
 | created_at / updated_at / completed_at | timestamptz | |
 
-**入队幂等（P0）：** 对 `status IN (pending, leased, processing)`，唯一有效任务键 =  
-`(site_id, conversion_definition_id, config_version, attribution_revision, affected_dates_hash)`  
-（或部分唯一索引 + 应用合并）。重复入队 → **合并 `affected_dates`**（并重算 hash），**不**新建有效任务。
+**入队 / 合并（P0 冻结）：**
+
+1. **协调锁：** 事务内先对 `(site_id, conversion_definition_id, config_version)` 取 advisory/`FOR UPDATE` 行锁（如 revision 行），再合并/创建 Outbox，避免两事务各建一条「逻辑重复」有效任务。  
+2. **pending：** 允许合并 `affected_dates`、重算 hash、`payload_version++`；不新建第二条 pending。  
+3. **leased / processing：禁止**修改 Worker 已领取的任务载荷。新变更 → 创建或合并到 **后继** pending 任务（同 site+def+config，更高 `attribution_revision` 或新 payload）。  
+4. 旧任务标 `superseded` **仅当**后继任务已可靠入队（同事务）。  
+5. Worker 完成时：校验领取时快照的 `(affected_dates_hash, payload_version, attribution_revision)` 与行上一致；**不一致 → 不得标 done**（标 superseded/failed，依赖后继）。  
+6. 有效任务键用于去重查询时以协调锁 + status 过滤为准；**勿**把会变的 `affected_dates_hash` 当作跨状态唯一主键而不加锁。
 
 #### `site_value_head`（可变当前默认快照指针）
 
@@ -342,11 +373,13 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | current_snapshot_id | uuid null | FK snapshots |
 | is_stale | bool | true → API 拒绝当默认完整主榜 |
 | stale_reason | text null | |
-| expected_definition_revisions | jsonb | **完整向量**（结构见下） |
+| expected_definition_revisions | jsonb | **仅** attribution 定义向量（防旧 Worker clear stale） |
+| expected_input_manifest | jsonb | **完整** LPV 输入清单（新鲜度权威） |
+| expected_input_fingerprint | text | manifest 规范化 hash |
 | updated_at | timestamptz | |
 | **PK** | **(site_id, channel, window_days)** | 每渠道×窗口一个 head |
 
-**`expected_definition_revisions` 结构（冻结）：**
+**`expected_definition_revisions`（保留，非完整新鲜度凭证）：**
 
 ```json
 {
@@ -358,33 +391,62 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 }
 ```
 
-比较规则：键集必须与快照参与定义集合一致（排序后相等）；每个 uuid 的 revision **数值全等**；禁止只比单一 definition 或「汇总 watermark」。缺键/多键/任一数值不等 → 不匹配。
+比较：键集与参与定义一致；各 revision 数值全等。**单独不足以**证明快照仍新鲜。
 
-非 head 的渠道/窗口查询：按需计算或读历史 snapshot，**不**占用/覆盖其他 head。
+**`expected_input_manifest` / fingerprint（P0 冻结 — 完整新鲜度凭证）：**
 
+```json
+{
+  "site_id": "...",
+  "channel": "organic",
+  "window_days": 28,
+  "config_version": 3,
+  "ga4_binding_version": 2,
+  "identity_rules_version": 5,
+  "normalization_algorithm_version": "norm-v1",
+  "url_relation_version": 4,
+  "calculation_version": "lpv-v1",
+  "attribution_revision_by_definition": {
+    "<definition_uuid>": 12,
+    "<definition_uuid>": 7
+  },
+  "source_coverage": {
+    "gsc_page": { "generations": { "2026-11-01": 3 }, "fingerprint": "..." },
+    "ga4_landing_event": { "generations": { "2026-11-01": 9 }, "fingerprint": "..." },
+    "crawl": { "generations": {}, "fingerprint": "..." }
+  }
+}
+```
+
+`page_value_snapshots` 同步写入同一 `input_manifest` + `input_fingerprint`。
+
+**失效义务：** SiteConfig / identity / normalization / url_relation / calculation_version / 来源 coverage 或 attribution revision **任一变化**，必须在同一事务或可靠失效流程中将相关 `(channel, window_days)` head 标 `is_stale=true`（不得只靠 definition revision）。
+
+非 head 的渠道/窗口查询：按需计算或读历史 snapshot，**不**占用/覆盖其他 head。  
 **不可变** snapshots 永不改 stale；新鲜度只经 head。
 
 ##### Winner 变更 + Outbox 入队（P0）— 单事务
 
 同一 DB 事务内按固定锁顺序（建议：`sites` → `ga4_attribution_revision` → `ga4_dedupe_attribution` → raw → outbox → `site_value_head` 相关行）：  
-归属变更 → key epoch++ → **definition revision++** → Outbox upsert/合并 → **所有相关 (channel, window_days) head `is_stale=true`**。  
+归属变更 → key epoch++ → **definition revision++** → Outbox upsert/后继 → **所有相关 head `is_stale=true`**（并更新 stale_reason）。  
 禁静默改 winner；禁 max(key epoch)。
 
-##### Outbox Worker（P0）— 整页重算 + 向量 CAS
+##### Outbox Worker（P0）— 整页重算 + input_manifest CAS
 
-1. 领取任务（租约）；记录触发定义与 `target_revision`。  
-2. **LPV/conversion 日聚合重算范围：** 对该 site+config+affected_dates，重算 **快照所需的全部适用 ConversionDefinitions**（读取各自当前 revision 组成向量），**禁止**只更新触发定义却与其他定义旧贡献拼成同一「新鲜」快照。  
-3. `revision_at_start` 向量 = 各参与定义当前 revision。  
-4. 若向量已高于任务目标（有更新）→ 可写历史 snapshot，**不得** clear stale head；任务 superseded。  
-5. 写快照前再读 `revision_now` 向量。  
-6. CAS 更新 **对应** `(site_id, channel, window_days)` head 为 fresh，**仅当**：  
-   - `revision_at_start == revision_now ==` 快照内记录的 `definitions` 向量；  
-   - 不存在同 site+config 下 pending/leased/processing 且任一相关定义 revision **高于** 向量中对应值的 Outbox；  
-   - `UPDATE … WHERE expected_definition_revisions = $computed_vector AND (is_stale OR current_snapshot_id IS DISTINCT FROM $new)`。  
-7. 旧 Worker 不得 clear 较新 stale（必测）。  
-8. 消费幂等：同 outbox_id 或同有效键完成两次不得双计 conversion。
+1. 领取任务（租约）；固化载荷副本（dates/hash/payload_version/revision）。  
+2. **整页重算**全部适用 ConversionDefinitions；组装 `input_manifest_at_start`。  
+3. 若 definition 向量或 manifest 已高于任务目标 → 可写历史 snapshot，**不得** clear stale；任务 superseded（后继须已入队）。  
+4. 写快照前再读 `manifest_now`；完成前校验载荷未变。  
+5. CAS 更新对应 head 为 fresh，**仅当**：  
+   - `manifest_at_start == manifest_now ==` 快照 `input_manifest`（含完整 source_coverage 与 definition revisions）；  
+   - 不存在同 site+config 下 pending/leased/processing 且会抬高任一输入的后继/更新任务；  
+   - `UPDATE … WHERE expected_input_fingerprint = $fp AND expected_definition_revisions = $vec AND …`。  
+6. 旧 Worker 不得 clear 较新 stale（必测）。  
+7. 消费幂等：同 outbox_id 完成两次不得双计 conversion。
 
-#### `source_date_coverage`
+#### `source_date_coverage` + `source_date_coverage_history`（P0）
+
+**当前指针表 `source_date_coverage`（可变 UK 一行）：**
 
 | 字段 | 类型 | null | 业务 |
 | --- | --- | --- | --- |
@@ -395,9 +457,14 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | date | date | no | |
 | status | text | no | complete\|partial\|delayed\|failed |
 | coverage_generation | bigint | no | 该日该 dataset 每次成功同步/状态变更递增 |
-| content_fingerprint | text | yes | 可选：行数/校验和，辅助证明 |
+| content_fingerprint | text | yes | 行数/校验和 |
+| quality_flags | jsonb | yes | sampling/(other)/truncation/threshold/schema 等 |
+| ga4_binding_version | int | yes | GA4 dataset 必填 |
+| current_history_id | uuid | yes | 指向最新不可变历史行 |
 | reason | text | yes | |
 | **UK** | (site_id, source, dataset, date) | | |
+
+**`source_date_coverage_history`（append-only）：** 每次 generation/status/quality/binding 变更 **insert** 完整证据行（含 generation、fingerprint、quality_flags、binding_version、evaluated_at）。禁止只保留当前状态却要求历史 proof 可审计。亦可采用不可变 sync batch 表等价实现；T2 字典二选一写死。
 
 **complete 含义：** 该日通过完整性检查（非截断、非 delayed、非「仅有行存在」）；禁止「有记录即 complete」。
 
@@ -411,25 +478,34 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | --- | --- | --- |
 | id | uuid PK | 不可变 |
 | site_id / conversion_definition_id / config_version | | |
-| scope_start_date | date | **max(定义生效日, 数据源最早可验证完整日)**；**禁止任意缩短** |
-| scope_end_date | date | **已完整同步的水位日**（非「今天」）；来自 GA4 sync watermark |
+| ga4_binding_version | int | 签发时钉住 |
+| scope_start_date | date | **max(定义生效日, 数据源最早可验证完整日)**；签发后 **永久保留原边界** |
+| scope_end_date | date | **已完整同步的水位日**（非「今天」） |
 | reconciliation_generation | bigint | |
 | source_dataset | text | 如 ga4_landing_event |
-| source_coverage_fingerprint | jsonb | 每日 `{date, coverage_generation, status, quality_flags}` |
+| source_coverage_fingerprint | jsonb | **完整指纹**（结构见下） |
 | status | complete\|partial\|failed | 本轮结论 |
 | reason | text | |
 | reconciled_at | timestamptz | |
 | **禁止 UPDATE** | | |
 
+**`source_coverage_fingerprint` 至少覆盖（P0）：**
+- GA4 Property ID / `binding_version` / Property timezone  
+- dataset 与查询维度定义  
+- 分页及查询分片完成情况  
+- sampling、`(other)`、truncation、thresholding、schema restriction 等质量结果  
+- 每日 `coverage_generation` + status  
+
 **`ga4_dedupe_scope_coverage_head`：** UK (site_id, conversion_definition_id, config_version) → `current_proof_id`；可变。
 
 **语义：**
-1. complete ⟺ 范围内每日均通过完整性检查（含时区一致、无抽样/截断/(other)/threshold 等质量失败），且 fingerprint 绑定各日 `coverage_generation`。  
-2. 任一日 coverage_generation/status **变化** → head 指向的 proof **立即视为失效**（head 标 stale 或切断 complete）；依赖该证明的 unique **不得**再 complete；触发 definition 重评、revision++、Outbox。  
+1. complete ⟺ 范围内每日均通过完整性检查，且 fingerprint 全字段绑定。  
+2. fingerprint **任一字段**变化（含 binding/时区/质量元数据/coverage_generation）→ 旧 proof **立即失效**；依赖其的 unique **不得**再 complete；触发重评、revision++、Outbox。  
 3. 恢复 complete 必须新 proof 全范围重核。  
-4. 「有行」≠ complete。
+4. 「有行」≠ complete。  
+5. **边界不变性：** 已签发 proof 保留原 `scope_start_date`/`scope_end_date`。数据保留期变化导致无法继续验证历史范围时 → **使 proof 失效**，**禁止**悄悄把起点后移后继续宣称完整。
 
-必测：`test_source_coverage_change_invalidates_dedupe_scope_coverage`；`test_old_recompute_worker_cannot_clear_newer_stale_head`；跨日/歧义归属测试。
+必测：`test_source_coverage_change_invalidates_dedupe_scope_coverage`；`test_binding_change_invalidates_scope_proof`；`test_old_recompute_worker_cannot_clear_newer_stale_head`；跨日/歧义归属测试。
 
 #### `ga4_definition_date_status`（定义级评估凭证）
 
@@ -477,12 +553,19 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | --- | --- |
 | 所有**当日生效且适用**的 ConversionDefinitions 均为 complete，且其他必要来源完整、归属可信、币种一致 | **known** |
 | 任一适用 definition 为 **partial** | **partial** |
-| 任一**必要** definition 为 **failed** | **不得 known**；按统一规则映射为 **failed** 或 **partial**，并保留原因码 |
+| 任一**必要** definition 为 **failed** | **不得 known**；映射为 **failed** 或 **partial**（规则冻结，见下），并保留原因码 |
 | 缺少某适用定义的 `definition_date_status` 行 | **不得**推断 known / known zero |
 | 定义在该日 **未生效**（生效区间外） | **不**当作缺失定义 |
 | 所有适用定义均 complete **且**无正向金额贡献 | 允许 **known + 0** |
+| 参与汇总的 realized 币种不一致 / `currency_mismatch` | **不得 known**；禁止相加与静默换汇 |
 
-「适用」= config 快照中启用、且日期落在定义生效区间内、且与请求 channel/window 相关。
+「适用」= config 快照中启用、且日期落在定义生效区间内、且与请求 channel/window 相关。  
+「必要」failed：由 **SiteConfigVersion 内明确标记**（或全局冻结默认：所有适用定义均为必要）；**禁止** Worker 临时判定。
+
+**币种（T13 冻结）：**
+- 页面汇总仅允许同一 `value_currency`（站点/配置币种）。  
+- `source_currency` 与定义 `value_currency` 不一致 → 该贡献原因码 `currency_mismatch`，**不得**作为 known realized contribution。  
+- 诊断区可展示 partial 小计；**不得**混入默认 known 主榜。
 
 #### `identity_rule_versions`（不可变 URL 规则）
 
@@ -526,13 +609,17 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | snapshot_json | jsonb | no | 完整不可变 |
 | snapshot_hash | text | no | |
 | identity_rules_version | int | no | |
+| ga4_binding_version | int | no | **不可变引用**对应 GA4 binding；Property/timezone/currency 变更必须 bump |
 | created_at | timestamptz | no | |
 | **UK** | (site_id, version) | | |
 | **FK** | `FOREIGN KEY (site_id, identity_rules_version) REFERENCES identity_rule_versions (site_id, version) ON DELETE RESTRICT` | | **真复合外键** |
+| **FK** | `FOREIGN KEY (site_id, ga4_binding_version) REFERENCES site_google_bindings (site_id, binding_version) ON DELETE RESTRICT` | | |
 
-快照含业务配置 + identity_rules_version 指针。禁止 UPDATE snapshot_json。
+快照含业务配置 + identity_rules_version + **ga4_binding_version**。禁止 UPDATE snapshot_json。
 
-#### `site_google_bindings` / GA4 Property 绑定（P1 冻结）
+**强制规则（P0）：** 每次 GA4 Property 切换或其 timezone / currency 口径变化 → **新 `binding_version` + 新 `SiteConfigVersion`**（后者钉住前者）。旧 config 下的 Raw/Attribution/Conversion **不得**与新 Property 观察混入同一 dedupe scope。
+
+#### `site_google_bindings` / GA4 Property 绑定（P0 作用域）
 
 | 字段 | 类型 | 业务 |
 | --- | --- | --- |
@@ -541,8 +628,9 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | **ga4_property_timezone** | text | IANA；绑定/同步时从 GA4 元数据写入 |
 | binding_version | int | 站点内递增；**属性切换 / 时区或币种变更 → 新版本**，禁覆盖历史口径 |
 | valid_from / valid_to | timestamptz | 历史绑定区间；旧版本只读 |
+| **UK** | (site_id, binding_version) | |
 
-**T11：** 同步前读取并验证 Property ID、timezone、currency；与 binding 记录不一致 → 失败或强制新 binding_version，**禁止** silent 改写。  
+**T11：** 同步前读取并验证 Property ID、timezone、currency；与 binding 记录不一致 → 失败或强制新 binding_version **并** 新 SiteConfigVersion，**禁止** silent 改写。  
 **日期口径：** 若 `ga4_property_timezone != Site.timezone` → **禁止**将该 property 的日数据标为日期完整（coverage 不得 complete），或仅允许在文档冻结的「禁止重桶」模式下存储属性本地日并在 UI 标明时区不一致；**禁止** silent remap 日桶。  
 **原始事件：** `ga4_landing_event_raw` 保留 `ga4_binding_id` + `property_timezone_at_write`，历史日期含义不得只依赖当前 binding 推断。
 
@@ -552,16 +640,17 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 - `url_identities`, `url_relations`（当前）, `url_match_issues`  
 - `business_profiles`, `money_pages`  
 - `sync_jobs` 部分唯一；`crawl_*`  
-- `page_value_snapshots`：config_version, snapshot_hash, identity_rules_version, normalization_algorithm_version, url_relation_version, calculation_version, attribution_revision_by_definition；对 identity/relation 版本 **FK RESTRICT**  
-- `page_value_rows`：无泛化 value_status  
-- `ga4_conversion_daily`：`attribution_revision`；`capability` 拆维时与 definition_date_status 一致  
+- `page_value_snapshots`：`input_manifest` + `input_fingerprint` + config/identity/norm/relation/calculation/attribution_revision_by_definition/source_coverage；对 identity/relation/binding 版本 **FK RESTRICT**  
+- `page_value_rows`：无泛化 value_status；币种字段与 mismatch 原因码  
+- `ga4_conversion_daily`：`attribution_revision`；与 definition_date_status / binding/config 一致  
+- `source_date_coverage_history` 或等价 sync batch  
 - `audit_events`：无 Site cascade  
 
-**T2 完成定义（再次强调）：**  
-本计划内的字段表是设计摘要。**真正门禁交付物**是独立 `DATA_DICTIONARY.md`，须覆盖 **全部** 表（含 users/sites/credentials/business/money/sync/crawl/snapshots/rows/outbox/revision/scope…）的字段、约束、索引、FK、删除策略，经评审合并后才可 ORM。摘要齐全 ≠ 字典完成。
+**T2 完成定义（再次强调 — P0 阻断）：**  
+本计划内的字段表是设计摘要。**真正门禁交付物**是独立 `DATA_DICTIONARY.md`，须覆盖 **全部** 表（含 users/sites/credentials/business/money/sync/crawl/snapshots/rows/outbox/revision/scope/coverage_history…）的字段、约束、索引、FK、删除策略，经评审合并后才可 ORM。摘要齐全 ≠ 字典完成。**未通过 = 禁止进入 ORM。**
 
-- [ ] 写并评审通过完整 `DATA_DICTIONARY.md`  
-- [ ] 约束测试：部分唯一 raw、attribution、revision、scope fingerprint 失效、复合 FK、版本 RESTRICT、禁删历史版本  
+- [ ] 写并评审通过完整 `DATA_DICTIONARY.md`（**P0 阻断**）  
+- [ ] 约束测试：raw CHECK/生成列、attribution、revision、scope fingerprint 失效、复合 FK、版本 RESTRICT、禁删历史版本、coverage history  
 - [ ] 禁止 NULLS NOT DISTINCT 压无 key  
 - [ ] 再写 ORM + migration  
 - [ ] Commit: `feat: complete data dictionary and ORM constraints`
@@ -676,10 +765,11 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 `runReport` 行 **不是**天然单事件；高基数维可能折叠进 `(other)`。完整未抽样事件级数据优先路径为 BigQuery Export（**一期可选/文档化**，未接 BQ 则不得假装事件级全量）。
 
 聚合≠明细入口；失败 → partial。同步写 definition_date_status、scope proof/head、revision/outbox。  
-同步前验证 GA4 Property ID / timezone / currency；写入 raw 时钉住 binding 与 `property_timezone_at_write`。
+同步前验证 GA4 Property ID / timezone / currency；写入 raw 时钉住 binding 与 `property_timezone_at_write`。  
+Property/timezone/currency 变更 → 新 binding_version **且** 新 SiteConfigVersion；禁跨 Property 入同一 attribution scope。
 
 - [ ] 测：跨 LP；能力/质量门槛；缺 definition_date_status≠0；两定义  
-- [ ] 测：归属失效 Outbox；跨日重算；scope 不全；`test_source_coverage_change_invalidates_dedupe_scope_coverage`；`test_old_recompute_worker_cannot_clear_newer_stale_head`；max epoch 不掩盖；event_count 在 unique unsupported 时仍可 complete；unique+unique-unsupported≠known0；时区不一致不得 complete；Property/binding 变更出新版本  
+- [ ] 测：归属失效 Outbox；跨日重算；scope 不全；`test_source_coverage_change_invalidates_dedupe_scope_coverage`；`test_binding_change_invalidates_scope_proof`；`test_old_recompute_worker_cannot_clear_newer_stale_head`；leased 合并竞态；max epoch 不掩盖；event_count 在 unique unsupported 时仍可 complete；unique+unique-unsupported≠known0；时区不一致不得 complete；Property/binding 变更出新 config  
 - [ ] Commit `feat: GA4 sync with capability, revision outbox, scope coverage`
 
 ---
@@ -716,14 +806,15 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 
 定义行用 `ga4_conversion_daily.row_result_status`；评估完成用 `ga4_definition_date_status`。
 
-**重算钉住（完整）：**  
-`config_version` + `identity_rules_version` + `normalization_algorithm_version` + **`url_relation_version`** + **`attribution_revision`（按定义）** + `calculation_version`。  
-禁止读当前 `url_relations` / 当前 normalize 解释历史。新快照 insert；`site_value_head` 更新指针；旧快照不可变；stale 头不得作默认完整主榜。
+**重算钉住（完整 = `input_manifest`）：**  
+`config_version` + `ga4_binding_version` + `identity_rules_version` + `normalization_algorithm_version` + **`url_relation_version`** + **`attribution_revision`（按定义）** + `calculation_version` + **source coverage generations/fingerprints**。  
+禁止读当前 `url_relations` / 当前 normalize 解释历史。新快照 insert（含 manifest）；`site_value_head` 用 **input_fingerprint CAS** 更新指针；旧快照不可变；stale 头不得作默认完整主榜。  
+任一输入变更 → 相关 head 必须 stale。
 
-**公式：** Σ known 贡献；partial 小计不进默认主榜。  
-**状态汇总：** 严格遵循上文「页面多定义状态汇总」；某定义 partial → 页面 partial；缺行 ≠ known zero；未生效定义不计入缺失。
+**公式：** Σ **同币种** known 贡献；partial / `currency_mismatch` 小计不进默认主榜。  
+**状态汇总：** 严格遵循「页面多定义状态汇总」+ 币种规则；必要 failed 由配置决定；缺行 ≠ known zero。
 
-**必测：** 跨 LP；历史全套版本钉住；`test_historical_recompute_fails_if_pinned_version_unavailable`；归属失效→stale→旧 Worker 不能 clear；跨日+scope 失效；双能力维矩阵；缺 definition_date_status≠0；多定义汇总矩阵  
+**必测：** 跨 LP；历史全套版本钉住；`test_historical_recompute_fails_if_pinned_version_unavailable`；归属失效→stale→旧 Worker 不能 clear；跨日+scope 失效；input_manifest 不一致不得 fresh；leased 任务合并竞态；双能力维矩阵；缺 definition_date_status≠0；多定义汇总；`currency_mismatch`  
 **依赖：** T5–T11  
 - [ ] Commit `feat: page value engine with revision-aware freshness`
 
@@ -791,7 +882,13 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 | 必要定义 failed | 页面不得 known | T13 |
 | 未生效定义无 status 行 | 不视为缺失 | T13 |
 | head 复合键多 channel/window | 互不覆盖 | T2/T13 |
-| Outbox 重复入队 | 合并 dates，不新建有效任务 | T11 |
+| config/identity/relation/coverage 变更 | head stale；manifest 不一致不得 fresh | T13 |
+| Outbox pending 重复入队 | 合并 dates（协调锁） | T11 |
+| Outbox leased 时新变更 | 不改载荷；后继任务；旧任务不得伪 done | T11 |
+| 跨 Property 同 event+key | 不得入同一 attribution scope | T2/T11 |
+| 空串 dedupe key | DB CHECK 拒绝 / 规范为 NULL | T2 |
+| currency_mismatch | 不得进 known 主榜 | T13 |
+| 已签发 proof 保留期不足 | 失效，不缩短起点 | T11 |
 | 重复同步无冲突 | 不翻倍；不改 winner | T9–T11 |
 | DNS 变化 | Transport 层阻止 | T12 |
 
@@ -801,17 +898,16 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 
 | 要点 | Task |
 | --- | --- |
-| 数据字典硬性门禁 | T2 |
-| Raw 部分唯一索引（禁 NULLS NOT DISTINCT 压无 key） | T2/T11 |
-| attribution_revision + Outbox 合并/租约/向量 CAS | T2/T11/T13 |
-| site_value_head 复合 PK + revision vector | T2/T13 |
-| scope proof 不可变 + head 指针 + 起止水位 | T2/T11 |
-| Attribution↔Raw 复合一致 + RESTRICT | T2 |
-| 页面多定义汇总 | T13 |
+| 数据字典硬性门禁（P0 阻断） | T2 |
+| Raw 生成列 + CHECK + 部分唯一索引 | T2/T11 |
+| Outbox：pending 合并 / leased 后继 / 协调锁 / payload 校验 | T2/T11/T13 |
+| site_value_head 复合 PK + definition vector + **input_manifest** | T2/T13 |
+| scope proof 指纹含 binding/质量；边界不可静默缩短；coverage history | T2/T11 |
+| Attribution↔Raw 复合一致 + RESTRICT + 同 binding/config | T2 |
+| SiteConfig 钉住 ga4_binding_version | T2/T7/T8 |
+| 页面多定义汇总 + 币种/必要 failed | T13 |
 | 双能力维矩阵 | T11/T13 |
 | 历史版本 RESTRICT + 可执行算法 registry | T2/T6/T7/T13 |
-| 计划摘要 ≠ DATA_DICTIONARY 完成 | T2 门禁 |
-| GA4 Property ID + binding_version 历史 | T2/T8/T11 |
 | T12 开发←T1 / 集成←T9 | 依赖图 |
 | 复合 FK (site_id, identity_rules_version) | T2 |
 | M3 必测 | 矩阵 |
@@ -820,14 +916,14 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 
 ## 本轮修订（v1.0 冻结前）
 
-1. **P0** `site_value_head` PK=(site_id, channel, window_days)；`expected_definition_revisions` 完整向量结构与全等比较  
-2. **P0** Outbox：入队合并幂等、租约/重试、整页重算、向量 CAS；事务锁顺序冻结  
-3. **P0** Scope：起止边界/水位；不可变 proof + coverage_head；失效联动  
-4. **P0** Attribution↔Raw：复合 scope 一致、ON DELETE RESTRICT；无 key 用 NULL（禁空串）  
-5. **P1** 页面多定义汇总规则 + definition complete 全分片含义  
-6. **P1** GA4 Property ID/timezone/currency + binding_version 历史；raw 保留 binding/时区  
-7. **P1** T12：开发←T1，集成验收←T9 后、爬虫前  
-8. **澄清** 计划摘要 ≠ `DATA_DICTIONARY.md`；T2 门禁仍硬性  
+1. **P0** Head：保留 `expected_definition_revisions`；新增完整 `expected_input_manifest` / fingerprint；全输入变更必须 stale  
+2. **P0** Outbox：pending 可合并；leased/processing 禁改载荷→后继任务；协调锁；完成校验 payload  
+3. **P0** GA4 binding 进入 SiteConfig 与 dedupe 作用域；禁跨 Property 合并  
+4. **P0** Scope fingerprint 含 binding/质量；coverage history；proof 边界不可静默缩短  
+5. **P0** Raw：`has_dedupe_key` 生成列 + CHECK；无 key 不入 Attribution  
+6. **P1** 页面汇总币种一致、`currency_mismatch`、必要 failed 由配置决定  
+7. **P0** T2 `DATA_DICTIONARY.md` 标为 ORM 前阻断条件  
+8. **P1** T12 开发←T1 / 集成←T9（沿用）
 
 **不新增里程碑；仍为 17 Tasks。**
 
@@ -835,18 +931,20 @@ WHERE dedupe_key_value IS NULL AND source_observation_id IS NOT NULL;
 
 ## 冻结前检查清单（最终验收）
 
-> 全部勾选后才可声明 **v1.0 冻结**。当前：**0/8 已确认**（人工勾选）。
+> 全部勾选后才可声明 **v1.0 冻结**。当前：**0/10 已确认**（人工勾选）。
 
 | # | 项 | 优先级 |
 | --- | --- | --- |
-| [ ] | `site_value_head` 使用复合业务键 `(site_id, channel, window_days)`；revision vector 覆盖全部参与定义且比较规则冻结 | P0 |
-| [ ] | Outbox 具备任务合并、幂等、租约/重试和旧任务保护；整页重算 + 向量 CAS | P0 |
-| [ ] | Scope coverage 明确起止边界、水位、不可变历史证明及失效联动 | P0 |
-| [ ] | Attribution winner 与 Raw 具备跨 scope 一致性约束及 ON DELETE RESTRICT | P0 |
-| [ ] | 页面多定义状态汇总、定义生效区间与 complete 全分片范围明确 | P1 |
-| [ ] | GA4 Property ID、timezone、currency 和 binding 版本历史明确；raw 保留写入时口径 | P1 |
+| [ ] | `site_value_head` 复合键 + definition revision vector + **完整 input_manifest/fingerprint**；全输入变更失效 | P0 |
+| [ ] | Outbox：协调锁；pending 合并；leased/processing 后继任务；payload 校验；旧任务保护 | P0 |
+| [ ] | Scope：起止边界/水位；指纹含 binding/质量；不可变 proof；coverage history；禁静默缩短 | P0 |
+| [ ] | Attribution↔Raw 跨 scope 一致 + RESTRICT；同 binding/config；无 key 的 DB CHECK/生成列 | P0 |
+| [ ] | GA4 binding_version 进入 SiteConfigVersion 与 dedupe 作用域；切换必出新 config | P0 |
+| [ ] | 独立 `DATA_DICTIONARY.md` 全表字段/索引/FK/ON DELETE 评审通过（**ORM 前阻断**） | P0 |
+| [ ] | 页面多定义汇总、生效区间、complete 全分片、币种/`currency_mismatch`、必要 failed 规则 | P1 |
+| [ ] | GA4 Property ID、timezone、currency 与 binding 历史；raw 保留写入时口径 | P1 |
 | [ ] | T12 开发依赖与集成验收依赖统一（开发←T1；集成←T9 后） | P1 |
-| [ ] | 独立 `DATA_DICTIONARY.md` 全表字段/索引/FK/ON DELETE 评审通过 | P1（T2 硬门禁） |
+| [ ] | Head/Outbox/Manifest 相关必测列入可靠性矩阵 | P1 |
 
 ---
 
