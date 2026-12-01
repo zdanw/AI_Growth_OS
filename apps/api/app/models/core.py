@@ -28,6 +28,9 @@ class User(Base):
     )
     email: Mapped[str] = mapped_column(CITEXT, nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    locale: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'zh-CN'")
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("true")
     )

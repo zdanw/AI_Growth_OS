@@ -132,3 +132,63 @@ def test_protected_route_with_valid_token(auth_client):
     assert response.status_code == 200
     body = response.json()
     assert body["email"] == ADMIN_EMAIL
+    assert body["locale"] == "zh-CN"
+
+
+@requires_postgres
+def test_me_returns_default_locale_zh_cn(auth_client):
+    login = auth_client.post(
+        "/api/v1/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+    )
+    token = login.json()["access_token"]
+    response = auth_client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["email"] == ADMIN_EMAIL
+    assert body["locale"] == "zh-CN"
+
+
+@requires_postgres
+def test_patch_me_locale_updates(auth_client):
+    login = auth_client.post(
+        "/api/v1/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+    )
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    patched = auth_client.patch(
+        "/api/v1/auth/me",
+        headers=headers,
+        json={"locale": "en"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["locale"] == "en"
+    me = auth_client.get("/api/v1/auth/me", headers=headers)
+    assert me.json()["locale"] == "en"
+
+
+@requires_postgres
+def test_patch_me_locale_rejects_invalid(auth_client):
+    login = auth_client.post(
+        "/api/v1/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+    )
+    token = login.json()["access_token"]
+    response = auth_client.patch(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"locale": "fr"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+@requires_postgres
+def test_patch_me_requires_auth(auth_client):
+    response = auth_client.patch("/api/v1/auth/me", json={"locale": "en"})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"

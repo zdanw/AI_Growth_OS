@@ -13,6 +13,8 @@ from app.security.passwords import verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+ALLOWED_LOCALES = frozenset({"zh-CN", "en"})
+
 
 class LoginRequest(BaseModel):
     email: str
@@ -25,6 +27,11 @@ class LoginResponse(BaseModel):
 
 class MeResponse(BaseModel):
     email: str
+    locale: str
+
+
+class MeUpdateRequest(BaseModel):
+    locale: str
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -40,4 +47,23 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
 
 @router.get("/me", response_model=MeResponse)
 def me(current_user: User = Depends(get_current_user)) -> MeResponse:
-    return MeResponse(email=current_user.email)
+    return MeResponse(email=current_user.email, locale=current_user.locale)
+
+
+@router.patch("/me", response_model=MeResponse)
+def patch_me(
+    body: MeUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> MeResponse:
+    if body.locale not in ALLOWED_LOCALES:
+        raise api_error(
+            "validation_error",
+            f"locale must be one of: {', '.join(sorted(ALLOWED_LOCALES))}",
+            422,
+        )
+    current_user.locale = body.locale
+    db.add(current_user)
+    db.commit()
+    db.refresh(current_user)
+    return MeResponse(email=current_user.email, locale=current_user.locale)
