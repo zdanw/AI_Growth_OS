@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import PageValueRow, SiteValueHead
@@ -93,21 +93,23 @@ def dashboard_summary(
     if head_is_stale:
         return True, 0, None, None
 
-    rows = list(
-        db.scalars(
-            select(PageValueRow).where(
-                PageValueRow.snapshot_id == head.current_snapshot_id,
-                PageValueRow.is_rankable.is_(True),
-                PageValueRow.landing_page_realized_value_status == "known",
-            )
-        ).all()
-    )
-    if not rows:
+    row = db.execute(
+        select(
+            func.count(PageValueRow.id),
+            func.coalesce(func.sum(PageValueRow.landing_page_realized_value), None),
+            func.min(PageValueRow.value_currency),
+        ).where(
+            PageValueRow.snapshot_id == head.current_snapshot_id,
+            PageValueRow.is_rankable.is_(True),
+            PageValueRow.landing_page_realized_value_status == "known",
+        )
+    ).one()
+    count = int(row[0] or 0)
+    if count == 0:
         return False, 0, None, None
 
-    total = sum(
-        (row.landing_page_realized_value or Decimal("0") for row in rows),
-        Decimal("0"),
-    )
-    currency = rows[0].value_currency
-    return False, len(rows), total, currency
+    total = row[1]
+    if total is not None and not isinstance(total, Decimal):
+        total = Decimal(str(total))
+    currency = row[2]
+    return False, count, total, currency

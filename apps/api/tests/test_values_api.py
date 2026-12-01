@@ -343,6 +343,9 @@ def test_page_values_frozen_fields_and_no_value_status(
         assert isinstance(row["reasons"], list)
         assert isinstance(row["data_completeness"], dict)
         assert len(row["value_currency"]) == 3
+        value = row["landing_page_realized_value"]
+        assert value is None or isinstance(value, (int, float))
+        assert not isinstance(value, str)
 
 
 @requires_postgres
@@ -474,9 +477,93 @@ def test_dashboard_main_rank_summary(
     assert "schema_version" in body
     assert body["head_is_stale"] is False
     assert body["rankable_page_count"] == 1
-    assert float(body["total_landing_page_realized_value"]) == 100.0
+    total = body["total_landing_page_realized_value"]
+    assert isinstance(total, (int, float))
+    assert not isinstance(total, str)
+    assert total == 100.0
     assert body["value_currency"] == "USD"
     assert "value_status" not in body
+
+
+@requires_postgres
+def test_page_values_and_dashboard_amounts_are_json_numbers(
+    values_client: TestClient,
+    auth_headers: dict[str, str],
+):
+    """Frozen OpenAPI number|null must serialize as JSON number, not Decimal string."""
+    site_id = _create_site(values_client, auth_headers)
+    db = _app_db()
+    try:
+        _seed_value_graph(db, site_id=site_id, is_stale=False)
+    finally:
+        db.close()
+
+    page_values = values_client.get(
+        f"/api/v1/sites/{site_id}/page-values",
+        headers=auth_headers,
+        params={"channel": "organic", "window_days": 28, "only_rankable": "true"},
+    )
+    assert page_values.status_code == 200
+    # Wire must be JSON number, not a quoted Decimal string.
+    assert '"landing_page_realized_value":"' not in page_values.text.replace(" ", "")
+    row = page_values.json()["rows"][0]
+    assert isinstance(row["landing_page_realized_value"], (int, float))
+    assert row["landing_page_realized_value"] == 100.0
+
+    dashboard = values_client.get(
+        f"/api/v1/sites/{site_id}/dashboard",
+        headers=auth_headers,
+        params={"channel": "organic", "window_days": 28},
+    )
+    assert dashboard.status_code == 200
+    assert '"total_landing_page_realized_value":"' not in dashboard.text.replace(
+        " ", ""
+    )
+    total = dashboard.json()["total_landing_page_realized_value"]
+    assert isinstance(total, (int, float))
+    assert total == 100.0
+
+
+@requires_postgres
+def test_page_values_validation_errors(
+    values_client: TestClient,
+    auth_headers: dict[str, str],
+):
+    site_id = _create_site(values_client, auth_headers)
+    over = values_client.get(
+        f"/api/v1/sites/{site_id}/page-values",
+        headers=auth_headers,
+        params={"limit": 201},
+    )
+    assert over.status_code == 422
+    assert over.json()["error"]["code"] == "validation_error"
+
+    bad_cursor = values_client.get(
+        f"/api/v1/sites/{site_id}/page-values",
+        headers=auth_headers,
+        params={"cursor": "not-a-uuid"},
+    )
+    assert bad_cursor.status_code == 422
+    assert bad_cursor.json()["error"]["code"] == "validation_error"
+
+
+@requires_postgres
+def test_dashboard_missing_head_returns_zeros(
+    values_client: TestClient,
+    auth_headers: dict[str, str],
+):
+    site_id = _create_site(values_client, auth_headers)
+    response = values_client.get(
+        f"/api/v1/sites/{site_id}/dashboard",
+        headers=auth_headers,
+        params={"channel": "organic", "window_days": 28},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["head_is_stale"] is False
+    assert body["rankable_page_count"] == 0
+    assert body["total_landing_page_realized_value"] is None
+    assert body["value_currency"] is None
 
 
 @requires_postgres

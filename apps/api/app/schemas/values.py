@@ -4,10 +4,17 @@ import uuid
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 
 VALUES_SCHEMA_VERSION = "1"
+
+
+def _decimal_as_json_number(value: Decimal | None) -> float | None:
+    """Serialize Decimal as JSON number (OpenAPI number|null), not a string."""
+    if value is None:
+        return None
+    return float(value)
 
 
 class PageValueRowOut(BaseModel):
@@ -23,6 +30,12 @@ class PageValueRowOut(BaseModel):
     head_is_stale: bool
     reasons: list[str]
 
+    @field_serializer("landing_page_realized_value")
+    def serialize_landing_page_realized_value(
+        self, value: Decimal | None
+    ) -> float | None:
+        return _decimal_as_json_number(value)
+
 
 class PageValuesResponse(BaseModel):
     schema_version: str
@@ -36,6 +49,12 @@ class DashboardResponse(BaseModel):
     rankable_page_count: int
     total_landing_page_realized_value: Decimal | None
     value_currency: str | None
+
+    @field_serializer("total_landing_page_realized_value")
+    def serialize_total_landing_page_realized_value(
+        self, value: Decimal | None
+    ) -> float | None:
+        return _decimal_as_json_number(value)
 
 
 class DataHealthResponse(BaseModel):
