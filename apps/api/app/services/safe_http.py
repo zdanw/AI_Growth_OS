@@ -60,6 +60,46 @@ def default_resolve(hostname: str) -> list[str]:
     return ips
 
 
+# Prefixes that embed an IPv4 in the low 32 bits (SSRF bypass vectors if ignored).
+_IPV4_COMPAT_PREFIX = ipaddress.IPv6Network("::/96")  # deprecated IPv4-compatible
+_SIIT_PREFIX = ipaddress.IPv6Network("::ffff:0:0:0/96")  # SIIT / translation
+_NAT64_WKP = ipaddress.IPv6Network("64:ff9b::/96")  # RFC 6052 well-known NAT64
+
+
+def _base_address_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """SSRF deny for a concrete address (no embedding unwrap)."""
+    if ip.is_multicast:
+        return True
+    if ip.is_unspecified or ip.is_loopback or ip.is_link_local or ip.is_private:
+        return True
+    if getattr(ip, "is_reserved", False):
+        return True
+    # Catch-all for documentation/benchmark/other non-global space
+    if not ip.is_global:
+        return True
+    return False
+
+
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """Extract embedded IPv4 from mapped / compatible / SIIT / NAT64 forms."""
+    mapped = ip.ipv4_mapped
+    if mapped is not None:
+        return mapped
+
+    # IPv4-compatible (::a.b.c.d), excluding :: and ::1 (handled as unspecified/loopback)
+    if ip in _IPV4_COMPAT_PREFIX and ip not in (
+        ipaddress.IPv6Address("::"),
+        ipaddress.IPv6Address("::1"),
+    ):
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+
+    # SIIT / NAT64 well-known: IPv4 in low 32 bits
+    if ip in _SIIT_PREFIX or ip in _NAT64_WKP:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+
+    return None
+
+
 def is_blocked_ip(ip_str: str, *, allowlist: frozenset[str] | None = None) -> bool:
     if allowlist and ip_str in allowlist:
         return False
@@ -67,8 +107,17 @@ def is_blocked_ip(ip_str: str, *, allowlist: frozenset[str] | None = None) -> bo
         ip = ipaddress.ip_address(ip_str)
     except ValueError as exc:
         raise SafeHttpError(f"invalid IP address: {ip_str!r}") from exc
-    # is_global covers private, loopback, link-local, unspecified, multicast, reserved, ULA
-    return not ip.is_global
+
+    if _base_address_blocked(ip):
+        return True
+
+    # IPv6 embeddings of a blocked IPv4 (mapped / compatible / SIIT / NAT64)
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None and _base_address_blocked(embedded):
+            return True
+
+    return False
 
 
 def validate_resolved_ips(

@@ -153,6 +153,69 @@ def test_rejects_cloud_metadata_address():
         client.request("GET", "http://metadata.google.internal/")
 
 
+def test_rejects_ipv4_mapped_and_compatible_embeddings_of_blocked_v4():
+    """IPv4-mapped / IPv4-compatible forms embedding loopback or private must fail."""
+    from app.services.safe_http import is_blocked_ip
+
+    assert is_blocked_ip("::ffff:127.0.0.1") is True
+    assert is_blocked_ip("::ffff:10.0.0.1") is True
+    assert is_blocked_ip("::127.0.0.1") is True
+    assert is_blocked_ip("::10.0.0.1") is True
+    # SIIT translation prefix embedding private IPv4
+    assert is_blocked_ip("::ffff:0:10.0.0.1") is True
+    assert is_blocked_ip("::ffff:0:a00:1") is True
+    # Public embedded IPv4 remains allowed
+    assert is_blocked_ip("::ffff:8.8.8.8") is False
+
+    for addr in ("::127.0.0.1", "::10.0.0.1", "::ffff:0:10.0.0.1"):
+        client = SafeHttpClient(
+            resolver=lambda h, a=addr: [a],
+            create_connection=_make_create_connection(addr),
+        )
+        with pytest.raises(SSRFBlockedError):
+            client.request("GET", f"http://[{addr}]/")
+
+
+def test_rejects_nat64_embeddings_of_blocked_v4():
+    from app.services.safe_http import is_blocked_ip
+
+    assert is_blocked_ip("64:ff9b::10.0.0.1") is True
+    assert is_blocked_ip("64:ff9b::a00:1") is True
+    assert is_blocked_ip("64:ff9b::127.0.0.1") is True
+    # WKP itself is often is_reserved in Python; still must reject private embeds
+    assert is_blocked_ip("64:ff9b::8.8.8.8") is True
+
+    client = SafeHttpClient(
+        resolver=lambda h: ["64:ff9b::a00:1"],
+        create_connection=_make_create_connection("64:ff9b::a00:1"),
+    )
+    with pytest.raises(SSRFBlockedError):
+        client.request("GET", "http://nat64.example/")
+
+
+def test_rejects_multicast_ipv4_and_ipv6():
+    from app.services.safe_http import is_blocked_ip
+
+    assert is_blocked_ip("224.0.0.1") is True
+    assert is_blocked_ip("239.255.255.250") is True
+    assert is_blocked_ip("ff02::1") is True
+    assert is_blocked_ip("ff05::2") is True
+
+    client = SafeHttpClient(
+        resolver=lambda h: ["224.0.0.1"],
+        create_connection=_make_create_connection("224.0.0.1"),
+    )
+    with pytest.raises(SSRFBlockedError):
+        client.request("GET", "http://mcast.example/")
+
+    client6 = SafeHttpClient(
+        resolver=lambda h: ["ff02::1"],
+        create_connection=_make_create_connection("ff02::1"),
+    )
+    with pytest.raises(SSRFBlockedError):
+        client6.request("GET", "http://mcast6.example/")
+
+
 # --- Transport pin ----------------------------------------------------------
 
 
