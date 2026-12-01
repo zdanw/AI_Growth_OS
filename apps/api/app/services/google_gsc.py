@@ -5,15 +5,16 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from urllib.parse import quote
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
 from app.models import (
@@ -59,6 +60,26 @@ class GscHttpError(GscSyncError):
     def __init__(self, message: str, *, status_code: int | None = None):
         super().__init__(message)
         self.status_code = status_code
+
+
+@dataclass(frozen=True)
+class GscSyncPrep:
+    site_id: uuid.UUID
+    timezone: str
+    gsc_site_url: str
+    credential_id: uuid.UUID
+    access_token: str
+    encrypt_key: str
+
+
+@dataclass(frozen=True)
+class FetchedDatasetSlice:
+    day: date
+    dataset: str
+    dimensions: tuple[str, ...]
+    rows: list[dict[str, Any]]
+    status: str
+    quality_flags: dict[str, Any]
 
 
 def gsc_request_with_backoff(
@@ -144,6 +165,11 @@ def _access_token(
         return decrypt_secret(cred.encrypted_access_token, encrypt_key)
 
     settings = get_settings()
+    if not settings.google_client_id or not settings.google_client_secret:
+        raise GscSyncError(
+            "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required to refresh access token"
+        )
+
     refresh = decrypt_secret(cred.encrypted_refresh_token, encrypt_key)  # type: ignore[arg-type]
     response = gsc_request_with_backoff(
         client,
@@ -151,8 +177,8 @@ def _access_token(
         TOKEN_ENDPOINT,
         sleep=sleep,
         data={
-            "client_id": settings.google_client_id or "unused-in-tests",
-            "client_secret": settings.google_client_secret or "unused-in-tests",
+            "client_id": settings.google_client_id,
+            "client_secret": settings.google_client_secret,
             "refresh_token": refresh,
             "grant_type": "refresh_token",
         },
@@ -185,7 +211,7 @@ def _fetch_dataset_rows(
     dimensions: Sequence[str],
     page_size: int,
 ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
-    """Return (rows, coverage_status, quality_flags)."""
+    """Return (rows, coverage_status, quality_flags). HTTP only — no DB."""
     url = SEARCH_ANALYTICS_URL.format(site=quote(gsc_site_url, safe=""))
     headers = {"Authorization": f"Bearer {access_token}"}
     collected: list[dict[str, Any]] = []
@@ -246,6 +272,22 @@ def _metric_decimal(value: Any, places: str) -> Decimal | None:
     return Decimal(str(value)).quantize(Decimal(places))
 
 
+def _page_keys_ok(keys: Sequence[Any]) -> bool:
+    return bool(keys) and bool(str(keys[0]).strip())
+
+
+def _query_keys_ok(keys: Sequence[Any]) -> bool:
+    return bool(keys) and bool(str(keys[0]).strip())
+
+
+def _query_page_keys_ok(keys: Sequence[Any]) -> bool:
+    return (
+        len(keys) >= 2
+        and bool(str(keys[0]).strip())
+        and bool(str(keys[1]).strip())
+    )
+
+
 def _upsert_page_rows(
     db: Session,
     *,
@@ -254,11 +296,14 @@ def _upsert_page_rows(
     timezone_at_write: str,
     sync_batch_id: uuid.UUID,
     rows: Sequence[dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], set[str]]:
     summary: list[dict[str, Any]] = []
+    keep: set[str] = set()
     for row in rows:
         keys = row.get("keys") or []
-        raw_url = str(keys[0]) if keys else ""
+        if not _page_keys_ok(keys):
+            continue
+        raw_url = str(keys[0])
         clicks = int(row.get("clicks") or 0)
         impressions = int(row.get("impressions") or 0)
         ctr = _metric_decimal(row.get("ctr"), "0.000001")
@@ -288,6 +333,7 @@ def _upsert_page_rows(
             },
         )
         db.execute(stmt)
+        keep.add(raw_url)
         summary.append(
             {
                 "raw_url": raw_url,
@@ -297,7 +343,7 @@ def _upsert_page_rows(
                 "position": str(position) if position is not None else None,
             }
         )
-    return summary
+    return summary, keep
 
 
 def _upsert_query_rows(
@@ -308,11 +354,14 @@ def _upsert_query_rows(
     timezone_at_write: str,
     sync_batch_id: uuid.UUID,
     rows: Sequence[dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], set[str]]:
     summary: list[dict[str, Any]] = []
+    keep: set[str] = set()
     for row in rows:
         keys = row.get("keys") or []
-        query = str(keys[0]) if keys else ""
+        if not _query_keys_ok(keys):
+            continue
+        query = str(keys[0])
         clicks = int(row.get("clicks") or 0)
         impressions = int(row.get("impressions") or 0)
         ctr = _metric_decimal(row.get("ctr"), "0.000001")
@@ -342,6 +391,7 @@ def _upsert_query_rows(
             },
         )
         db.execute(stmt)
+        keep.add(query)
         summary.append(
             {
                 "query": query,
@@ -351,7 +401,7 @@ def _upsert_query_rows(
                 "position": str(position) if position is not None else None,
             }
         )
-    return summary
+    return summary, keep
 
 
 def _upsert_query_page_rows(
@@ -362,12 +412,15 @@ def _upsert_query_page_rows(
     timezone_at_write: str,
     sync_batch_id: uuid.UUID,
     rows: Sequence[dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], set[tuple[str, str]]]:
     summary: list[dict[str, Any]] = []
+    keep: set[tuple[str, str]] = set()
     for row in rows:
         keys = row.get("keys") or []
-        query = str(keys[0]) if len(keys) > 0 else ""
-        raw_url = str(keys[1]) if len(keys) > 1 else ""
+        if not _query_page_keys_ok(keys):
+            continue
+        query = str(keys[0])
+        raw_url = str(keys[1])
         clicks = int(row.get("clicks") or 0)
         impressions = int(row.get("impressions") or 0)
         ctr = _metric_decimal(row.get("ctr"), "0.000001")
@@ -398,6 +451,7 @@ def _upsert_query_page_rows(
             },
         )
         db.execute(stmt)
+        keep.add((query, raw_url))
         summary.append(
             {
                 "query": query,
@@ -408,19 +462,255 @@ def _upsert_query_page_rows(
                 "position": str(position) if position is not None else None,
             }
         )
-    return summary
+    return summary, keep
 
 
-_UPSERT = {
-    DATASET_GSC_PAGE: _upsert_page_rows,
-    DATASET_GSC_QUERY: _upsert_query_rows,
-    DATASET_GSC_QUERY_PAGE: _upsert_query_page_rows,
-}
+def _delete_page_ghosts(
+    db: Session, *, site_id: uuid.UUID, day: date, keep: set[str]
+) -> list[str]:
+    existing = db.scalars(
+        select(GscPageDaily.raw_url).where(
+            GscPageDaily.site_id == site_id, GscPageDaily.date == day
+        )
+    ).all()
+    ghosts = sorted(u for u in existing if u not in keep)
+    if ghosts:
+        db.execute(
+            delete(GscPageDaily).where(
+                GscPageDaily.site_id == site_id,
+                GscPageDaily.date == day,
+                GscPageDaily.raw_url.in_(ghosts),
+            )
+        )
+    return ghosts
+
+
+def _delete_query_ghosts(
+    db: Session, *, site_id: uuid.UUID, day: date, keep: set[str]
+) -> list[str]:
+    existing = db.scalars(
+        select(GscQueryDaily.query).where(
+            GscQueryDaily.site_id == site_id, GscQueryDaily.date == day
+        )
+    ).all()
+    ghosts = sorted(q for q in existing if q not in keep)
+    if ghosts:
+        db.execute(
+            delete(GscQueryDaily).where(
+                GscQueryDaily.site_id == site_id,
+                GscQueryDaily.date == day,
+                GscQueryDaily.query.in_(ghosts),
+            )
+        )
+    return ghosts
+
+
+def _delete_query_page_ghosts(
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    day: date,
+    keep: set[tuple[str, str]],
+) -> list[dict[str, str]]:
+    existing = db.execute(
+        select(GscQueryPageDaily.query, GscQueryPageDaily.raw_url).where(
+            GscQueryPageDaily.site_id == site_id, GscQueryPageDaily.date == day
+        )
+    ).all()
+    ghosts = sorted((q, u) for q, u in existing if (q, u) not in keep)
+    for query, raw_url in ghosts:
+        db.execute(
+            delete(GscQueryPageDaily).where(
+                GscQueryPageDaily.site_id == site_id,
+                GscQueryPageDaily.date == day,
+                GscQueryPageDaily.query == query,
+                GscQueryPageDaily.raw_url == raw_url,
+            )
+        )
+    return [{"query": q, "raw_url": u} for q, u in ghosts]
+
+
+def prepare_gsc_sync(
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    client: httpx.Client,
+    sleep: Callable[[float], None],
+    credential_encrypt_key: str | None = None,
+) -> GscSyncPrep:
+    """Load site/binding/credential and resolve access token (may HTTP-refresh)."""
+    site = db.get(Site, site_id)
+    if site is None:
+        raise GscSyncError(f"Unknown site_id={site_id}")
+    binding = _current_binding(db, site_id)
+    cred = _load_credential(db, site_id)
+    encrypt_key = credential_encrypt_key or get_settings().credential_encrypt_key
+    if not encrypt_key:
+        raise GscSyncError("CREDENTIAL_ENCRYPT_KEY is not configured")
+    token = _access_token(
+        db, cred, client=client, sleep=sleep, encrypt_key=encrypt_key
+    )
+    return GscSyncPrep(
+        site_id=site_id,
+        timezone=site.timezone,
+        gsc_site_url=binding.gsc_site_url,  # type: ignore[arg-type]
+        credential_id=cred.id,
+        access_token=token,
+        encrypt_key=encrypt_key,
+    )
+
+
+def fetch_gsc_slices(
+    prep: GscSyncPrep,
+    *,
+    start_date: date,
+    end_date: date,
+    client: httpx.Client,
+    sleep: Callable[[float], None],
+    page_size: int = DEFAULT_PAGE_SIZE,
+    datasets: Sequence[str] | None = None,
+) -> list[FetchedDatasetSlice]:
+    """HTTP-only pagination for all date×dataset pairs (no DB)."""
+    if end_date < start_date:
+        raise GscSyncError("end_date must be >= start_date")
+    wanted = set(datasets) if datasets is not None else {d for d, _ in DATASET_SPECS}
+    specs = [(name, dims) for name, dims in DATASET_SPECS if name in wanted]
+    out: list[FetchedDatasetSlice] = []
+    for day in _daterange(start_date, end_date):
+        for dataset, dimensions in specs:
+            rows, status, quality = _fetch_dataset_rows(
+                client=client,
+                sleep=sleep,
+                access_token=prep.access_token,
+                gsc_site_url=prep.gsc_site_url,
+                day=day,
+                dimensions=dimensions,
+                page_size=page_size,
+            )
+            if status == "complete" and quality.get("truncated"):
+                status = "partial"
+            out.append(
+                FetchedDatasetSlice(
+                    day=day,
+                    dataset=dataset,
+                    dimensions=dimensions,
+                    rows=rows,
+                    status=status,
+                    quality_flags=quality,
+                )
+            )
+    return out
+
+
+def apply_gsc_slices(
+    db: Session,
+    prep: GscSyncPrep,
+    slices: Sequence[FetchedDatasetSlice],
+    *,
+    sync_batch_id: uuid.UUID,
+    channel: str = "organic",
+    window_days: int = 28,
+) -> dict[str, Any]:
+    """Short-transaction writes: upsert, ghost-delete on complete, coverage, enqueue."""
+    coverage_summary: list[dict[str, Any]] = []
+    for slice_ in slices:
+        status = slice_.status
+        quality = dict(slice_.quality_flags)
+        deleted_summary: list[Any] = []
+
+        if slice_.dataset == DATASET_GSC_PAGE:
+            summary_rows, keep = _upsert_page_rows(
+                db,
+                site_id=prep.site_id,
+                day=slice_.day,
+                timezone_at_write=prep.timezone,
+                sync_batch_id=sync_batch_id,
+                rows=slice_.rows,
+            )
+            if status == "complete":
+                deleted_summary = _delete_page_ghosts(
+                    db, site_id=prep.site_id, day=slice_.day, keep=keep
+                )
+        elif slice_.dataset == DATASET_GSC_QUERY:
+            summary_rows, keep = _upsert_query_rows(
+                db,
+                site_id=prep.site_id,
+                day=slice_.day,
+                timezone_at_write=prep.timezone,
+                sync_batch_id=sync_batch_id,
+                rows=slice_.rows,
+            )
+            if status == "complete":
+                deleted_summary = _delete_query_ghosts(
+                    db, site_id=prep.site_id, day=slice_.day, keep=keep
+                )
+        elif slice_.dataset == DATASET_GSC_QUERY_PAGE:
+            summary_rows, keep_qp = _upsert_query_page_rows(
+                db,
+                site_id=prep.site_id,
+                day=slice_.day,
+                timezone_at_write=prep.timezone,
+                sync_batch_id=sync_batch_id,
+                rows=slice_.rows,
+            )
+            if status == "complete":
+                deleted_summary = _delete_query_page_ghosts(
+                    db, site_id=prep.site_id, day=slice_.day, keep=keep_qp
+                )
+        else:
+            raise GscSyncError(f"Unknown dataset {slice_.dataset!r}")
+
+        fp = content_fingerprint(
+            {
+                "dataset": slice_.dataset,
+                "day": slice_.day.isoformat(),
+                "rows": summary_rows,
+                "deletes": deleted_summary,
+                "status": status,
+            }
+        )
+        record_coverage(
+            db,
+            site_id=prep.site_id,
+            source="gsc",
+            dataset=slice_.dataset,
+            day=slice_.day,
+            status=status,
+            sync_batch_id=sync_batch_id,
+            batch_fingerprint=fp,
+            quality_flags=quality,
+            reason=None if status == "complete" else "pagination_incomplete",
+        )
+        coverage_summary.append(
+            {
+                "day": slice_.day.isoformat(),
+                "dataset": slice_.dataset,
+                "status": status,
+                "deleted_count": len(deleted_summary),
+            }
+        )
+
+    mark_stale_and_enqueue(
+        db,
+        site_id=prep.site_id,
+        channel=channel,
+        window_days=window_days,
+        reason_codes=["sync_gsc"],
+        trigger_refs=[{"sync_batch_id": str(sync_batch_id)}],
+        stale_reason="gsc_coverage_changed",
+    )
+    db.flush()
+    return {
+        "sync_batch_id": sync_batch_id,
+        "site_id": prep.site_id,
+        "coverage": coverage_summary,
+    }
 
 
 def sync_gsc_site(
-    db: Session,
+    db: Session | None = None,
     *,
+    session_factory: sessionmaker | Callable[[], Any] | None = None,
     site_id: uuid.UUID,
     start_date: date,
     end_date: date,
@@ -433,105 +723,79 @@ def sync_gsc_site(
     window_days: int = 28,
     datasets: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Sync GSC Search Analytics into daily tables with per-dataset coverage.
+    """Sync GSC: fetch HTTP outside write txn; apply upsert/delete/coverage atomically.
 
-    Writes for all date×dataset pairs plus final value enqueue share the caller's
-    DB transaction. Only API-returned rows are upserted (no zero hole-fill).
+    - ``session_factory``: preferred — prepare (+token persist) in short txn, HTTP
+      outside, apply in a second short txn.
+    - ``db`` only: for in-test sessions — fetch before writes on the same session
+      (caller owns the transaction).
     """
+    if db is None and session_factory is None:
+        raise GscSyncError("db or session_factory is required")
     if end_date < start_date:
         raise GscSyncError("end_date must be >= start_date")
 
-    site = db.get(Site, site_id)
-    if site is None:
-        raise GscSyncError(f"Unknown site_id={site_id}")
-
-    binding = _current_binding(db, site_id)
-    cred = _load_credential(db, site_id)
-    encrypt_key = credential_encrypt_key or get_settings().credential_encrypt_key
-    if not encrypt_key:
-        raise GscSyncError("CREDENTIAL_ENCRYPT_KEY is not configured")
-
     sleep_fn = time.sleep if sleep is None else sleep
     batch_id = sync_batch_id or uuid.uuid4()
-    wanted = set(datasets) if datasets is not None else {d for d, _ in DATASET_SPECS}
-    specs = [(name, dims) for name, dims in DATASET_SPECS if name in wanted]
-
     owns_client = http_client is None
     client = http_client or httpx.Client(timeout=60.0)
-    coverage_summary: list[dict[str, Any]] = []
 
     try:
-        token = _access_token(
-            db,
-            cred,
-            client=client,
-            sleep=sleep_fn,
-            encrypt_key=encrypt_key,
-        )
+        if session_factory is not None:
+            with session_factory() as prep_db:
+                with prep_db.begin():
+                    prep = prepare_gsc_sync(
+                        prep_db,
+                        site_id=site_id,
+                        client=client,
+                        sleep=sleep_fn,
+                        credential_encrypt_key=credential_encrypt_key,
+                    )
+            slices = fetch_gsc_slices(
+                prep,
+                start_date=start_date,
+                end_date=end_date,
+                client=client,
+                sleep=sleep_fn,
+                page_size=page_size,
+                datasets=datasets,
+            )
+            with session_factory() as write_db:
+                with write_db.begin():
+                    return apply_gsc_slices(
+                        write_db,
+                        prep,
+                        slices,
+                        sync_batch_id=batch_id,
+                        channel=channel,
+                        window_days=window_days,
+                    )
 
-        for day in _daterange(start_date, end_date):
-            for dataset, dimensions in specs:
-                rows, status, quality = _fetch_dataset_rows(
-                    client=client,
-                    sleep=sleep_fn,
-                    access_token=token,
-                    gsc_site_url=binding.gsc_site_url,  # type: ignore[arg-type]
-                    day=day,
-                    dimensions=dimensions,
-                    page_size=page_size,
-                )
-                upsert = _UPSERT[dataset]
-                summary_rows = upsert(
-                    db,
-                    site_id=site_id,
-                    day=day,
-                    timezone_at_write=site.timezone,
-                    sync_batch_id=batch_id,
-                    rows=rows,
-                )
-                fp = content_fingerprint(
-                    {
-                        "dataset": dataset,
-                        "day": day.isoformat(),
-                        "rows": summary_rows,
-                        "status": status,
-                    }
-                )
-                # complete forbidden when truncated flag present
-                if status == "complete" and quality.get("truncated"):
-                    status = "partial"
-                record_coverage(
-                    db,
-                    site_id=site_id,
-                    source="gsc",
-                    dataset=dataset,
-                    day=day,
-                    status=status,
-                    sync_batch_id=batch_id,
-                    batch_fingerprint=fp,
-                    quality_flags=quality,
-                    reason=None if status == "complete" else "pagination_incomplete",
-                )
-                coverage_summary.append(
-                    {"day": day.isoformat(), "dataset": dataset, "status": status}
-                )
-
-        mark_stale_and_enqueue(
+        assert db is not None
+        prep = prepare_gsc_sync(
             db,
             site_id=site_id,
+            client=client,
+            sleep=sleep_fn,
+            credential_encrypt_key=credential_encrypt_key,
+        )
+        slices = fetch_gsc_slices(
+            prep,
+            start_date=start_date,
+            end_date=end_date,
+            client=client,
+            sleep=sleep_fn,
+            page_size=page_size,
+            datasets=datasets,
+        )
+        return apply_gsc_slices(
+            db,
+            prep,
+            slices,
+            sync_batch_id=batch_id,
             channel=channel,
             window_days=window_days,
-            reason_codes=["sync_gsc"],
-            trigger_refs=[{"sync_batch_id": str(batch_id)}],
-            stale_reason="gsc_coverage_changed",
         )
-        db.flush()
     finally:
         if owns_client:
             client.close()
-
-    return {
-        "sync_batch_id": batch_id,
-        "site_id": site_id,
-        "coverage": coverage_summary,
-    }

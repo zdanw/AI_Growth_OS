@@ -258,6 +258,41 @@ def test_gsc_backoff_respects_retry_after_and_retries_5xx():
     assert sleeps[1] == 1.0  # exponential base after 503 without Retry-After
 
 
+def test_token_refresh_requires_google_client_settings(monkeypatch):
+    from app.config import get_settings
+    from app.models import GoogleCredential
+    from app.services.google_gsc import GscSyncError, _access_token
+
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+    monkeypatch.setenv("CREDENTIAL_ENCRYPT_KEY", ENCRYPT_KEY)
+    get_settings.cache_clear()
+
+    from app.security.token_crypto import encrypt_secret
+
+    cred = GoogleCredential(
+        site_id=uuid.uuid4(),
+        encrypted_refresh_token=encrypt_secret(REFRESH_TOKEN, ENCRYPT_KEY),
+        encrypted_access_token=encrypt_secret(ACCESS_TOKEN, ENCRYPT_KEY),
+        token_expiry=datetime.now(timezone.utc) - timedelta(hours=1),
+        scopes=["https://www.googleapis.com/auth/webmasters.readonly"],
+    )
+
+    class _Db:
+        def flush(self):
+            return None
+
+    with pytest.raises(GscSyncError, match="GOOGLE_CLIENT"):
+        _access_token(
+            _Db(),  # type: ignore[arg-type]
+            cred,
+            client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500))),
+            sleep=lambda _s: None,
+            encrypt_key=ENCRYPT_KEY,
+        )
+    get_settings.cache_clear()
+
+
 # --- Integration ---
 
 
@@ -599,3 +634,182 @@ def test_gsc_sync_does_not_fill_missing_urls_with_zeros(db: Session):
         _run_sync(db, client=client)
     db.flush()
     assert db.scalar(select(func.count()).select_from(GscPageDaily)) == 0
+
+
+@requires_postgres
+def test_gsc_complete_resync_deletes_ghost_rows(db: Session):
+    """Second complete sync with fewer keys drops ghosts; coverage stays complete."""
+    from app.models import GscPageDaily, SourceDateCoverage
+    from app.services.coverage import DATASET_GSC_PAGE
+
+    first = [
+        {
+            "keys": ["https://www.example.com/a"],
+            "clicks": 1,
+            "impressions": 10,
+            "ctr": 0.1,
+            "position": 2.0,
+        },
+        {
+            "keys": ["https://www.example.com/b"],
+            "clicks": 2,
+            "impressions": 20,
+            "ctr": 0.1,
+            "position": 3.0,
+        },
+    ]
+    transport1, _ = _make_transport(
+        page_pages=[first],
+        query_pages=[[]],
+        query_page_pages=[[]],
+    )
+    with _client(transport1) as client:
+        _run_sync(db, client=client)
+    db.flush()
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(GscPageDaily)
+            .where(GscPageDaily.site_id == db.info["site"].id)
+        )
+        == 2
+    )
+
+    second = [
+        {
+            "keys": ["https://www.example.com/a"],
+            "clicks": 9,
+            "impressions": 90,
+            "ctr": 0.1,
+            "position": 1.5,
+        }
+    ]
+    transport2, _ = _make_transport(
+        page_pages=[second],
+        query_pages=[[]],
+        query_page_pages=[[]],
+    )
+    with _client(transport2) as client:
+        _run_sync(db, client=client)
+    db.flush()
+
+    rows = db.scalars(
+        select(GscPageDaily).where(GscPageDaily.site_id == db.info["site"].id)
+    ).all()
+    assert len(rows) == 1
+    assert rows[0].raw_url == "https://www.example.com/a"
+    assert rows[0].clicks == 9
+
+    cov = db.scalar(
+        select(SourceDateCoverage).where(
+            SourceDateCoverage.site_id == db.info["site"].id,
+            SourceDateCoverage.dataset == DATASET_GSC_PAGE,
+            SourceDateCoverage.date == DAY,
+        )
+    )
+    assert cov is not None
+    assert cov.status == "complete"
+    # Fingerprint must reflect deletes (content changed vs upsert-only)
+    assert cov.content_fingerprint
+    assert len(cov.content_fingerprint) == 64
+
+
+@requires_postgres
+def test_gsc_session_factory_fetches_outside_write_txn(gsc_db_engine, monkeypatch):
+    """session_factory path: HTTP between prep commit and apply begin."""
+    from app.config import get_settings
+    from app.db import reset_db_state
+    from app.models import GoogleCredential, GscPageDaily, Site, SiteGoogleBinding
+    from app.security.token_crypto import encrypt_secret
+    from app.services.google_gsc import sync_gsc_site
+
+    get_settings.cache_clear()
+    reset_db_state()
+    monkeypatch.setenv("CREDENTIAL_ENCRYPT_KEY", ENCRYPT_KEY)
+    get_settings.cache_clear()
+
+    factory = sessionmaker(bind=gsc_db_engine, autoflush=False, autocommit=False)
+    site_id = uuid.uuid4()
+    with factory() as seed:
+        seed.add(
+            Site(
+                id=site_id,
+                name="Txn",
+                domain=f"txn-{uuid.uuid4().hex[:8]}.com",
+                timezone="UTC",
+                currency="USD",
+                allowed_hosts=["example.com"],
+            )
+        )
+        seed.flush()
+        seed.add(
+            SiteGoogleBinding(
+                site_id=site_id, gsc_site_url=GSC_SITE_URL, binding_version=1
+            )
+        )
+        seed.add(
+            GoogleCredential(
+                site_id=site_id,
+                encrypted_refresh_token=encrypt_secret(REFRESH_TOKEN, ENCRYPT_KEY),
+                encrypted_access_token=encrypt_secret(ACCESS_TOKEN, ENCRYPT_KEY),
+                token_expiry=datetime.now(timezone.utc) + timedelta(hours=1),
+                scopes=["https://www.googleapis.com/auth/webmasters.readonly"],
+            )
+        )
+        seed.commit()
+
+    phase = {"http": False, "in_write": False}
+    page_row = {
+        "keys": ["https://www.example.com/"],
+        "clicks": 1,
+        "impressions": 1,
+        "ctr": 1.0,
+        "position": 1.0,
+    }
+    http_while_write = {"bad": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "searchAnalytics/query" in str(request.url):
+            phase["http"] = True
+            if phase["in_write"]:
+                http_while_write["bad"] = True
+            body = _parse_query_body(request)
+            dims = tuple(body.get("dimensions") or [])
+            if dims == ("page",):
+                return _gsc_rows_response([page_row])
+            return _gsc_rows_response([])
+        return httpx.Response(404)
+
+    import app.services.google_gsc as mod
+
+    real_apply = mod.apply_gsc_slices
+
+    def _apply(db, prep, slices, **kwargs):
+        phase["in_write"] = True
+        try:
+            return real_apply(db, prep, slices, **kwargs)
+        finally:
+            phase["in_write"] = False
+
+    monkeypatch.setattr(mod, "apply_gsc_slices", _apply)
+
+    with _client(httpx.MockTransport(handler)) as client:
+        result = sync_gsc_site(
+            session_factory=factory,
+            site_id=site_id,
+            start_date=DAY,
+            end_date=DAY,
+            http_client=client,
+            sleep=lambda _s: None,
+            credential_encrypt_key=ENCRYPT_KEY,
+        )
+
+    assert phase["http"] is True
+    assert http_while_write["bad"] is False
+    assert result["sync_batch_id"] is not None
+
+    with factory() as check:
+        assert check.scalar(select(func.count()).select_from(GscPageDaily)) == 1
+
+    reset_db_state()
+    get_settings.cache_clear()

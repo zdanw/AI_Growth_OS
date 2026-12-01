@@ -7,9 +7,11 @@ from collections.abc import Callable
 from datetime import date
 from typing import Any, TypeVar
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_session_factory
+from app.models import SyncJob
 from app.services.google_gsc import sync_gsc_site
 from app.services.sync_lock import (
     SyncLockConflict,
@@ -44,15 +46,62 @@ def run_with_sync_lock(
 
 
 def sync_gsc_for_site(
-    db: Session,
+    db: Session | None = None,
     *,
     site_id: uuid.UUID,
     start_date: date,
     end_date: date,
+    session_factory: Any | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Run GSC sync under the site+gsc sync lock (same DB session/transaction)."""
+    """Run GSC sync under site+gsc lock without holding the lock txn across HTTP.
+
+    When ``session_factory`` is provided (worker path): commit lock acquire, run
+    ``sync_gsc_site(session_factory=...)`` (HTTP outside write txn), then release.
+    When only ``db`` is provided (tests): lock + sync share the caller session.
+    """
     batch_id = kwargs.pop("sync_batch_id", None) or uuid.uuid4()
+    factory = session_factory
+
+    if factory is not None:
+        with factory() as lock_db:
+            with lock_db.begin():
+                job = acquire_sync_lock(
+                    lock_db, site_id=site_id, source="gsc", sync_batch_id=batch_id
+                )
+                mark_sync_running(lock_db, job, sync_batch_id=batch_id)
+                job_id = job.id
+        try:
+            result = sync_gsc_site(
+                session_factory=factory,
+                site_id=site_id,
+                start_date=start_date,
+                end_date=end_date,
+                sync_batch_id=batch_id,
+                **kwargs,
+            )
+        except Exception as exc:
+            with factory() as fail_db:
+                with fail_db.begin():
+                    job = fail_db.get(SyncJob, job_id)
+                    if job is not None and job.status in {"pending", "running"}:
+                        release_sync_lock(
+                            fail_db, job, status="failed", error=str(exc)
+                        )
+            raise
+        with factory() as done_db:
+            with done_db.begin():
+                job = done_db.get(SyncJob, job_id)
+                if job is None:
+                    job = done_db.scalar(
+                        select(SyncJob).where(SyncJob.id == job_id)
+                    )
+                if job is not None and job.status in {"pending", "running"}:
+                    release_sync_lock(done_db, job, status="complete")
+        return result
+
+    if db is None:
+        raise ValueError("db or session_factory is required")
 
     def _work(session: Session, sync_batch_id: uuid.UUID) -> dict[str, Any]:
         return sync_gsc_site(
@@ -79,16 +128,14 @@ async def sync_gsc_job(
     start_date: str,
     end_date: str,
 ) -> dict[str, Any]:
-    """ARQ entry: sync GSC for one site over an inclusive date range."""
+    """ARQ entry: lock, HTTP fetch outside txn, short apply txn."""
     factory = get_session_factory()
-    with factory() as session:
-        with session.begin():
-            result = sync_gsc_for_site(
-                session,
-                site_id=uuid.UUID(site_id),
-                start_date=date.fromisoformat(start_date),
-                end_date=date.fromisoformat(end_date),
-            )
+    result = sync_gsc_for_site(
+        session_factory=factory,
+        site_id=uuid.UUID(site_id),
+        start_date=date.fromisoformat(start_date),
+        end_date=date.fromisoformat(end_date),
+    )
     return {
         "sync_batch_id": str(result["sync_batch_id"]),
         "site_id": site_id,
