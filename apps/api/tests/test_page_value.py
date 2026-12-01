@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -237,6 +237,7 @@ def _conversion(
     channel_group: str = "Organic Search",
     event_name: str = "generate_lead",
     reasons: list[Any] | None = None,
+    attribution_revision: int | None = 0,
 ):
     from app.models import Ga4ConversionDaily
 
@@ -259,7 +260,7 @@ def _conversion(
         aggregate_count_capability="ready",
         event_level_unique_capability="ready",
         reasons=reasons or [],
-        attribution_revision=1,
+        attribution_revision=attribution_revision,
     )
     db.add(row)
     db.flush()
@@ -358,7 +359,7 @@ def test_page_day_status_mapping_table():
             status_by_def={},
             currency_mismatch=False,
         )
-        == "unknown"
+        == "inactive"
     )
 
 
@@ -993,3 +994,196 @@ def test_scope_gap_day_keeps_unique_partial_window(db: Session):
     row = db.scalar(select(PageValueRow).where(PageValueRow.snapshot_id == snap.id))
     assert row is not None
     assert row.landing_page_realized_value_status == "partial"
+
+
+@requires_postgres
+def test_mid_window_effective_defs_inactive_days_not_missing(db: Session):
+    """Defs effective only mid-window: pre-effective days without status ≠ missing."""
+    from app.models import PageValueRow
+    from app.services.page_value import recompute_page_values
+    from app.services.site_config import save_site_config
+
+    site = db.info["site"]
+    rules = db.info["rules"]
+    binding = db.info["binding"]
+    mid_def = uuid.uuid4()
+    cfg = save_site_config(
+        db,
+        site_id=site.id,
+        business_profile={"name": "mid"},
+        conversion_definitions=[
+            {
+                "id": str(mid_def),
+                "name": "mid_lead",
+                "event_name": "generate_lead",
+                "counting_mode": "event_count",
+                "value_source": "fixed",
+                "fixed_value": 50,
+                "value_currency": "USD",
+                "necessary": True,
+                "effective_from": END.isoformat(),
+                "effective_to": None,
+            }
+        ],
+        money_pages=[],
+        identity_rules_version=rules.version,
+        ga4_binding_id=binding.id,
+        ga4_binding_version=binding.binding_version,
+    )
+    db.info["config"] = cfg
+    id_home = _identity(db, "/")
+    day_pre1 = END - timedelta(days=2)
+    day_pre2 = END - timedelta(days=1)
+    for d in (day_pre1, day_pre2, END):
+        _seed_rankable_day(db, d)
+    # Only effective day has definition_date_status; inactive days have none.
+    _def_status(db, day=END, def_id=mid_def, status="complete")
+    _conversion(
+        db,
+        day=END,
+        path="/",
+        def_id=mid_def,
+        amount=Decimal("50"),
+        identity_id=id_home.id,
+    )
+    snap = recompute_page_values(
+        db, site_id=site.id, channel="organic", window_days=3, end_date=END
+    )
+    row = db.scalar(select(PageValueRow).where(PageValueRow.snapshot_id == snap.id))
+    assert row is not None
+    assert row.landing_page_realized_value_status == "known"
+    assert row.landing_page_realized_value == Decimal("50.0000")
+    assert row.is_rankable is True
+    assert row.data_completeness["days"][day_pre1.isoformat()]["status"] == "inactive"
+    assert row.data_completeness["days"][day_pre2.isoformat()]["status"] == "inactive"
+
+
+@requires_postgres
+def test_currency_mismatch_does_not_contaminate_other_pages(db: Session):
+    from app.models import PageValueRow
+    from app.services.page_value import recompute_page_values
+
+    site = db.info["site"]
+    id_clean = _identity(db, "/clean")
+    id_bad = _identity(db, "/bad")
+    _seed_rankable_day(db, DAY)
+    _complete_defs_for_day(db, DAY)
+    _conversion(
+        db,
+        day=DAY,
+        path="/clean",
+        def_id=db.info["event_def_id"],
+        amount=Decimal("50"),
+        identity_id=id_clean.id,
+    )
+    _conversion(
+        db,
+        day=DAY,
+        path="/bad",
+        def_id=db.info["event_def_id"],
+        amount=Decimal("40"),
+        currency="EUR",
+        status="currency_mismatch",
+        identity_id=id_bad.id,
+        reasons=[{"code": "currency_mismatch"}],
+    )
+    snap = recompute_page_values(
+        db, site_id=site.id, channel="organic", window_days=1, end_date=END
+    )
+    rows = {
+        r.url_identity_id: r
+        for r in db.scalars(
+            select(PageValueRow).where(PageValueRow.snapshot_id == snap.id)
+        )
+    }
+    assert rows[id_clean.id].landing_page_realized_value_status == "known"
+    assert rows[id_clean.id].is_rankable is True
+    assert rows[id_clean.id].landing_page_realized_value == Decimal("50.0000")
+    assert rows[id_bad.id].landing_page_realized_value_status == "partial"
+    assert rows[id_bad.id].is_rankable is False
+
+
+@requires_postgres
+def test_diagnostic_amount_sums_known_days_only(db: Session):
+    from app.models import PageValueRow
+    from app.services.page_value import recompute_page_values
+
+    site = db.info["site"]
+    id_home = _identity(db, "/")
+    for d in (DAY_PARTIAL, DAY):
+        _seed_rankable_day(db, d)
+        _conversion(
+            db,
+            day=d,
+            path="/",
+            def_id=db.info["event_def_id"],
+            amount=Decimal("10") if d == DAY_PARTIAL else Decimal("20"),
+            identity_id=id_home.id,
+        )
+        _def_status(
+            db,
+            day=d,
+            def_id=db.info["unique_def_id"],
+            status="complete",
+            mode="unique_conversion_id",
+        )
+    _def_status(db, day=DAY_PARTIAL, def_id=db.info["event_def_id"], status="complete")
+    _def_status(db, day=DAY, def_id=db.info["event_def_id"], status="partial")
+
+    snap = recompute_page_values(
+        db, site_id=site.id, channel="organic", window_days=2, end_date=END
+    )
+    row = db.scalar(select(PageValueRow).where(PageValueRow.snapshot_id == snap.id))
+    assert row is not None
+    assert row.landing_page_realized_value_status == "partial"
+    # Known-day subtotal only (10), not 10+20 from the partial day.
+    assert row.landing_page_realized_value == Decimal("10.0000")
+
+
+@requires_postgres
+def test_conversion_rows_filtered_by_pinned_attribution_revision(db: Session):
+    from app.models import PageValueRow
+    from app.services.page_value import build_input_manifest, recompute_page_values
+
+    site = db.info["site"]
+    id_home = _identity(db, "/")
+    _seed_rankable_day(db, DAY)
+    _complete_defs_for_day(db, DAY)
+    _conversion(
+        db,
+        day=DAY,
+        path="/",
+        def_id=db.info["event_def_id"],
+        amount=Decimal("100"),
+        identity_id=id_home.id,
+        attribution_revision=1,
+    )
+    _conversion(
+        db,
+        day=DAY,
+        path="/",
+        def_id=db.info["event_def_id"],
+        amount=Decimal("50"),
+        identity_id=id_home.id,
+        attribution_revision=2,
+        channel_group="Organic Social",
+    )
+    manifest = build_input_manifest(
+        db, site_id=site.id, channel="organic", window_days=1, end_date=END
+    )
+    pinned = dict(manifest)
+    pinned["attribution_revision_by_definition"] = {
+        str(db.info["event_def_id"]): 2,
+        str(db.info["unique_def_id"]): 0,
+    }
+    snap = recompute_page_values(
+        db,
+        site_id=site.id,
+        channel="organic",
+        window_days=1,
+        end_date=END,
+        manifest=pinned,
+    )
+    row = db.scalar(select(PageValueRow).where(PageValueRow.snapshot_id == snap.id))
+    assert row is not None
+    assert row.landing_page_realized_value == Decimal("50.0000")

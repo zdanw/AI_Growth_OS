@@ -227,7 +227,7 @@ def process_value_recompute(
         return {"status": "failed", "reason": "missing_head"}
 
     observed_fp = head.expected_input_fingerprint
-    end = end_date or date.today()
+    end = end_date or datetime.now(timezone.utc).date()
 
     try:
         manifest = build_input_manifest(

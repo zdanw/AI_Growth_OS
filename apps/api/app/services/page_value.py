@@ -44,6 +44,12 @@ STATUS_KNOWN = "known"
 STATUS_PARTIAL = "partial"
 STATUS_UNKNOWN = "unknown"
 STATUS_FAILED = "failed"
+# Intermediate day marker only — inactive (def not effective) is skipped in window rollup.
+STATUS_INACTIVE = "inactive"
+
+
+def _utc_today() -> date:
+    return datetime.now(timezone.utc).date()
 
 _CHANNEL_GROUPS: dict[str, frozenset[str] | None] = {
     "all": None,
@@ -389,16 +395,18 @@ def definition_revisions_vector(manifest: dict[str, Any]) -> dict[str, Any]:
 
 
 def _rollup_statuses(statuses: list[str]) -> str:
-    if not statuses:
+    """Roll up page-day statuses; inactive (def not effective) days are skipped."""
+    active = [s for s in statuses if s != STATUS_INACTIVE]
+    if not active:
         return STATUS_UNKNOWN
-    if any(s == STATUS_FAILED for s in statuses):
+    if any(s == STATUS_FAILED for s in active):
         return STATUS_FAILED
-    if any(s == STATUS_PARTIAL for s in statuses):
+    if any(s == STATUS_PARTIAL for s in active):
         return STATUS_PARTIAL
-    if any(s == STATUS_UNKNOWN for s in statuses):
-        # Missing evaluation evidence → at least partial for the window.
+    if any(s == STATUS_UNKNOWN for s in active):
+        # Missing evaluation evidence on an applicable day → at least partial.
         return STATUS_PARTIAL
-    if all(s == STATUS_KNOWN for s in statuses):
+    if all(s == STATUS_KNOWN for s in active):
         return STATUS_KNOWN
     return STATUS_PARTIAL
 
@@ -413,13 +421,13 @@ def page_day_status(
     """Map definition-day evidence + currency to page-day LPV status.
 
     ``Ga4DefinitionDateStatus.status`` uses complete|partial|failed; page layer
-    maps all-complete → known.
+    maps all-complete → known. No applicable defs → ``inactive`` (not missing).
     """
     if applicability_unknown:
         return STATUS_UNKNOWN
     if not applicable_defs:
-        # No enabled/effective definitions on this day — not a missing-evidence day.
-        return STATUS_UNKNOWN
+        # Def not effective this day — do not treat as missing evidence.
+        return STATUS_INACTIVE
 
     has_partial = False
     has_failed_necessary = False
@@ -453,6 +461,46 @@ def page_day_status(
         if row is None or row.status != "complete":
             return STATUS_PARTIAL
     return STATUS_KNOWN
+
+
+def _pinned_revision_map(manifest: dict[str, Any]) -> dict[uuid.UUID, int]:
+    raw = dict(manifest.get("attribution_revision_by_definition") or {})
+    out: dict[uuid.UUID, int] = {}
+    for key, value in raw.items():
+        out[uuid.UUID(str(key))] = int(value)
+    return out
+
+
+def _row_matches_pinned_revision(
+    row: Ga4ConversionDaily, pinned_revs: dict[uuid.UUID, int]
+) -> bool:
+    if row.conversion_definition_id not in pinned_revs:
+        return False
+    pinned = pinned_revs[row.conversion_definition_id]
+    row_rev = int(row.attribution_revision) if row.attribution_revision is not None else 0
+    return row_rev == pinned
+
+
+def _coverage_status_map(
+    db: Session, *, site_id: uuid.UUID, days: list[date]
+) -> dict[tuple[str, date], str | None]:
+    """Batch-load gsc_page / ga4_landing_event coverage status for the window."""
+    if not days:
+        return {}
+    rows = db.execute(
+        select(
+            SourceDateCoverage.dataset,
+            SourceDateCoverage.date,
+            SourceDateCoverage.status,
+        ).where(
+            SourceDateCoverage.site_id == site_id,
+            SourceDateCoverage.date.in_(days),
+            SourceDateCoverage.dataset.in_(
+                [DATASET_GSC_PAGE, DATASET_GA4_LANDING_EVENT]
+            ),
+        )
+    ).all()
+    return {(dataset, day): status for dataset, day, status in rows}
 
 
 def _is_currency_mismatch(
@@ -521,7 +569,7 @@ def recompute_page_values(
     manifest: dict[str, Any] | None = None,
 ) -> PageValueSnapshot:
     """Compute a new immutable page_value snapshot from a pinned input_manifest."""
-    end = end_date or date.today()
+    end = end_date or _utc_today()
     if manifest is None:
         manifest = build_input_manifest(
             db,
@@ -542,10 +590,10 @@ def recompute_page_values(
             raise PageValueError("manifest.channel mismatch")
 
     if str(manifest.get("calculation_version")) != CALCULATION_VERSION:
-        # Pin must match this engine; unknown calculation_version is a hard fail.
-        if "calculation_version" in manifest and manifest["calculation_version"] != CALCULATION_VERSION:
-            # Allow reading historical manifests only when versions resolve; engine
-            # constant is what we write. Mismatch with a foreign version fails.
+        if (
+            "calculation_version" in manifest
+            and manifest["calculation_version"] != CALCULATION_VERSION
+        ):
             raise PageValueError(
                 f"Unsupported calculation_version: {manifest.get('calculation_version')!r}"
             )
@@ -558,6 +606,7 @@ def recompute_page_values(
     if site is None:
         raise PageValueError(f"Site {site_id} not found")
     site_currency = site.currency
+    pinned_revs = _pinned_revision_map(manifest)
 
     # Site-level: any applicable definition across the window?
     any_applicable = False
@@ -567,18 +616,22 @@ def recompute_page_values(
             break
 
     rankable_map = rankable_day_statuses(db, site_id=site_id, days=days)
+    coverage_map = _coverage_status_map(db, site_id=site_id, days=days)
 
-    # Load conversion rows for window.
+    # Load conversion rows for window, constrained to pinned attribution revisions.
     conv_q = select(Ga4ConversionDaily).where(
         Ga4ConversionDaily.site_id == site_id,
         Ga4ConversionDaily.date.in_(days),
         Ga4ConversionDaily.config_version == pinned.config.version,
     )
-    conv_rows = list(db.scalars(conv_q).all())
+    conv_rows = [
+        r
+        for r in db.scalars(conv_q).all()
+        if _row_matches_pinned_revision(r, pinned_revs)
+    ]
     if groups is not None:
         conv_rows = [r for r in conv_rows if r.channel_group in groups]
 
-    # Definition date statuses for window.
     status_rows = db.scalars(
         select(Ga4DefinitionDateStatus).where(
             Ga4DefinitionDateStatus.site_id == site_id,
@@ -590,7 +643,6 @@ def recompute_page_values(
         (r.date, r.conversion_definition_id): r for r in status_rows
     }
 
-    # Aggregate per identity.
     pages: dict[uuid.UUID, _PageAgg] = {}
 
     def ensure_page(identity: UrlIdentity, value_currency: str) -> _PageAgg:
@@ -613,40 +665,36 @@ def recompute_page_values(
             pages[identity.id] = agg
         return agg
 
-    # Compute per-day site status once, then apply contributions per page.
-    site_day_status: dict[date, str] = {}
+    # Definition completeness only (no currency) — currency is per-page.
+    site_day_def_status: dict[date, str] = {}
     site_day_reasons: dict[date, list[Any]] = {}
     for day in days:
         applicable = applicable_definitions_for_day(pinned.definitions, day)
-        by_def: dict[uuid.UUID, Ga4DefinitionDateStatus | None] = {}
-        for d in applicable:
-            def_id = uuid.UUID(str(d["id"]))
-            by_def[def_id] = status_index.get((day, def_id))
-        day_mismatch = any(
-            _is_currency_mismatch(r, value_currency=site_currency)
-            for r in conv_rows
-            if r.date == day
-        )
+        by_def: dict[uuid.UUID, Ga4DefinitionDateStatus | None] = {
+            uuid.UUID(str(d["id"])): status_index.get((day, uuid.UUID(str(d["id"]))))
+            for d in applicable
+        }
         st = page_day_status(
             applicable_defs=applicable,
             status_by_def=by_def,
-            currency_mismatch=day_mismatch,
+            currency_mismatch=False,
             applicability_unknown=False,
         )
-        # No enabled definitions anywhere → unknown (do not pretend known+0).
+        # No enabled definitions anywhere in the window → unknown (not known+0).
         if not any_applicable:
             st = STATUS_UNKNOWN
-        site_day_status[day] = st
+        site_day_def_status[day] = st
         reasons: list[Any] = []
-        if day_mismatch:
-            reasons.append({"code": "currency_mismatch", "date": day.isoformat()})
         if st == STATUS_FAILED:
-            reasons.append({"code": "necessary_definition_failed", "date": day.isoformat()})
-        if st == STATUS_PARTIAL and any(by_def[uuid.UUID(str(d["id"]))] is None for d in applicable):
-            reasons.append({"code": "missing_definition_date_status", "date": day.isoformat()})
+            reasons.append(
+                {"code": "necessary_definition_failed", "date": day.isoformat()}
+            )
+        if st == STATUS_PARTIAL and any(v is None for v in by_def.values()):
+            reasons.append(
+                {"code": "missing_definition_date_status", "date": day.isoformat()}
+            )
         site_day_reasons[day] = reasons
 
-    # Map each conversion row to a resolved identity once.
     row_identity: dict[uuid.UUID, uuid.UUID] = {}
     for row in conv_rows:
         identity = _resolve_identity(
@@ -664,7 +712,6 @@ def recompute_page_values(
                 break
         ensure_page(identity, def_currency)
 
-    # Apply day statuses + amounts onto pages.
     for identity_id, agg in pages.items():
         for day in days:
             day_rows = [
@@ -678,25 +725,22 @@ def recompute_page_values(
             )
             if mismatch:
                 agg.currency_mismatch = True
-            day_status = site_day_status[day]
+
+            # Start from definition-day status; apply currency mismatch per page only.
+            day_status = site_day_def_status[day]
             if mismatch and day_status == STATUS_KNOWN:
                 day_status = STATUS_PARTIAL
+
             agg.day_statuses.append(day_status)
             agg.days_rankable.append(bool(rankable_map.get(day, False)))
             agg.data_completeness["days"][day.isoformat()] = {
                 "status": day_status,
                 "rankable": bool(rankable_map.get(day, False)),
-                "gsc": _day_coverage_status(
-                    db, site_id=site_id, source="gsc", dataset=DATASET_GSC_PAGE, day=day
-                ),
-                "ga4": _day_coverage_status(
-                    db,
-                    site_id=site_id,
-                    source="ga4",
-                    dataset=DATASET_GA4_LANDING_EVENT,
-                    day=day,
-                ),
+                "gsc": coverage_map.get((DATASET_GSC_PAGE, day)),
+                "ga4": coverage_map.get((DATASET_GA4_LANDING_EVENT, day)),
             }
+
+            day_known = Decimal("0")
             for r in day_rows:
                 amount = r.realized_value_component
                 if amount is None:
@@ -712,9 +756,14 @@ def recompute_page_values(
                     )
                     continue
                 if r.row_result_status == STATUS_KNOWN:
-                    agg.known_amount += Decimal(amount)
+                    day_known += Decimal(amount)
                 elif r.row_result_status in {STATUS_PARTIAL, "currency_mismatch"}:
                     agg.partial_amount += Decimal(amount)
+
+            # Diagnostic / realized amount: only sum known contributions on known days.
+            if day_status == STATUS_KNOWN:
+                agg.known_amount += day_known
+
             for reason in site_day_reasons[day]:
                 if reason not in agg.reasons:
                     agg.reasons.append(reason)
@@ -763,20 +812,21 @@ def recompute_page_values(
         if window_status == STATUS_KNOWN:
             amount: Decimal | None = agg.known_amount
         elif window_status in {STATUS_PARTIAL, STATUS_FAILED}:
-            amount = agg.known_amount  # diagnostic subtotal of known days only
+            # Diagnostic subtotal: known contributions from known days only.
+            amount = agg.known_amount
         else:
             amount = None
 
-        # Server-enforced: is_rankable only when realized status is known AND
-        # every applicable day in the window has rankable source coverage.
         days_need_rankable = [
             days[i]
             for i, st in enumerate(agg.day_statuses)
-            if st != STATUS_UNKNOWN  # unapplicable days do not veto
+            if st not in {STATUS_INACTIVE, STATUS_UNKNOWN}
         ]
-        sources_ok = all(
-            bool(rankable_map.get(d, False)) for d in days_need_rankable
-        ) if days_need_rankable else False
+        sources_ok = (
+            all(bool(rankable_map.get(d, False)) for d in days_need_rankable)
+            if days_need_rankable
+            else False
+        )
         is_rankable = window_status == STATUS_KNOWN and sources_ok
 
         db.add(
@@ -797,19 +847,6 @@ def recompute_page_values(
     return snapshot
 
 
-def _day_coverage_status(
-    db: Session, *, site_id: uuid.UUID, source: str, dataset: str, day: date
-) -> str | None:
-    return db.scalar(
-        select(SourceDateCoverage.status).where(
-            SourceDateCoverage.site_id == site_id,
-            SourceDateCoverage.source == source,
-            SourceDateCoverage.dataset == dataset,
-            SourceDateCoverage.date == day,
-        )
-    )
-
-
 def cas_clear_site_value_head(
     db: Session,
     *,
@@ -822,9 +859,9 @@ def cas_clear_site_value_head(
 ) -> bool:
     """Only Value Recompute may clear head: fingerprint must still match claim.
 
-    ``expected_input_fingerprint`` is the fingerprint observed/claimed before
-    compute (either the pre-compute stale token, or the newly installed F_new).
-    On success, head is marked fresh and pointed at ``snapshot``.
+    ``expected_input_fingerprint`` is the fingerprint claimed before compute
+    (installed via ``claim_manifest_on_head``). On success, head is marked fresh
+    and pointed at ``snapshot`` with the computed manifest fingerprint.
     """
     head = db.scalar(
         select(SiteValueHead)
@@ -841,13 +878,6 @@ def cas_clear_site_value_head(
         return False
 
     new_fp = fingerprint_manifest(manifest)
-    # If claim fingerprint was already the new manifest fp, keep it; otherwise
-    # require that no restale happened since we installed F_new.
-    if expected_input_fingerprint != new_fp and head.expected_input_fingerprint != new_fp:
-        # Caller claimed with stale token path: install results only if token matches
-        # (already checked). Replace with computed fingerprint.
-        pass
-
     head.current_snapshot_id = snapshot.id
     head.is_stale = False
     head.stale_reason = None
