@@ -7,11 +7,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import SiteValueHead, ValueRecomputeQueue
 
 _ACTIVE_LEASE = frozenset({"leased", "processing"})
+_EMPTY_MANIFEST: dict[str, Any] = {}
+_UNSET_FINGERPRINT = "unset"
 
 
 def merge_key_for(site_id: uuid.UUID, channel: str, window_days: int) -> str:
@@ -42,6 +45,66 @@ def json_key(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def _lock_head(
+    db: Session, *, site_id: uuid.UUID, channel: str, window_days: int
+) -> SiteValueHead | None:
+    return db.scalar(
+        select(SiteValueHead)
+        .where(
+            SiteValueHead.site_id == site_id,
+            SiteValueHead.channel == channel,
+            SiteValueHead.window_days == window_days,
+        )
+        .with_for_update()
+    )
+
+
+def _ensure_stale_head(
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    channel: str,
+    window_days: int,
+    stale_reason: str | None,
+    now: datetime,
+) -> SiteValueHead:
+    """Lock head row; create stale placeholder if missing. Never enqueue without it."""
+    head = _lock_head(db, site_id=site_id, channel=channel, window_days=window_days)
+    if head is None:
+        created = SiteValueHead(
+            site_id=site_id,
+            channel=channel,
+            window_days=window_days,
+            current_snapshot_id=None,
+            is_stale=True,
+            stale_reason=stale_reason,
+            expected_definition_revisions=dict(_EMPTY_MANIFEST),
+            expected_input_manifest=dict(_EMPTY_MANIFEST),
+            expected_input_fingerprint=_UNSET_FINGERPRINT,
+            updated_at=now,
+        )
+        try:
+            with db.begin_nested():
+                db.add(created)
+                db.flush()
+        except IntegrityError:
+            # Concurrent creator won; fall through to lock their row.
+            pass
+        head = _lock_head(db, site_id=site_id, channel=channel, window_days=window_days)
+        if head is None:
+            raise RuntimeError(
+                f"Failed to create or lock site_value_head for "
+                f"{site_id}/{channel}/{window_days}"
+            )
+
+    head.is_stale = True
+    if stale_reason is not None:
+        head.stale_reason = stale_reason
+    head.updated_at = now
+    db.flush()
+    return head
+
+
 def mark_stale_and_enqueue(
     db: Session,
     *,
@@ -56,6 +119,7 @@ def mark_stale_and_enqueue(
     """Same-transaction: head.is_stale=true + insert/merge value_recompute_queue.
 
     Merge key: (site_id, channel, window_days).
+    Always ensures a locked stale ``site_value_head`` exists before enqueue.
     - pending: union reason_codes / trigger_refs / blockers; payload_version++
     - leased/processing: do not mutate leased payload; enqueue successor pending
     """
@@ -64,20 +128,14 @@ def mark_stale_and_enqueue(
     incoming_triggers = _as_trigger_list(trigger_refs)
     key = merge_key_for(site_id, channel, window_days)
 
-    head = db.scalar(
-        select(SiteValueHead)
-        .where(
-            SiteValueHead.site_id == site_id,
-            SiteValueHead.channel == channel,
-            SiteValueHead.window_days == window_days,
-        )
-        .with_for_update()
+    _ensure_stale_head(
+        db,
+        site_id=site_id,
+        channel=channel,
+        window_days=window_days,
+        stale_reason=stale_reason,
+        now=now,
     )
-    if head is not None:
-        head.is_stale = True
-        if stale_reason is not None:
-            head.stale_reason = stale_reason
-        head.updated_at = now
 
     pending = db.scalar(
         select(ValueRecomputeQueue)

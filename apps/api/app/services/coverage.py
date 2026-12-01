@@ -87,7 +87,7 @@ def record_coverage(
     day: date,
     status: str,
     sync_batch_id: uuid.UUID,
-    content_fingerprint: str,
+    batch_fingerprint: str,
     quality_flags: dict[str, Any] | None = None,
     ga4_binding_id: uuid.UUID | None = None,
     ga4_binding_version: int | None = None,
@@ -98,6 +98,8 @@ def record_coverage(
 
     Caller must invoke this in the same DB transaction as the source writes for
     ``sync_batch_id``. Locks the pointer row with FOR UPDATE before generation++.
+    ``batch_fingerprint`` is the committed-batch content fingerprint (column name
+    remains ``content_fingerprint``).
     """
     if status not in COVERAGE_STATUSES:
         raise CoverageError(f"Invalid coverage status: {status!r}")
@@ -128,7 +130,7 @@ def record_coverage(
             date=day,
             status=status,
             coverage_generation=generation,
-            content_fingerprint=content_fingerprint,
+            content_fingerprint=batch_fingerprint,
             quality_flags=quality_flags,
             ga4_binding_id=ga4_binding_id,
             ga4_binding_version=ga4_binding_version,
@@ -142,7 +144,7 @@ def record_coverage(
         generation = int(pointer.coverage_generation) + 1
         pointer.status = status
         pointer.coverage_generation = generation
-        pointer.content_fingerprint = content_fingerprint
+        pointer.content_fingerprint = batch_fingerprint
         pointer.quality_flags = quality_flags
         pointer.ga4_binding_id = ga4_binding_id
         pointer.ga4_binding_version = ga4_binding_version
@@ -157,7 +159,7 @@ def record_coverage(
         date=day,
         coverage_generation=generation,
         status=status,
-        content_fingerprint=content_fingerprint,
+        content_fingerprint=batch_fingerprint,
         quality_flags=quality_flags,
         ga4_binding_id=ga4_binding_id,
         ga4_binding_version=ga4_binding_version,

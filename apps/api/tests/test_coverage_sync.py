@@ -226,7 +226,7 @@ def test_page_complete_query_partial_still_rankable(db: Session):
         day=DAY,
         status="complete",
         sync_batch_id=batch,
-        content_fingerprint="fp-page",
+        batch_fingerprint="fp-page",
     )
     record_coverage(
         db,
@@ -236,7 +236,7 @@ def test_page_complete_query_partial_still_rankable(db: Session):
         day=DAY,
         status="partial",
         sync_batch_id=batch,
-        content_fingerprint="fp-query",
+        batch_fingerprint="fp-query",
         reason="shard_failed",
     )
     record_coverage(
@@ -247,7 +247,7 @@ def test_page_complete_query_partial_still_rankable(db: Session):
         day=DAY,
         status="complete",
         sync_batch_id=batch,
-        content_fingerprint="fp-ga4",
+        batch_fingerprint="fp-ga4",
         ga4_binding_id=binding.id,
         ga4_binding_version=binding.binding_version,
     )
@@ -275,7 +275,7 @@ def test_rankable_requires_both_gsc_page_and_ga4_landing(db: Session):
         day=DAY,
         status="complete",
         sync_batch_id=uuid.uuid4(),
-        content_fingerprint="fp-page-only",
+        batch_fingerprint="fp-page-only",
     )
     db.flush()
     # No GA4 binding / no ga4_landing_event coverage → not rankable
@@ -332,7 +332,7 @@ def test_coverage_generation_increments_under_lock(db: Session):
         day=DAY,
         status="partial",
         sync_batch_id=batch1,
-        content_fingerprint="fp1",
+        batch_fingerprint="fp1",
     )
     db.flush()
     assert c1.coverage_generation == 1
@@ -347,7 +347,7 @@ def test_coverage_generation_increments_under_lock(db: Session):
         day=DAY,
         status="complete",
         sync_batch_id=batch2,
-        content_fingerprint="fp2",
+        batch_fingerprint="fp2",
     )
     db.flush()
     assert c2.id == c1.id
@@ -372,6 +372,47 @@ def test_coverage_generation_increments_under_lock(db: Session):
     )
     assert pointer is not None
     assert pointer.current_history_id == c2.current_history_id
+
+
+@requires_postgres
+def test_enqueue_creates_stale_head_when_missing(db: Session):
+    from app.models import SiteValueHead, ValueRecomputeQueue
+    from app.services.value_recompute import mark_stale_and_enqueue
+
+    site = db.info["site"]
+    assert (
+        db.get(SiteValueHead, (site.id, "organic", 28)) is None
+    ), "precondition: no prior head"
+
+    queue = mark_stale_and_enqueue(
+        db,
+        site_id=site.id,
+        channel="organic",
+        window_days=28,
+        reason_codes=["sync_gsc"],
+        trigger_refs=[{"sync_batch_id": str(uuid.uuid4())}],
+        stale_reason="gsc_coverage_changed",
+    )
+    db.flush()
+
+    head = db.get(SiteValueHead, (site.id, "organic", 28))
+    assert head is not None
+    assert head.is_stale is True
+    assert head.stale_reason == "gsc_coverage_changed"
+    assert head.expected_input_fingerprint == "unset"
+    assert queue.status == "pending"
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(ValueRecomputeQueue)
+            .where(
+                ValueRecomputeQueue.site_id == site.id,
+                ValueRecomputeQueue.channel == "organic",
+                ValueRecomputeQueue.window_days == 28,
+            )
+        )
+        == 1
+    )
 
 
 @requires_postgres
@@ -512,7 +553,7 @@ def test_sync_batch_atomic_data_and_coverage(coverage_db_engine):
             day=DAY,
             status="complete",
             sync_batch_id=batch,
-            content_fingerprint="atomic-fp",
+            batch_fingerprint="atomic-fp",
             quality_flags={"shards_complete": ["all"]},
         )
         mark_stale_and_enqueue(
@@ -601,6 +642,6 @@ def test_partial_status_forbidden_as_complete_via_record(db: Session):
             day=DAY,
             status="complete",
             sync_batch_id=uuid.uuid4(),
-            content_fingerprint="x",
+            batch_fingerprint="x",
             quality_flags={"shards_failed": ["p3"]},
         )
