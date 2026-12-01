@@ -1,8 +1,10 @@
 import { Link } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { useCachedQuery } from "../api/hooks";
 import type { DashboardResponse, PageValuesResponse } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { RankingTable } from "../components/RankingTable";
+import { apiErrorMessage } from "../lib/apiErrorMessage";
 import { dashboardCacheKey, pageValuesCacheKey } from "../lib/cacheKeys";
 import { useSite } from "../site/SiteContext";
 
@@ -10,6 +12,7 @@ const CHANNEL = "organic";
 const WINDOW_DAYS = 28;
 
 export function DashboardPage() {
+  const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId } = useSite();
 
@@ -37,9 +40,10 @@ export function DashboardPage() {
   if (!siteId) {
     return (
       <div className="panel">
-        <h1>Dashboard</h1>
+        <h1>{t("dashboard.title")}</h1>
         <p>
-          Select a site first on <Link to="/sites">Sites</Link>.
+          {t("common.selectSiteFirst")}{" "}
+          <Link to="/sites">{t("nav.sites")}</Link>
         </p>
       </div>
     );
@@ -47,41 +51,48 @@ export function DashboardPage() {
 
   return (
     <div className="stack">
-      <h1>Dashboard</h1>
-      <p className="muted">
-        Main board uses server <code>only_rankable=true</code> (known + rankable + fresh
-        head). Frontend does not invent rankability.
-      </p>
+      <h1>{t("dashboard.title")}</h1>
+      <p className="muted">{t("dashboard.intro")}</p>
 
       <section className="panel">
-        <h2>Summary</h2>
-        {dash.loading ? <p className="muted">Loading…</p> : null}
-        {dash.error ? <p className="error">{dash.error}</p> : null}
+        <h2>{t("dashboard.summary")}</h2>
+        {dash.loading ? <p className="muted">{t("common.loading")}</p> : null}
+        {dash.error ? (
+          <p className="error">{apiErrorMessage(dash.error, t)}</p>
+        ) : null}
         {dash.data ? (
           <div className="row">
             <div>
-              Rankable pages: <strong>{dash.data.rankable_page_count}</strong>
+              {t("dashboard.rankablePages")}{" "}
+              <strong>{dash.data.rankable_page_count}</strong>
             </div>
             <div>
-              Total realized:{" "}
+              {t("dashboard.totalRealized")}{" "}
               <strong>
                 {dash.data.total_landing_page_realized_value ?? "—"}{" "}
                 {dash.data.value_currency ?? ""}
               </strong>
             </div>
             <div>
-              Head stale: <strong>{dash.data.head_is_stale ? "yes" : "no"}</strong>
+              {t("dashboard.headStale")}{" "}
+              <strong>
+                {dash.data.head_is_stale ? t("common.yes") : t("common.no")}
+              </strong>
             </div>
           </div>
         ) : null}
       </section>
 
-      {ranking.loading ? <p className="muted">Loading ranking…</p> : null}
-      {ranking.error ? <p className="error">{ranking.error}</p> : null}
+      {ranking.loading ? (
+        <p className="muted">{t("dashboard.loadingRanking")}</p>
+      ) : null}
+      {ranking.error ? (
+        <p className="error">{apiErrorMessage(ranking.error, t)}</p>
+      ) : null}
       <RankingTable
-        title="Main ranking (only_rankable)"
+        title={t("dashboard.mainRanking")}
         rows={ranking.data?.rows ?? []}
-        emptyLabel="No rankable pages for this site/window."
+        emptyLabel={t("dashboard.emptyRankable")}
       />
     </div>
   );

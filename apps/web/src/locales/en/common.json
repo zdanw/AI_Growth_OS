@@ -1,0 +1,135 @@
+{
+  "brand": "Website Intelligence",
+  "nav": {
+    "dashboard": "Dashboard",
+    "pages": "Pages",
+    "dataSources": "Data Sources",
+    "businessProfile": "Business Profile",
+    "syncJobs": "Sync Jobs",
+    "sites": "Sites"
+  },
+  "layout": {
+    "siteLabel": "Site:",
+    "noSiteSelected": "No site selected",
+    "logOut": "Log out"
+  },
+  "language": {
+    "label": "Language",
+    "zhCN": "中文",
+    "en": "English"
+  },
+  "login": {
+    "subtitle": "Sign in to manage sites and landing-page value.",
+    "email": "Email",
+    "password": "Password",
+    "submit": "Sign in",
+    "submitting": "Signing in…"
+  },
+  "common": {
+    "loading": "Loading…",
+    "refresh": "Refresh",
+    "yes": "yes",
+    "no": "no",
+    "selectSiteFirst": "Select a site first:",
+    "localeSaveFailed": "Could not save language preference; restored previous language."
+  },
+  "dashboard": {
+    "title": "Dashboard",
+    "intro": "Main board uses server only_rankable=true (known + rankable + fresh head). Frontend does not invent rankability.",
+    "summary": "Summary",
+    "rankablePages": "Rankable pages:",
+    "totalRealized": "Total realized:",
+    "headStale": "Head stale:",
+    "loadingRanking": "Loading ranking…",
+    "mainRanking": "Main ranking (only_rankable)",
+    "emptyRankable": "No rankable pages for this site/window."
+  },
+  "pages": {
+    "title": "Pages",
+    "intro": "Shows landing_page_realized_value_status, partial partitions, and per-definition breakdown from data_completeness when present. Partial / unknown / failed are not treated as hard zeros.",
+    "onlyRankable": "only_rankable",
+    "onlyRankableFalse": "false (diagnostic / all statuses)",
+    "onlyRankableTrue": "true (server main-board filter)",
+    "allRows": "All returned rows",
+    "partitionKnown": "Partition: known",
+    "partitionPartial": "Partition: partial",
+    "partitionUnknown": "Partition: unknown",
+    "partitionFailed": "Partition: failed"
+  },
+  "ranking": {
+    "empty": "No rows",
+    "url": "URL",
+    "realizedValue": "Realized value",
+    "status": "Status",
+    "rankable": "Rankable",
+    "currency": "Currency",
+    "staleHead": "Stale head",
+    "reasons": "Reasons",
+    "definitions": "Definitions"
+  },
+  "dataSources": {
+    "title": "Data Sources",
+    "intro": "Google binding and coverage / partial / failed health.",
+    "health": "Data health",
+    "coverageRows": "Coverage rows:",
+    "partial": "Partial:",
+    "failed": "Failed:",
+    "googleBinding": "Google binding",
+    "noBinding": "No Google binding yet.",
+    "ga4Property": "GA4 property:",
+    "gscSite": "GSC site:",
+    "currencyTz": "Currency / TZ:",
+    "bindingVersion": "Binding version:",
+    "startOauth": "Start OAuth",
+    "disconnect": "Disconnect",
+    "authorizeUrl": "Authorize URL:",
+    "disconnected": "Disconnected local Google tokens."
+  },
+  "businessProfile": {
+    "title": "Business Profile",
+    "intro": "Edits create a new SiteConfigVersion. Requires Google binding + identity rules.",
+    "configVersion": "Current config version: {{version}}.",
+    "profileJson": "Business profile JSON",
+    "moneyPages": "Money pages JSON array",
+    "conversionDefs": "Conversion definitions JSON array",
+    "saveProfile": "Save business profile",
+    "saveMoney": "Save money pages",
+    "saveDefs": "Save conversion definitions",
+    "savedProfile": "Business profile saved (config v{{version}}).",
+    "savedMoney": "Money pages saved (config v{{version}}).",
+    "savedDefs": "Conversion definitions saved (config v{{version}})."
+  },
+  "syncJobs": {
+    "title": "Sync Jobs",
+    "intro": "Trigger GSC/GA4 sync locks. Crawl trigger is listed but not faked when the worker is incomplete.",
+    "syncGsc": "Sync GSC",
+    "syncGa4": "Sync GA4",
+    "triggerCrawl": "Trigger crawl",
+    "createdJob": "Created {{source}} sync job {{id}} ({{status}}).",
+    "syncJobsHeading": "Sync jobs",
+    "crawlJobsHeading": "Crawl jobs",
+    "emptySync": "No sync jobs yet.",
+    "emptyCrawl": "No crawl jobs yet.",
+    "id": "ID",
+    "source": "Source",
+    "status": "Status",
+    "created": "Created",
+    "urlLimit": "URL limit",
+    "robots": "Robots",
+    "error": "Error"
+  },
+  "sites": {
+    "title": "Sites",
+    "intro": "Select a site. All subsequent requests and cache keys include siteId.",
+    "yourSites": "Your sites",
+    "noSites": "No sites yet.",
+    "name": "Name",
+    "domain": "Domain",
+    "currency": "Currency",
+    "timezone": "Timezone",
+    "selected": "Selected",
+    "open": "Open",
+    "create": "Create site",
+    "createSubmit": "Create"
+  }
+}

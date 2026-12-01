@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   definitionBreakdown,
   displayRealizedValue,
@@ -18,29 +19,32 @@ export function StatusBadge({ status }: { status: string }) {
 export function RankingTable({
   rows,
   title,
-  emptyLabel = "No rows",
+  emptyLabel,
 }: {
   rows: PageValueRow[];
   title: string;
   emptyLabel?: string;
 }) {
+  const { t } = useTranslation("common");
+  const empty = emptyLabel ?? t("ranking.empty");
+
   return (
     <section className="panel">
       <h2>{title}</h2>
       {rows.length === 0 ? (
-        <p className="muted">{emptyLabel}</p>
+        <p className="muted">{empty}</p>
       ) : (
         <table>
           <thead>
             <tr>
-              <th>URL</th>
-              <th>Realized value</th>
-              <th>Status</th>
-              <th>Rankable</th>
-              <th>Currency</th>
-              <th>Stale head</th>
-              <th>Reasons</th>
-              <th>Definitions</th>
+              <th>{t("ranking.url")}</th>
+              <th>{t("ranking.realizedValue")}</th>
+              <th>{t("ranking.status")}</th>
+              <th>{t("ranking.rankable")}</th>
+              <th>{t("ranking.currency")}</th>
+              <th>{t("ranking.staleHead")}</th>
+              <th>{t("ranking.reasons")}</th>
+              <th>{t("ranking.definitions")}</th>
             </tr>
           </thead>
           <tbody>
@@ -53,9 +57,9 @@ export function RankingTable({
                   <td>
                     <StatusBadge status={row.landing_page_realized_value_status} />
                   </td>
-                  <td>{row.is_rankable ? "yes" : "no"}</td>
+                  <td>{row.is_rankable ? t("common.yes") : t("common.no")}</td>
                   <td>{row.value_currency}</td>
-                  <td>{row.head_is_stale ? "yes" : "no"}</td>
+                  <td>{row.head_is_stale ? t("common.yes") : t("common.no")}</td>
                   <td>{row.reasons?.length ? row.reasons.join(", ") : "—"}</td>
                   <td>
                     {defs.length === 0

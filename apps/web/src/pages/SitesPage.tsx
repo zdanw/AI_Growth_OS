@@ -1,11 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { apiFetch } from "../api/client";
 import type { Site } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
+import { apiErrorMessage } from "../lib/apiErrorMessage";
 import { useSite } from "../site/SiteContext";
 
 export function SitesPage() {
+  const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId, setSite } = useSite();
   const navigate = useNavigate();
@@ -27,7 +30,7 @@ export function SitesPage() {
         if (match) setSite(match);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(apiErrorMessage(err, t));
     }
   }
 
@@ -57,7 +60,7 @@ export function SitesPage() {
       setSite(created);
       navigate("/dashboard");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(apiErrorMessage(err, t));
     }
   }
 
@@ -68,21 +71,21 @@ export function SitesPage() {
 
   return (
     <div className="stack">
-      <h1>Sites</h1>
-      <p className="muted">Select a site. All subsequent requests and cache keys include siteId.</p>
+      <h1>{t("sites.title")}</h1>
+      <p className="muted">{t("sites.intro")}</p>
       {error ? <p className="error">{error}</p> : null}
 
       <section className="panel">
-        <h2>Your sites</h2>
+        <h2>{t("sites.yourSites")}</h2>
         {sites.length === 0 ? (
-          <p className="muted">No sites yet.</p>
+          <p className="muted">{t("sites.noSites")}</p>
         ) : (
           <table>
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Domain</th>
-                <th>Currency</th>
+                <th>{t("sites.name")}</th>
+                <th>{t("sites.domain")}</th>
+                <th>{t("sites.currency")}</th>
                 <th></th>
               </tr>
             </thead>
@@ -94,7 +97,7 @@ export function SitesPage() {
                   <td>{site.currency}</td>
                   <td>
                     <button type="button" onClick={() => selectSite(site)}>
-                      {siteId === site.id ? "Selected" : "Open"}
+                      {siteId === site.id ? t("sites.selected") : t("sites.open")}
                     </button>
                   </td>
                 </tr>
@@ -105,15 +108,15 @@ export function SitesPage() {
       </section>
 
       <section className="panel">
-        <h2>Create site</h2>
+        <h2>{t("sites.create")}</h2>
         <form className="stack" onSubmit={onCreate}>
           <div className="row">
             <label>
-              Name
+              {t("sites.name")}
               <input value={name} onChange={(e) => setName(e.target.value)} required />
             </label>
             <label>
-              Domain
+              {t("sites.domain")}
               <input
                 value={domain}
                 onChange={(e) => setDomain(e.target.value)}
@@ -121,7 +124,7 @@ export function SitesPage() {
               />
             </label>
             <label>
-              Timezone
+              {t("sites.timezone")}
               <input
                 value={timezone}
                 onChange={(e) => setTimezone(e.target.value)}
@@ -129,7 +132,7 @@ export function SitesPage() {
               />
             </label>
             <label>
-              Currency
+              {t("sites.currency")}
               <input
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value.toUpperCase())}
@@ -138,7 +141,7 @@ export function SitesPage() {
               />
             </label>
           </div>
-          <button type="submit">Create</button>
+          <button type="submit">{t("sites.createSubmit")}</button>
         </form>
       </section>
     </div>

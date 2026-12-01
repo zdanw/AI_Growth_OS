@@ -188,6 +188,17 @@ td {
   color: var(--danger);
 }
 
+.language-switcher {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.language-switcher button {
+  padding: 0.3rem 0.55rem;
+  font-size: 0.85rem;
+}
+
 @media (max-width: 860px) {
   .app-shell {
     grid-template-columns: 1fr;

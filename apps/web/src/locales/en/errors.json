@@ -1,0 +1,13 @@
+{
+  "unauthorized": "Authentication required.",
+  "invalid_credentials": "Invalid email or password.",
+  "not_found": "The requested resource was not found.",
+  "conflict": "Conflicts with existing data.",
+  "validation_error": "Invalid request parameters.",
+  "head_stale": "Value head is stale; wait for recompute to finish.",
+  "site_busy": "Site is busy; try again shortly.",
+  "oauth_state_invalid": "OAuth state is invalid or reused.",
+  "not_implemented": "This feature is not implemented yet.",
+  "network": "Network request failed. Check your connection and try again.",
+  "unknown": "An unknown error occurred."
+}

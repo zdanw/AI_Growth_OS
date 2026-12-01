@@ -1,9 +1,14 @@
 import { useState, type FormEvent } from "react";
 import { Navigate } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { useAuth } from "../auth/AuthContext";
+import { LanguageSwitcher } from "../components/LanguageSwitcher";
+import { apiErrorMessage } from "../lib/apiErrorMessage";
+import type { AppLocale } from "../lib/localeStorage";
 
 export function LoginPage() {
-  const { token, login } = useAuth();
+  const { t } = useTranslation();
+  const { token, login, setLocale } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -20,19 +25,26 @@ export function LoginPage() {
     try {
       await login(email, password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(apiErrorMessage(err, t));
     } finally {
       setBusy(false);
     }
   }
 
+  async function onLocaleChange(locale: AppLocale) {
+    await setLocale(locale);
+  }
+
   return (
     <div className="login-page panel">
-      <h1>Website Intelligence</h1>
-      <p className="muted">Sign in to manage sites and landing-page value.</p>
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h1>{t("brand")}</h1>
+        <LanguageSwitcher onLocaleChange={onLocaleChange} />
+      </div>
+      <p className="muted">{t("login.subtitle")}</p>
       <form className="stack" onSubmit={onSubmit}>
         <label>
-          Email
+          {t("login.email")}
           <input
             type="email"
             autoComplete="username"
@@ -42,7 +54,7 @@ export function LoginPage() {
           />
         </label>
         <label>
-          Password
+          {t("login.password")}
           <input
             type="password"
             autoComplete="current-password"
@@ -53,7 +65,7 @@ export function LoginPage() {
         </label>
         {error ? <p className="error">{error}</p> : null}
         <button type="submit" disabled={busy}>
-          {busy ? "Signing in…" : "Sign in"}
+          {busy ? t("login.submitting") : t("login.submit")}
         </button>
       </form>
     </div>

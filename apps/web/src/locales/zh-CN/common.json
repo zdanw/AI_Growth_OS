@@ -1,0 +1,135 @@
+{
+  "brand": "Website Intelligence",
+  "nav": {
+    "dashboard": "仪表盘",
+    "pages": "页面",
+    "dataSources": "数据源",
+    "businessProfile": "业务资料",
+    "syncJobs": "同步任务",
+    "sites": "站点"
+  },
+  "layout": {
+    "siteLabel": "站点：",
+    "noSiteSelected": "未选择站点",
+    "logOut": "退出登录"
+  },
+  "language": {
+    "label": "语言",
+    "zhCN": "中文",
+    "en": "English"
+  },
+  "login": {
+    "subtitle": "登录以管理站点与落地页价值。",
+    "email": "邮箱",
+    "password": "密码",
+    "submit": "登录",
+    "submitting": "登录中…"
+  },
+  "common": {
+    "loading": "加载中…",
+    "refresh": "刷新",
+    "yes": "是",
+    "no": "否",
+    "selectSiteFirst": "请先选择站点：",
+    "localeSaveFailed": "语言偏好保存失败，已恢复原语言。"
+  },
+  "dashboard": {
+    "title": "仪表盘",
+    "intro": "主榜使用服务端 only_rankable=true（已知 + 可排名 + 新鲜 head）。前端不自行推断可排名性。",
+    "summary": "摘要",
+    "rankablePages": "可排名页面：",
+    "totalRealized": "已实现价值合计：",
+    "headStale": "Head 过期：",
+    "loadingRanking": "加载排名中…",
+    "mainRanking": "主榜（仅可排名）",
+    "emptyRankable": "该站点/窗口下没有可排名页面。"
+  },
+  "pages": {
+    "title": "页面",
+    "intro": "展示 landing_page_realized_value_status、分区以及 data_completeness 中的定义明细。partial / unknown / failed 不当作硬零。",
+    "onlyRankable": "only_rankable",
+    "onlyRankableFalse": "false（诊断 / 全部状态）",
+    "onlyRankableTrue": "true（服务端主榜过滤）",
+    "allRows": "全部返回行",
+    "partitionKnown": "分区：known",
+    "partitionPartial": "分区：partial",
+    "partitionUnknown": "分区：unknown",
+    "partitionFailed": "分区：failed"
+  },
+  "ranking": {
+    "empty": "无数据",
+    "url": "URL",
+    "realizedValue": "已实现价值",
+    "status": "状态",
+    "rankable": "可排名",
+    "currency": "币种",
+    "staleHead": "Head 过期",
+    "reasons": "原因",
+    "definitions": "定义"
+  },
+  "dataSources": {
+    "title": "数据源",
+    "intro": "Google 绑定与覆盖 / partial / failed 健康状态。",
+    "health": "数据健康",
+    "coverageRows": "覆盖行数：",
+    "partial": "Partial：",
+    "failed": "Failed：",
+    "googleBinding": "Google 绑定",
+    "noBinding": "尚未绑定 Google。",
+    "ga4Property": "GA4 属性：",
+    "gscSite": "GSC 站点：",
+    "currencyTz": "币种 / 时区：",
+    "bindingVersion": "绑定版本：",
+    "startOauth": "开始 OAuth",
+    "disconnect": "断开连接",
+    "authorizeUrl": "授权 URL：",
+    "disconnected": "已清除本地 Google 令牌。"
+  },
+  "businessProfile": {
+    "title": "业务资料",
+    "intro": "编辑会创建新的 SiteConfigVersion。需要 Google 绑定与 identity rules。",
+    "configVersion": "当前配置版本：{{version}}。",
+    "profileJson": "业务资料 JSON",
+    "moneyPages": "Money pages JSON 数组",
+    "conversionDefs": "转化定义 JSON 数组",
+    "saveProfile": "保存业务资料",
+    "saveMoney": "保存 Money pages",
+    "saveDefs": "保存转化定义",
+    "savedProfile": "业务资料已保存（配置 v{{version}}）。",
+    "savedMoney": "Money pages 已保存（配置 v{{version}}）。",
+    "savedDefs": "转化定义已保存（配置 v{{version}}）。"
+  },
+  "syncJobs": {
+    "title": "同步任务",
+    "intro": "触发 GSC/GA4 同步锁。爬虫触发会列出，但在 worker 未完成时不会伪造成功。",
+    "syncGsc": "同步 GSC",
+    "syncGa4": "同步 GA4",
+    "triggerCrawl": "触发爬虫",
+    "createdJob": "已创建 {{source}} 同步任务 {{id}}（{{status}}）。",
+    "syncJobsHeading": "同步任务",
+    "crawlJobsHeading": "爬虫任务",
+    "emptySync": "暂无同步任务。",
+    "emptyCrawl": "暂无爬虫任务。",
+    "id": "ID",
+    "source": "来源",
+    "status": "状态",
+    "created": "创建时间",
+    "urlLimit": "URL 上限",
+    "robots": "Robots",
+    "error": "错误"
+  },
+  "sites": {
+    "title": "站点",
+    "intro": "选择站点。后续请求与缓存键都会包含 siteId。",
+    "yourSites": "你的站点",
+    "noSites": "暂无站点。",
+    "name": "名称",
+    "domain": "域名",
+    "currency": "币种",
+    "timezone": "时区",
+    "selected": "已选中",
+    "open": "打开",
+    "create": "创建站点",
+    "createSubmit": "创建"
+  }
+}

@@ -4,7 +4,7 @@ import { siteQueryCache } from "../lib/siteQueryCache";
 
 type UseCachedQueryResult<T> = {
   data: T | null;
-  error: string | null;
+  error: unknown | null;
   loading: boolean;
   refetch: () => void;
 };
@@ -21,7 +21,7 @@ export function useCachedQuery<T>(
   const [data, setData] = useState<T | null>(() =>
     key ? (siteQueryCache.get<T>(key) ?? null) : null,
   );
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown | null>(null);
   const [loading, setLoading] = useState(false);
   const [tick, setTick] = useState(0);
   const [seenKey, setSeenKey] = useState(key);
@@ -65,7 +65,7 @@ export function useCachedQuery<T>(
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
         setData(null);
-        setError(err instanceof Error ? err.message : String(err));
+        setError(err);
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);

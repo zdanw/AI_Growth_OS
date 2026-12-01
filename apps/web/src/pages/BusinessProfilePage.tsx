@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { apiFetch } from "../api/client";
 import type {
   BusinessProfileResponse,
@@ -7,9 +8,11 @@ import type {
   MoneyPagesResponse,
 } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
+import { apiErrorMessage } from "../lib/apiErrorMessage";
 import { useSite } from "../site/SiteContext";
 
 export function BusinessProfilePage() {
+  const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId } = useSite();
   const [profileText, setProfileText] = useState("{\n  \n}");
@@ -47,7 +50,7 @@ export function BusinessProfilePage() {
         setError(null);
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(apiErrorMessage(err, t));
         }
       }
     }
@@ -55,7 +58,7 @@ export function BusinessProfilePage() {
     return () => {
       cancelled = true;
     };
-  }, [siteId, token]);
+  }, [siteId, token, t]);
 
   async function saveProfile(e: FormEvent) {
     e.preventDefault();
@@ -68,10 +71,10 @@ export function BusinessProfilePage() {
         { method: "PUT", token, body: { profile_json } },
       );
       setConfigVersion(res.config_version);
-      setMessage(`Business profile saved (config v${res.config_version}).`);
+      setMessage(t("businessProfile.savedProfile", { version: res.config_version }));
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(apiErrorMessage(err, t));
     }
   }
 
@@ -87,10 +90,10 @@ export function BusinessProfilePage() {
       );
       setConfigVersion(res.config_version);
       setMoneyText(JSON.stringify(res.items, null, 2));
-      setMessage(`Money pages saved (config v${res.config_version}).`);
+      setMessage(t("businessProfile.savedMoney", { version: res.config_version }));
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(apiErrorMessage(err, t));
     }
   }
 
@@ -106,19 +109,20 @@ export function BusinessProfilePage() {
       );
       setConfigVersion(res.config_version);
       setDefsText(JSON.stringify(res.items, null, 2));
-      setMessage(`Conversion definitions saved (config v${res.config_version}).`);
+      setMessage(t("businessProfile.savedDefs", { version: res.config_version }));
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(apiErrorMessage(err, t));
     }
   }
 
   if (!siteId) {
     return (
       <div className="panel">
-        <h1>Business Profile</h1>
+        <h1>{t("businessProfile.title")}</h1>
         <p>
-          Select a site first on <Link to="/sites">Sites</Link>.
+          {t("common.selectSiteFirst")}{" "}
+          <Link to="/sites">{t("nav.sites")}</Link>
         </p>
       </div>
     );
@@ -126,45 +130,47 @@ export function BusinessProfilePage() {
 
   return (
     <div className="stack">
-      <h1>Business Profile</h1>
+      <h1>{t("businessProfile.title")}</h1>
       <p className="muted">
-        Edits create a new SiteConfigVersion. Requires Google binding + identity rules.
-        {configVersion != null ? ` Current config version: ${configVersion}.` : ""}
+        {t("businessProfile.intro")}
+        {configVersion != null
+          ? ` ${t("businessProfile.configVersion", { version: configVersion })}`
+          : ""}
       </p>
       {error ? <p className="error">{error}</p> : null}
       {message ? <p className="muted">{message}</p> : null}
 
       <form className="panel stack" onSubmit={saveProfile}>
-        <h2>Business profile JSON</h2>
+        <h2>{t("businessProfile.profileJson")}</h2>
         <textarea
           rows={8}
           value={profileText}
           onChange={(e) => setProfileText(e.target.value)}
           style={{ width: "100%", fontFamily: "ui-monospace, monospace" }}
         />
-        <button type="submit">Save profile</button>
+        <button type="submit">{t("businessProfile.saveProfile")}</button>
       </form>
 
       <form className="panel stack" onSubmit={saveMoney}>
-        <h2>Money pages JSON array</h2>
+        <h2>{t("businessProfile.moneyPages")}</h2>
         <textarea
           rows={8}
           value={moneyText}
           onChange={(e) => setMoneyText(e.target.value)}
           style={{ width: "100%", fontFamily: "ui-monospace, monospace" }}
         />
-        <button type="submit">Save money pages</button>
+        <button type="submit">{t("businessProfile.saveMoney")}</button>
       </form>
 
       <form className="panel stack" onSubmit={saveDefs}>
-        <h2>Conversion definitions JSON array</h2>
+        <h2>{t("businessProfile.conversionDefs")}</h2>
         <textarea
           rows={10}
           value={defsText}
           onChange={(e) => setDefsText(e.target.value)}
           style={{ width: "100%", fontFamily: "ui-monospace, monospace" }}
         />
-        <button type="submit">Save conversion definitions</button>
+        <button type="submit">{t("businessProfile.saveDefs")}</button>
       </form>
     </div>
   );

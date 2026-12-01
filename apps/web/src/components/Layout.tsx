@@ -1,35 +1,53 @@
+import { useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { useAuth } from "../auth/AuthContext";
+import { apiErrorMessage } from "../lib/apiErrorMessage";
+import type { AppLocale } from "../lib/localeStorage";
 import { useSite } from "../site/SiteContext";
-
-const NAV = [
-  { to: "/dashboard", label: "Dashboard" },
-  { to: "/pages", label: "Pages" },
-  { to: "/data-sources", label: "Data Sources" },
-  { to: "/business-profile", label: "Business Profile" },
-  { to: "/sync-jobs", label: "Sync Jobs" },
-  { to: "/sites", label: "Sites" },
-];
+import { LanguageSwitcher } from "./LanguageSwitcher";
 
 export function Layout() {
-  const { email, logout } = useAuth();
+  const { t } = useTranslation("common");
+  const { email, logout, setLocale } = useAuth();
   const { site } = useSite();
+  const [localeError, setLocaleError] = useState<string | null>(null);
+
+  const nav = [
+    { to: "/dashboard", label: t("nav.dashboard") },
+    { to: "/pages", label: t("nav.pages") },
+    { to: "/data-sources", label: t("nav.dataSources") },
+    { to: "/business-profile", label: t("nav.businessProfile") },
+    { to: "/sync-jobs", label: t("nav.syncJobs") },
+    { to: "/sites", label: t("nav.sites") },
+  ];
+
+  async function onLocaleChange(locale: AppLocale) {
+    setLocaleError(null);
+    try {
+      await setLocale(locale);
+    } catch (err) {
+      setLocaleError(
+        `${t("common.localeSaveFailed")} ${apiErrorMessage(err, t)}`,
+      );
+    }
+  }
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand">Website Intelligence</div>
+        <div className="brand">{t("brand")}</div>
         <div className="muted">
           {site ? (
             <>
-              Site: <strong>{site.name}</strong>
+              {t("layout.siteLabel")} <strong>{site.name}</strong>
             </>
           ) : (
-            "No site selected"
+            t("layout.noSiteSelected")
           )}
         </div>
         <nav className="nav stack">
-          {NAV.map((item) => (
+          {nav.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -40,9 +58,11 @@ export function Layout() {
           ))}
         </nav>
         <div className="stack" style={{ marginTop: "auto" }}>
+          <LanguageSwitcher onLocaleChange={onLocaleChange} />
+          {localeError ? <p className="error">{localeError}</p> : null}
           <span className="muted">{email}</span>
           <button type="button" className="secondary" onClick={logout}>
-            Log out
+            {t("layout.logOut")}
           </button>
         </div>
       </aside>

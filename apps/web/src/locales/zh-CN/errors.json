@@ -1,0 +1,13 @@
+{
+  "unauthorized": "需要登录后才能继续。",
+  "invalid_credentials": "邮箱或密码不正确。",
+  "not_found": "未找到请求的资源。",
+  "conflict": "与现有数据冲突。",
+  "validation_error": "请求参数无效。",
+  "head_stale": "价值 head 已过期，请等待重算完成。",
+  "site_busy": "站点正忙，请稍后重试。",
+  "oauth_state_invalid": "OAuth 状态无效或已使用。",
+  "not_implemented": "该功能尚未实现。",
+  "network": "网络请求失败，请检查连接后重试。",
+  "unknown": "发生未知错误。"
+}

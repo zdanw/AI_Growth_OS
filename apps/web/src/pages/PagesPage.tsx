@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { useCachedQuery } from "../api/hooks";
 import type { PageValuesResponse } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { RankingTable } from "../components/RankingTable";
+import { apiErrorMessage } from "../lib/apiErrorMessage";
 import { pageValuesCacheKey } from "../lib/cacheKeys";
 import { partitionByRealizedStatus } from "../lib/ranking";
 import { useSite } from "../site/SiteContext";
@@ -12,6 +14,7 @@ const CHANNEL = "organic";
 const WINDOW_DAYS = 28;
 
 export function PagesPage() {
+  const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId } = useSite();
   // Diagnostic board: request all rows (only_rankable=false). Main board stays server-side.
@@ -38,9 +41,10 @@ export function PagesPage() {
   if (!siteId) {
     return (
       <div className="panel">
-        <h1>Pages</h1>
+        <h1>{t("pages.title")}</h1>
         <p>
-          Select a site first on <Link to="/sites">Sites</Link>.
+          {t("common.selectSiteFirst")}{" "}
+          <Link to="/sites">{t("nav.sites")}</Link>
         </p>
       </div>
     );
@@ -48,37 +52,35 @@ export function PagesPage() {
 
   return (
     <div className="stack">
-      <h1>Pages</h1>
-      <p className="muted">
-        Shows <code>landing_page_realized_value_status</code>, partial partitions, and
-        per-definition breakdown from <code>data_completeness</code> when present. Partial /
-        unknown / failed are not treated as hard zeros.
-      </p>
+      <h1>{t("pages.title")}</h1>
+      <p className="muted">{t("pages.intro")}</p>
 
       <div className="row panel">
         <label>
-          <span>only_rankable</span>
+          <span>{t("pages.onlyRankable")}</span>
           <select
             value={onlyRankable ? "true" : "false"}
             onChange={(e) => setOnlyRankable(e.target.value === "true")}
           >
-            <option value="false">false (diagnostic / all statuses)</option>
-            <option value="true">true (server main-board filter)</option>
+            <option value="false">{t("pages.onlyRankableFalse")}</option>
+            <option value="true">{t("pages.onlyRankableTrue")}</option>
           </select>
         </label>
         <button type="button" className="secondary" onClick={query.refetch}>
-          Refresh
+          {t("common.refresh")}
         </button>
       </div>
 
-      {query.loading ? <p className="muted">Loading…</p> : null}
-      {query.error ? <p className="error">{query.error}</p> : null}
+      {query.loading ? <p className="muted">{t("common.loading")}</p> : null}
+      {query.error ? (
+        <p className="error">{apiErrorMessage(query.error, t)}</p>
+      ) : null}
 
-      <RankingTable title="All returned rows" rows={query.data?.rows ?? []} />
-      <RankingTable title="Partition: known" rows={partitions.known} />
-      <RankingTable title="Partition: partial" rows={partitions.partial} />
-      <RankingTable title="Partition: unknown" rows={partitions.unknown} />
-      <RankingTable title="Partition: failed" rows={partitions.failed} />
+      <RankingTable title={t("pages.allRows")} rows={query.data?.rows ?? []} />
+      <RankingTable title={t("pages.partitionKnown")} rows={partitions.known} />
+      <RankingTable title={t("pages.partitionPartial")} rows={partitions.partial} />
+      <RankingTable title={t("pages.partitionUnknown")} rows={partitions.unknown} />
+      <RankingTable title={t("pages.partitionFailed")} rows={partitions.failed} />
     </div>
   );
 }

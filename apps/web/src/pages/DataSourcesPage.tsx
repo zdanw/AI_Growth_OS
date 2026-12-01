@@ -1,13 +1,16 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { apiFetch, ApiError } from "../api/client";
 import { useCachedQuery } from "../api/hooks";
 import type { DataHealthResponse, GoogleBinding } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
+import { apiErrorMessage } from "../lib/apiErrorMessage";
 import { dataHealthCacheKey } from "../lib/cacheKeys";
 import { useSite } from "../site/SiteContext";
-import { useEffect, useState } from "react";
 
 export function DataSourcesPage() {
+  const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId } = useSite();
   const [binding, setBinding] = useState<GoogleBinding | null>(null);
@@ -36,15 +39,15 @@ export function DataSourcesPage() {
         if (cancelled) return;
         setBinding(null);
         if (err instanceof ApiError && err.status === 404) {
-          setBindingError("No Google binding yet.");
+          setBindingError(t("dataSources.noBinding"));
         } else {
-          setBindingError(err instanceof Error ? err.message : String(err));
+          setBindingError(apiErrorMessage(err, t));
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [siteId, token]);
+  }, [siteId, token, t]);
 
   async function startOauth() {
     if (!siteId || !token) return;
@@ -56,7 +59,7 @@ export function DataSourcesPage() {
       );
       setOauthUrl(res.authorize_url);
     } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : String(err));
+      setActionMsg(apiErrorMessage(err, t));
     }
   }
 
@@ -69,18 +72,19 @@ export function DataSourcesPage() {
         token,
       });
       setBinding(null);
-      setActionMsg("Disconnected local Google tokens.");
+      setActionMsg(t("dataSources.disconnected"));
     } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : String(err));
+      setActionMsg(apiErrorMessage(err, t));
     }
   }
 
   if (!siteId) {
     return (
       <div className="panel">
-        <h1>Data Sources</h1>
+        <h1>{t("dataSources.title")}</h1>
         <p>
-          Select a site first on <Link to="/sites">Sites</Link>.
+          {t("common.selectSiteFirst")}{" "}
+          <Link to="/sites">{t("nav.sites")}</Link>
         </p>
       </div>
     );
@@ -88,53 +92,63 @@ export function DataSourcesPage() {
 
   return (
     <div className="stack">
-      <h1>Data Sources</h1>
-      <p className="muted">Google binding and coverage / partial / failed health.</p>
+      <h1>{t("dataSources.title")}</h1>
+      <p className="muted">{t("dataSources.intro")}</p>
 
       <section className="panel">
-        <h2>Data health</h2>
-        {health.loading ? <p className="muted">Loading…</p> : null}
-        {health.error ? <p className="error">{health.error}</p> : null}
+        <h2>{t("dataSources.health")}</h2>
+        {health.loading ? <p className="muted">{t("common.loading")}</p> : null}
+        {health.error ? (
+          <p className="error">{apiErrorMessage(health.error, t)}</p>
+        ) : null}
         {health.data ? (
           <div className="row">
             <div>
-              Coverage rows: <strong>{health.data.coverage}</strong>
+              {t("dataSources.coverageRows")}{" "}
+              <strong>{health.data.coverage}</strong>
             </div>
             <div>
-              Partial: <strong>{health.data.partial}</strong>
+              {t("dataSources.partial")} <strong>{health.data.partial}</strong>
             </div>
             <div>
-              Failed: <strong>{health.data.failed}</strong>
+              {t("dataSources.failed")} <strong>{health.data.failed}</strong>
             </div>
           </div>
         ) : null}
       </section>
 
       <section className="panel stack">
-        <h2>Google binding</h2>
+        <h2>{t("dataSources.googleBinding")}</h2>
         {bindingError ? <p className="muted">{bindingError}</p> : null}
         {binding ? (
           <div className="stack">
-            <div>GA4 property: {binding.ga4_property_id ?? "—"}</div>
-            <div>GSC site: {binding.gsc_site_url ?? "—"}</div>
             <div>
-              Currency / TZ: {binding.ga4_property_currency ?? "—"} /{" "}
+              {t("dataSources.ga4Property")} {binding.ga4_property_id ?? "—"}
+            </div>
+            <div>
+              {t("dataSources.gscSite")} {binding.gsc_site_url ?? "—"}
+            </div>
+            <div>
+              {t("dataSources.currencyTz")}{" "}
+              {binding.ga4_property_currency ?? "—"} /{" "}
               {binding.ga4_property_timezone ?? "—"}
             </div>
-            <div>Binding version: {binding.binding_version}</div>
+            <div>
+              {t("dataSources.bindingVersion")} {binding.binding_version}
+            </div>
           </div>
         ) : null}
         <div className="row">
           <button type="button" onClick={() => void startOauth()}>
-            Start OAuth
+            {t("dataSources.startOauth")}
           </button>
           <button type="button" className="secondary" onClick={() => void disconnect()}>
-            Disconnect
+            {t("dataSources.disconnect")}
           </button>
         </div>
         {oauthUrl ? (
           <p>
-            Authorize URL:{" "}
+            {t("dataSources.authorizeUrl")}{" "}
             <a href={oauthUrl} target="_blank" rel="noreferrer">
               {oauthUrl}
             </a>

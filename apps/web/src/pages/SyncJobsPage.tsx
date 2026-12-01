@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import { apiFetch } from "../api/client";
 import { useCachedQuery } from "../api/hooks";
 import type { SyncJob } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { StatusBadge } from "../components/RankingTable";
+import { apiErrorMessage } from "../lib/apiErrorMessage";
 import { syncJobsCacheKey } from "../lib/cacheKeys";
 import { siteQueryCache } from "../lib/siteQueryCache";
 import { useSite } from "../site/SiteContext";
@@ -22,6 +24,7 @@ type CrawlList = {
 };
 
 export function SyncJobsPage() {
+  const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId } = useSite();
   const [message, setMessage] = useState<string | null>(null);
@@ -45,11 +48,17 @@ export function SyncJobsPage() {
         token,
         body: { source },
       });
-      setMessage(`Created ${source} sync job ${job.id} (${job.status}).`);
+      setMessage(
+        t("syncJobs.createdJob", {
+          source,
+          id: job.id,
+          status: job.status,
+        }),
+      );
       if (syncKey) siteQueryCache.delete(syncKey);
       sync.refetch();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(apiErrorMessage(err, t));
     }
   }
 
@@ -65,16 +74,17 @@ export function SyncJobsPage() {
       });
     } catch (err) {
       // Honest gap: crawl trigger not implemented.
-      setError(err instanceof Error ? err.message : String(err));
+      setError(apiErrorMessage(err, t));
     }
   }
 
   if (!siteId) {
     return (
       <div className="panel">
-        <h1>Sync Jobs</h1>
+        <h1>{t("syncJobs.title")}</h1>
         <p>
-          Select a site first on <Link to="/sites">Sites</Link>.
+          {t("common.selectSiteFirst")}{" "}
+          <Link to="/sites">{t("nav.sites")}</Link>
         </p>
       </div>
     );
@@ -82,21 +92,18 @@ export function SyncJobsPage() {
 
   return (
     <div className="stack">
-      <h1>Sync Jobs</h1>
-      <p className="muted">
-        Trigger GSC/GA4 sync locks. Crawl trigger is listed but not faked when the worker
-        is incomplete.
-      </p>
+      <h1>{t("syncJobs.title")}</h1>
+      <p className="muted">{t("syncJobs.intro")}</p>
 
       <div className="row panel">
         <button type="button" onClick={() => void trigger("gsc")}>
-          Sync GSC
+          {t("syncJobs.syncGsc")}
         </button>
         <button type="button" onClick={() => void trigger("ga4")}>
-          Sync GA4
+          {t("syncJobs.syncGa4")}
         </button>
         <button type="button" className="secondary" onClick={() => void triggerCrawl()}>
-          Trigger crawl
+          {t("syncJobs.triggerCrawl")}
         </button>
         <button
           type="button"
@@ -106,66 +113,78 @@ export function SyncJobsPage() {
             crawl.refetch();
           }}
         >
-          Refresh
+          {t("common.refresh")}
         </button>
       </div>
       {message ? <p className="muted">{message}</p> : null}
       {error ? <p className="error">{error}</p> : null}
 
       <section className="panel">
-        <h2>Sync jobs</h2>
-        {sync.loading ? <p className="muted">Loading…</p> : null}
-        {sync.error ? <p className="error">{sync.error}</p> : null}
-        <table>
-          <thead>
-            <tr>
-              <th>Source</th>
-              <th>Status</th>
-              <th>Created</th>
-              <th>Error</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(sync.data?.items ?? []).map((job) => (
-              <tr key={job.id}>
-                <td>{job.source}</td>
-                <td>
-                  <StatusBadge status={job.status} />
-                </td>
-                <td>{job.created_at}</td>
-                <td>{job.error ?? "—"}</td>
+        <h2>{t("syncJobs.syncJobsHeading")}</h2>
+        {sync.loading ? <p className="muted">{t("common.loading")}</p> : null}
+        {sync.error ? (
+          <p className="error">{apiErrorMessage(sync.error, t)}</p>
+        ) : null}
+        {(sync.data?.items ?? []).length === 0 && !sync.loading ? (
+          <p className="muted">{t("syncJobs.emptySync")}</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>{t("syncJobs.source")}</th>
+                <th>{t("syncJobs.status")}</th>
+                <th>{t("syncJobs.created")}</th>
+                <th>{t("syncJobs.error")}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(sync.data?.items ?? []).map((job) => (
+                <tr key={job.id}>
+                  <td>{job.source}</td>
+                  <td>
+                    <StatusBadge status={job.status} />
+                  </td>
+                  <td>{job.created_at}</td>
+                  <td>{job.error ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </section>
 
       <section className="panel">
-        <h2>Crawl jobs</h2>
-        {crawl.loading ? <p className="muted">Loading…</p> : null}
-        {crawl.error ? <p className="error">{crawl.error}</p> : null}
-        <table>
-          <thead>
-            <tr>
-              <th>Status</th>
-              <th>URL limit</th>
-              <th>Robots</th>
-              <th>Created</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(crawl.data?.items ?? []).map((job) => (
-              <tr key={job.id}>
-                <td>
-                  <StatusBadge status={job.status} />
-                </td>
-                <td>{job.url_limit}</td>
-                <td>{job.robots_mode}</td>
-                <td>{job.created_at}</td>
+        <h2>{t("syncJobs.crawlJobsHeading")}</h2>
+        {crawl.loading ? <p className="muted">{t("common.loading")}</p> : null}
+        {crawl.error ? (
+          <p className="error">{apiErrorMessage(crawl.error, t)}</p>
+        ) : null}
+        {(crawl.data?.items ?? []).length === 0 && !crawl.loading ? (
+          <p className="muted">{t("syncJobs.emptyCrawl")}</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>{t("syncJobs.status")}</th>
+                <th>{t("syncJobs.urlLimit")}</th>
+                <th>{t("syncJobs.robots")}</th>
+                <th>{t("syncJobs.created")}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(crawl.data?.items ?? []).map((job) => (
+                <tr key={job.id}>
+                  <td>
+                    <StatusBadge status={job.status} />
+                  </td>
+                  <td>{job.url_limit}</td>
+                  <td>{job.robots_mode}</td>
+                  <td>{job.created_at}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </section>
     </div>
   );
