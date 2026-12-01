@@ -1,8 +1,5 @@
 import { useTranslation } from "react-i18next";
-import {
-  isAppLocale,
-  type AppLocale,
-} from "../lib/localeStorage";
+import { isAppLocale, type AppLocale } from "../lib/localeStorage";
 
 type Props = {
   onLocaleChange?: (locale: AppLocale) => Promise<void> | void;
@@ -26,7 +23,7 @@ export function LanguageSwitcher({ onLocaleChange, disabled }: Props) {
     <div className="language-switcher" role="group" aria-label={t("language.label")}>
       <button
         type="button"
-        className={current === "zh-CN" ? undefined : "secondary"}
+        className={current === "zh-CN" ? "is-active" : undefined}
         disabled={disabled || current === "zh-CN"}
         onClick={() => void select("zh-CN")}
       >
@@ -34,7 +31,7 @@ export function LanguageSwitcher({ onLocaleChange, disabled }: Props) {
       </button>
       <button
         type="button"
-        className={current === "en" ? undefined : "secondary"}
+        className={current === "en" ? "is-active" : undefined}
         disabled={disabled || current === "en"}
         onClick={() => void select("en")}
       >

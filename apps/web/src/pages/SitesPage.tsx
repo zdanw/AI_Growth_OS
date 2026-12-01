@@ -71,8 +71,10 @@ export function SitesPage() {
 
   return (
     <div className="stack">
-      <h1>{t("sites.title")}</h1>
-      <p className="muted">{t("sites.intro")}</p>
+      <header className="page-header">
+        <h1>{t("sites.title")}</h1>
+        <p className="muted">{t("sites.intro")}</p>
+      </header>
       {error ? <p className="error">{error}</p> : null}
 
       <section className="panel">
@@ -80,30 +82,32 @@ export function SitesPage() {
         {sites.length === 0 ? (
           <p className="muted">{t("sites.noSites")}</p>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>{t("sites.name")}</th>
-                <th>{t("sites.domain")}</th>
-                <th>{t("sites.currency")}</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {sites.map((site) => (
-                <tr key={site.id}>
-                  <td>{site.name}</td>
-                  <td>{site.domain}</td>
-                  <td>{site.currency}</td>
-                  <td>
-                    <button type="button" onClick={() => selectSite(site)}>
-                      {siteId === site.id ? t("sites.selected") : t("sites.open")}
-                    </button>
-                  </td>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t("sites.name")}</th>
+                  <th>{t("sites.domain")}</th>
+                  <th>{t("sites.currency")}</th>
+                  <th></th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {sites.map((site) => (
+                  <tr key={site.id}>
+                    <td>{site.name}</td>
+                    <td>{site.domain}</td>
+                    <td>{site.currency}</td>
+                    <td>
+                      <button type="button" onClick={() => selectSite(site)}>
+                        {siteId === site.id ? t("sites.selected") : t("sites.open")}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 

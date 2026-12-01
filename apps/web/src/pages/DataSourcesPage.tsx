@@ -92,8 +92,10 @@ export function DataSourcesPage() {
 
   return (
     <div className="stack">
-      <h1>{t("dataSources.title")}</h1>
-      <p className="muted">{t("dataSources.intro")}</p>
+      <header className="page-header">
+        <h1>{t("dataSources.title")}</h1>
+        <p className="muted">{t("dataSources.intro")}</p>
+      </header>
 
       <section className="panel">
         <h2>{t("dataSources.health")}</h2>

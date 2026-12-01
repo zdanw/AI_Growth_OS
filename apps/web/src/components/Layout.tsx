@@ -37,16 +37,7 @@ export function Layout() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">{t("brand")}</div>
-        <div className="muted">
-          {site ? (
-            <>
-              {t("layout.siteLabel")} <strong>{site.name}</strong>
-            </>
-          ) : (
-            t("layout.noSiteSelected")
-          )}
-        </div>
-        <nav className="nav stack">
+        <nav className="nav">
           {nav.map((item) => (
             <NavLink
               key={item.to}
@@ -57,18 +48,35 @@ export function Layout() {
             </NavLink>
           ))}
         </nav>
-        <div className="stack" style={{ marginTop: "auto" }}>
-          <LanguageSwitcher onLocaleChange={onLocaleChange} />
-          {localeError ? <p className="error">{localeError}</p> : null}
-          <span className="muted">{email}</span>
-          <button type="button" className="secondary" onClick={logout}>
-            {t("layout.logOut")}
-          </button>
-        </div>
       </aside>
-      <main className="content">
-        <Outlet />
-      </main>
+      <div className="shell-main">
+        <header className="topbar">
+          <div className="topbar-site">
+            {site ? (
+              <>
+                {t("layout.siteLabel")} <strong>{site.name}</strong>
+              </>
+            ) : (
+              t("layout.noSiteSelected")
+            )}
+          </div>
+          <div className="topbar-actions">
+            <LanguageSwitcher onLocaleChange={onLocaleChange} />
+            {email ? <span className="topbar-email">{email}</span> : null}
+            <button type="button" className="secondary" onClick={logout}>
+              {t("layout.logOut")}
+            </button>
+          </div>
+        </header>
+        {localeError ? (
+          <p className="error" style={{ padding: "0.5rem 1.5rem 0" }}>
+            {localeError}
+          </p>
+        ) : null}
+        <main className="content">
+          <Outlet />
+        </main>
+      </div>
     </div>
   );
 }

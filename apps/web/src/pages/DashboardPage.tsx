@@ -51,37 +51,38 @@ export function DashboardPage() {
 
   return (
     <div className="stack">
-      <h1>{t("dashboard.title")}</h1>
-      <p className="muted">{t("dashboard.intro")}</p>
+      <header className="page-header">
+        <h1>{t("dashboard.title")}</h1>
+        <p className="muted">{t("dashboard.intro")}</p>
+      </header>
 
-      <section className="panel">
-        <h2>{t("dashboard.summary")}</h2>
-        {dash.loading ? <p className="muted">{t("common.loading")}</p> : null}
-        {dash.error ? (
-          <p className="error">{apiErrorMessage(dash.error, t)}</p>
-        ) : null}
-        {dash.data ? (
-          <div className="row">
-            <div>
-              {t("dashboard.rankablePages")}{" "}
-              <strong>{dash.data.rankable_page_count}</strong>
-            </div>
-            <div>
-              {t("dashboard.totalRealized")}{" "}
-              <strong>
-                {dash.data.total_landing_page_realized_value ?? "—"}{" "}
+      {dash.loading ? <p className="muted">{t("common.loading")}</p> : null}
+      {dash.error ? (
+        <p className="error">{apiErrorMessage(dash.error, t)}</p>
+      ) : null}
+      {dash.data ? (
+        <div className="metric-grid">
+          <div className="metric-card">
+            <div className="metric-label">{t("dashboard.rankablePages")}</div>
+            <div className="metric-value">{dash.data.rankable_page_count}</div>
+          </div>
+          <div className="metric-card">
+            <div className="metric-label">{t("dashboard.totalRealized")}</div>
+            <div className="metric-value">
+              {dash.data.total_landing_page_realized_value ?? "—"}{" "}
+              <span style={{ fontSize: "0.85rem", fontWeight: 600, color: "var(--muted)" }}>
                 {dash.data.value_currency ?? ""}
-              </strong>
-            </div>
-            <div>
-              {t("dashboard.headStale")}{" "}
-              <strong>
-                {dash.data.head_is_stale ? t("common.yes") : t("common.no")}
-              </strong>
+              </span>
             </div>
           </div>
-        ) : null}
-      </section>
+          <div className="metric-card">
+            <div className="metric-label">{t("dashboard.headStale")}</div>
+            <div className="metric-value">
+              {dash.data.head_is_stale ? t("common.yes") : t("common.no")}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {ranking.loading ? (
         <p className="muted">{t("dashboard.loadingRanking")}</p>

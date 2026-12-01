@@ -36,38 +36,40 @@ export function LoginPage() {
   }
 
   return (
-    <div className="login-page panel">
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <h1>{t("brand")}</h1>
-        <LanguageSwitcher onLocaleChange={onLocaleChange} />
+    <div className="login-screen">
+      <div className="login-page panel">
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <h1>{t("brand")}</h1>
+          <LanguageSwitcher onLocaleChange={onLocaleChange} />
+        </div>
+        <p className="muted">{t("login.subtitle")}</p>
+        <form className="stack" onSubmit={onSubmit}>
+          <label>
+            {t("login.email")}
+            <input
+              type="email"
+              autoComplete="username"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </label>
+          <label>
+            {t("login.password")}
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </label>
+          {error ? <p className="error">{error}</p> : null}
+          <button type="submit" disabled={busy}>
+            {busy ? t("login.submitting") : t("login.submit")}
+          </button>
+        </form>
       </div>
-      <p className="muted">{t("login.subtitle")}</p>
-      <form className="stack" onSubmit={onSubmit}>
-        <label>
-          {t("login.email")}
-          <input
-            type="email"
-            autoComplete="username"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-          />
-        </label>
-        <label>
-          {t("login.password")}
-          <input
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-          />
-        </label>
-        {error ? <p className="error">{error}</p> : null}
-        <button type="submit" disabled={busy}>
-          {busy ? t("login.submitting") : t("login.submit")}
-        </button>
-      </form>
     </div>
   );
 }

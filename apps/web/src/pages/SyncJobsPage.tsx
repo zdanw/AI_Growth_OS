@@ -92,10 +92,12 @@ export function SyncJobsPage() {
 
   return (
     <div className="stack">
-      <h1>{t("syncJobs.title")}</h1>
-      <p className="muted">{t("syncJobs.intro")}</p>
+      <header className="page-header">
+        <h1>{t("syncJobs.title")}</h1>
+        <p className="muted">{t("syncJobs.intro")}</p>
+      </header>
 
-      <div className="row panel">
+      <div className="toolbar">
         <button type="button" onClick={() => void trigger("gsc")}>
           {t("syncJobs.syncGsc")}
         </button>
@@ -128,28 +130,30 @@ export function SyncJobsPage() {
         {(sync.data?.items ?? []).length === 0 && !sync.loading ? (
           <p className="muted">{t("syncJobs.emptySync")}</p>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>{t("syncJobs.source")}</th>
-                <th>{t("syncJobs.status")}</th>
-                <th>{t("syncJobs.created")}</th>
-                <th>{t("syncJobs.error")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(sync.data?.items ?? []).map((job) => (
-                <tr key={job.id}>
-                  <td>{job.source}</td>
-                  <td>
-                    <StatusBadge status={job.status} />
-                  </td>
-                  <td>{job.created_at}</td>
-                  <td>{job.error ?? "—"}</td>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t("syncJobs.source")}</th>
+                  <th>{t("syncJobs.status")}</th>
+                  <th>{t("syncJobs.created")}</th>
+                  <th>{t("syncJobs.error")}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {(sync.data?.items ?? []).map((job) => (
+                  <tr key={job.id}>
+                    <td>{job.source}</td>
+                    <td>
+                      <StatusBadge status={job.status} />
+                    </td>
+                    <td>{job.created_at}</td>
+                    <td>{job.error ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 
@@ -162,28 +166,30 @@ export function SyncJobsPage() {
         {(crawl.data?.items ?? []).length === 0 && !crawl.loading ? (
           <p className="muted">{t("syncJobs.emptyCrawl")}</p>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>{t("syncJobs.status")}</th>
-                <th>{t("syncJobs.urlLimit")}</th>
-                <th>{t("syncJobs.robots")}</th>
-                <th>{t("syncJobs.created")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(crawl.data?.items ?? []).map((job) => (
-                <tr key={job.id}>
-                  <td>
-                    <StatusBadge status={job.status} />
-                  </td>
-                  <td>{job.url_limit}</td>
-                  <td>{job.robots_mode}</td>
-                  <td>{job.created_at}</td>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t("syncJobs.status")}</th>
+                  <th>{t("syncJobs.urlLimit")}</th>
+                  <th>{t("syncJobs.robots")}</th>
+                  <th>{t("syncJobs.created")}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {(crawl.data?.items ?? []).map((job) => (
+                  <tr key={job.id}>
+                    <td>
+                      <StatusBadge status={job.status} />
+                    </td>
+                    <td>{job.url_limit}</td>
+                    <td>{job.robots_mode}</td>
+                    <td>{job.created_at}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>

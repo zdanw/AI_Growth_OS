@@ -52,10 +52,12 @@ export function PagesPage() {
 
   return (
     <div className="stack">
-      <h1>{t("pages.title")}</h1>
-      <p className="muted">{t("pages.intro")}</p>
+      <header className="page-header">
+        <h1>{t("pages.title")}</h1>
+        <p className="muted">{t("pages.intro")}</p>
+      </header>
 
-      <div className="row panel">
+      <div className="toolbar">
         <label>
           <span>{t("pages.onlyRankable")}</span>
           <select

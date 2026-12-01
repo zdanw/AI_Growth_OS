@@ -130,13 +130,15 @@ export function BusinessProfilePage() {
 
   return (
     <div className="stack">
-      <h1>{t("businessProfile.title")}</h1>
-      <p className="muted">
-        {t("businessProfile.intro")}
-        {configVersion != null
-          ? ` ${t("businessProfile.configVersion", { version: configVersion })}`
-          : ""}
-      </p>
+      <header className="page-header">
+        <h1>{t("businessProfile.title")}</h1>
+        <p className="muted">
+          {t("businessProfile.intro")}
+          {configVersion != null
+            ? ` ${t("businessProfile.configVersion", { version: configVersion })}`
+            : ""}
+        </p>
+      </header>
       {error ? <p className="error">{error}</p> : null}
       {message ? <p className="muted">{message}</p> : null}
 
