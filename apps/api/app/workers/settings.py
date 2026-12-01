@@ -1,8 +1,9 @@
 from arq.connections import RedisSettings
 
 from app.config import get_settings
+from app.workers.tasks_sync import sync_gsc_job
 
 
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
-    functions: list = []
+    functions: list = [sync_gsc_job]

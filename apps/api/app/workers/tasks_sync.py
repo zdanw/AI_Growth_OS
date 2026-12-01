@@ -1,17 +1,16 @@
-"""Sync worker entrypoints that acquire the DB sync lock (Task 9 foundation).
-
-GSC/GA4 fetch implementations live in later tasks; this module only exposes the
-lock acquire / release boundary used by sync workers.
-"""
+"""Sync worker entrypoints: lock boundary + GSC sync (Tasks 9–10)."""
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from typing import TypeVar
+from datetime import date
+from typing import Any, TypeVar
 
 from sqlalchemy.orm import Session
 
+from app.db import get_session_factory
+from app.services.google_gsc import sync_gsc_site
 from app.services.sync_lock import (
     SyncLockConflict,
     acquire_sync_lock,
@@ -44,7 +43,62 @@ def run_with_sync_lock(
     return result
 
 
+def sync_gsc_for_site(
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    start_date: date,
+    end_date: date,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Run GSC sync under the site+gsc sync lock (same DB session/transaction)."""
+    batch_id = kwargs.pop("sync_batch_id", None) or uuid.uuid4()
+
+    def _work(session: Session, sync_batch_id: uuid.UUID) -> dict[str, Any]:
+        return sync_gsc_site(
+            session,
+            site_id=site_id,
+            start_date=start_date,
+            end_date=end_date,
+            sync_batch_id=sync_batch_id,
+            **kwargs,
+        )
+
+    return run_with_sync_lock(
+        db,
+        site_id=site_id,
+        source="gsc",
+        sync_batch_id=batch_id,
+        work=_work,
+    )
+
+
+async def sync_gsc_job(
+    ctx: dict[str, Any],
+    site_id: str,
+    start_date: str,
+    end_date: str,
+) -> dict[str, Any]:
+    """ARQ entry: sync GSC for one site over an inclusive date range."""
+    factory = get_session_factory()
+    with factory() as session:
+        with session.begin():
+            result = sync_gsc_for_site(
+                session,
+                site_id=uuid.UUID(site_id),
+                start_date=date.fromisoformat(start_date),
+                end_date=date.fromisoformat(end_date),
+            )
+    return {
+        "sync_batch_id": str(result["sync_batch_id"]),
+        "site_id": site_id,
+        "coverage": result.get("coverage", []),
+    }
+
+
 __all__ = [
     "SyncLockConflict",
     "run_with_sync_lock",
+    "sync_gsc_for_site",
+    "sync_gsc_job",
 ]
