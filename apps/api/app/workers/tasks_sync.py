@@ -20,6 +20,7 @@ from app.services.sync_lock import (
     mark_sync_running,
     release_sync_lock,
 )
+from app.workers.site_guard import deleted_site_noop, site_missing
 
 T = TypeVar("T")
 
@@ -67,6 +68,11 @@ def sync_gsc_for_site(
     if factory is not None:
         with factory() as lock_db:
             with lock_db.begin():
+                if site_missing(lock_db, site_id):
+                    return {
+                        **deleted_site_noop(site_id),
+                        "sync_batch_id": str(batch_id),
+                    }
                 job = acquire_sync_lock(
                     lock_db, site_id=site_id, source="gsc", sync_batch_id=batch_id
                 )
@@ -104,6 +110,9 @@ def sync_gsc_for_site(
     if db is None:
         raise ValueError("db or session_factory is required")
 
+    if site_missing(db, site_id):
+        return {**deleted_site_noop(site_id), "sync_batch_id": str(batch_id)}
+
     def _work(session: Session, sync_batch_id: uuid.UUID) -> dict[str, Any]:
         return sync_gsc_site(
             session,
@@ -131,12 +140,15 @@ async def sync_gsc_job(
 ) -> dict[str, Any]:
     """ARQ entry: lock, HTTP fetch outside txn, short apply txn."""
     factory = get_session_factory()
+    sid = uuid.UUID(site_id)
     result = sync_gsc_for_site(
         session_factory=factory,
-        site_id=uuid.UUID(site_id),
+        site_id=sid,
         start_date=date.fromisoformat(start_date),
         end_date=date.fromisoformat(end_date),
     )
+    if result.get("reason") == "site_deleted":
+        return result
     return {
         "sync_batch_id": str(result["sync_batch_id"]),
         "site_id": site_id,
@@ -160,6 +172,11 @@ def sync_ga4_for_site(
     if factory is not None:
         with factory() as lock_db:
             with lock_db.begin():
+                if site_missing(lock_db, site_id):
+                    return {
+                        **deleted_site_noop(site_id),
+                        "sync_batch_id": str(batch_id),
+                    }
                 job = acquire_sync_lock(
                     lock_db, site_id=site_id, source="ga4", sync_batch_id=batch_id
                 )
@@ -197,6 +214,9 @@ def sync_ga4_for_site(
     if db is None:
         raise ValueError("db or session_factory is required")
 
+    if site_missing(db, site_id):
+        return {**deleted_site_noop(site_id), "sync_batch_id": str(batch_id)}
+
     def _work(session: Session, sync_batch_id: uuid.UUID) -> dict[str, Any]:
         return sync_ga4_site(
             session,
@@ -224,12 +244,15 @@ async def sync_ga4_job(
 ) -> dict[str, Any]:
     """ARQ entry: GA4 lock, HTTP fetch outside txn, short apply txn."""
     factory = get_session_factory()
+    sid = uuid.UUID(site_id)
     result = sync_ga4_for_site(
         session_factory=factory,
-        site_id=uuid.UUID(site_id),
+        site_id=sid,
         start_date=date.fromisoformat(start_date),
         end_date=date.fromisoformat(end_date),
     )
+    if result.get("reason") == "site_deleted":
+        return result
     return {
         "sync_batch_id": str(result["sync_batch_id"]),
         "site_id": site_id,

@@ -10,13 +10,14 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.db import get_session_factory
-from app.models import Ga4RecomputeOutbox, Site, ValueRecomputeQueue
+from app.models import Ga4RecomputeOutbox, ValueRecomputeQueue
 from app.services.page_value import (
     build_input_manifest,
     cas_clear_site_value_head,
     claim_manifest_on_head,
     recompute_page_values,
 )
+from app.workers.site_guard import site_missing
 
 LEASE_SECONDS = 60
 BLOCKER_RETRY_SECONDS = 5
@@ -173,9 +174,8 @@ def process_value_recompute(
     if row.status not in _LEASEABLE:
         return {"status": row.status, "noop": True}
 
-    # Site deleted → no-op.
-    site = db.get(Site, row.site_id)
-    if site is None:
+    # Site deleted → no-op (do not recreate site / head).
+    if site_missing(db, row.site_id):
         row.status = "done"
         row.completed_at = ts
         row.updated_at = ts

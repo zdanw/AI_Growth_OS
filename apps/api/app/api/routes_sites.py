@@ -12,6 +12,7 @@ from app.api.errors import api_error
 from app.db import get_db
 from app.models import Site, User
 from app.schemas.site import SiteCreate, SiteListResponse, SiteOut, SiteUpdate
+from app.services.site_delete import delete_site as delete_site_service
 
 router = APIRouter(prefix="/sites", tags=["sites"])
 
@@ -123,10 +124,13 @@ def patch_site(
 @router.delete("/{site_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_site(
     site_id: uuid.UUID,
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    site = _get_site_or_404(db, site_id)
-    db.delete(site)
+    delete_site_service(
+        db,
+        site_id=site_id,
+        actor_user_id=current_user.id,
+    )
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
