@@ -216,6 +216,138 @@ def test_delete_site_cancels_pending_sync(db: Session):
 
 
 @requires_postgres
+def test_delete_site_with_immutable_versions_and_outbox(db: Session):
+    """Regression: identity+config+relation+outbox must cascade past immutability guards."""
+    from app.models import (
+        AuditEvent,
+        Ga4RecomputeOutbox,
+        IdentityRuleVersion,
+        Site,
+        SiteConfigVersion,
+        SiteGoogleBinding,
+        UrlRelationVersion,
+    )
+    from app.services.dedupe_attribution import dates_hash
+    from app.services.site_config import save_site_config
+    from app.services.site_delete import delete_site
+    from app.services.url_identity import create_or_advance_identity_rules
+    from app.services.url_relations import commit_relation_version
+
+    site = Site(
+        id=uuid.uuid4(),
+        name="Immutable Graph",
+        domain=f"imm-{uuid.uuid4().hex[:8]}.example",
+        timezone="UTC",
+        currency="USD",
+        allowed_hosts=["example.com"],
+    )
+    db.add(site)
+    db.flush()
+
+    rules = create_or_advance_identity_rules(
+        db,
+        site_id=site.id,
+        rules={
+            "preferred_host": "example.com",
+            "strip_params": ["utm_source"],
+            "trailing_slash": "strip",
+        },
+        algorithm_version="norm-v1",
+    )
+    relation = commit_relation_version(db, site_id=site.id)
+    binding = SiteGoogleBinding(
+        id=uuid.uuid4(),
+        site_id=site.id,
+        ga4_property_id="properties/999",
+        ga4_property_currency="USD",
+        ga4_property_timezone="UTC",
+        binding_version=1,
+    )
+    db.add(binding)
+    db.flush()
+    def_id = uuid.uuid4()
+    cfg = save_site_config(
+        db,
+        site_id=site.id,
+        business_profile={"name": "Immutable"},
+        conversion_definitions=[
+            {
+                "id": str(def_id),
+                "name": "lead",
+                "event_name": "generate_lead",
+                "counting_mode": "event_count",
+                "value_source": "fixed",
+                "fixed_value": 10,
+                "value_currency": "USD",
+                "necessary": True,
+                "effective_from": "2026-01-01",
+                "effective_to": None,
+            }
+        ],
+        money_pages=[],
+        identity_rules_version=rules.version,
+        ga4_binding_id=binding.id,
+        ga4_binding_version=binding.binding_version,
+    )
+    assert relation.version >= 1
+
+    affected = [date(2026, 11, 1)]
+    outbox = Ga4RecomputeOutbox(
+        id=uuid.uuid4(),
+        site_id=site.id,
+        conversion_definition_id=def_id,
+        config_version=cfg.version,
+        affected_dates=affected,
+        affected_dates_hash=dates_hash(affected),
+        payload_version=1,
+        attribution_revision=1,
+        status="pending",
+    )
+    db.add(outbox)
+    db.flush()
+    site_id = site.id
+    actor = uuid.uuid4()
+
+    delete_site(db, site_id=site_id, actor_user_id=actor)
+    db.flush()
+
+    assert db.get(Site, site_id) is None
+    assert (
+        db.scalar(
+            select(IdentityRuleVersion).where(IdentityRuleVersion.site_id == site_id)
+        )
+        is None
+    )
+    assert (
+        db.scalar(
+            select(SiteConfigVersion).where(SiteConfigVersion.site_id == site_id)
+        )
+        is None
+    )
+    assert (
+        db.scalar(
+            select(UrlRelationVersion).where(UrlRelationVersion.site_id == site_id)
+        )
+        is None
+    )
+    assert (
+        db.scalar(
+            select(Ga4RecomputeOutbox).where(Ga4RecomputeOutbox.site_id == site_id)
+        )
+        is None
+    )
+    event = db.scalar(
+        select(AuditEvent).where(
+            AuditEvent.site_id_historical == site_id,
+            AuditEvent.action == "site.delete",
+        )
+    )
+    assert event is not None
+    assert event.actor_user_id == actor
+    assert event.payload["superseded_ga4_outbox"] == 1
+
+
+@requires_postgres
 def test_sync_worker_noop_when_site_missing(db: Session):
     from app.workers.tasks_sync import sync_ga4_for_site, sync_gsc_for_site
 

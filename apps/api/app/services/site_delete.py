@@ -5,14 +5,16 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from app.api.errors import api_error
-from app.models import CrawlJob, Site, SyncJob, ValueRecomputeQueue
+from app.models import CrawlJob, Ga4RecomputeOutbox, Site, SyncJob, ValueRecomputeQueue
 from app.services.audit import record_audit_event
 
 _ACTIVE_VALUE_QUEUE = frozenset({"pending", "leased", "processing"})
+_ACTIVE_OUTBOX = frozenset({"pending", "leased", "processing"})
+_ALLOW_SITE_CASCADE = "app.allow_site_cascade_delete"
 
 
 def delete_site(
@@ -24,8 +26,9 @@ def delete_site(
     """Delete a site after audit; refuse while sync/crawl is running.
 
     OpenAPI: conflict with running job → 409 ``site_busy``.
-    Pending sync/crawl jobs are cancelled; active value recompute rows superseded.
-    Audit uses ``site_id_historical`` (no FK) so the row survives cascade delete.
+    Pending sync/crawl jobs are cancelled; active value queue / GA4 outbox
+    rows are superseded. Immutable version triggers allow DELETE only when this
+    transaction sets ``app.allow_site_cascade_delete=on``.
     """
     site = db.scalar(select(Site).where(Site.id == site_id).with_for_update())
     if site is None:
@@ -33,6 +36,8 @@ def delete_site(
 
     now = datetime.now(timezone.utc)
 
+    # Serialize with sync/crawl workers that also lock the site row before
+    # acquiring job locks (see tasks_sync.lock_site_or_none).
     running_sync = db.scalar(
         select(SyncJob.id)
         .where(SyncJob.site_id == site_id, SyncJob.status == "running")
@@ -91,6 +96,35 @@ def delete_site(
         row.completed_at = now
         superseded_value += 1
 
+    superseded_outbox = 0
+    for row in db.scalars(
+        select(Ga4RecomputeOutbox)
+        .where(
+            Ga4RecomputeOutbox.site_id == site_id,
+            Ga4RecomputeOutbox.status.in_(list(_ACTIVE_OUTBOX)),
+        )
+        .with_for_update()
+    ).all():
+        row.status = "superseded"
+        row.last_error = "site_deleted"
+        row.lease_owner = None
+        row.lease_until = None
+        row.updated_at = now
+        row.completed_at = now
+        superseded_outbox += 1
+
+    # Clear self-FK RESTRICT edges so site CASCADE can remove queue/outbox rows.
+    db.execute(
+        update(ValueRecomputeQueue)
+        .where(ValueRecomputeQueue.site_id == site_id)
+        .values(successor_queue_id=None)
+    )
+    db.execute(
+        update(Ga4RecomputeOutbox)
+        .where(Ga4RecomputeOutbox.site_id == site_id)
+        .values(successor_outbox_id=None)
+    )
+
     db.flush()
 
     record_audit_event(
@@ -105,9 +139,12 @@ def delete_site(
             "cancelled_sync_jobs": cancelled_sync,
             "cancelled_crawl_jobs": cancelled_crawl,
             "superseded_value_recompute": superseded_value,
+            "superseded_ga4_outbox": superseded_outbox,
         },
     )
 
+    # Transaction-local: immutable version DELETE triggers recognize site cascade.
+    db.execute(text(f"SELECT set_config('{_ALLOW_SITE_CASCADE}', 'on', true)"))
     db.delete(site)
     db.flush()
 

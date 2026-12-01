@@ -20,7 +20,7 @@ from app.services.sync_lock import (
     mark_sync_running,
     release_sync_lock,
 )
-from app.workers.site_guard import deleted_site_noop, site_missing
+from app.workers.site_guard import deleted_site_noop, lock_site_or_none
 
 T = TypeVar("T")
 
@@ -68,7 +68,9 @@ def sync_gsc_for_site(
     if factory is not None:
         with factory() as lock_db:
             with lock_db.begin():
-                if site_missing(lock_db, site_id):
+                # Hold site row lock across lock acquire so delete_site cannot
+                # race between site_missing and sync_jobs insert.
+                if lock_site_or_none(lock_db, site_id) is None:
                     return {
                         **deleted_site_noop(site_id),
                         "sync_batch_id": str(batch_id),
@@ -110,7 +112,7 @@ def sync_gsc_for_site(
     if db is None:
         raise ValueError("db or session_factory is required")
 
-    if site_missing(db, site_id):
+    if lock_site_or_none(db, site_id) is None:
         return {**deleted_site_noop(site_id), "sync_batch_id": str(batch_id)}
 
     def _work(session: Session, sync_batch_id: uuid.UUID) -> dict[str, Any]:
@@ -172,7 +174,7 @@ def sync_ga4_for_site(
     if factory is not None:
         with factory() as lock_db:
             with lock_db.begin():
-                if site_missing(lock_db, site_id):
+                if lock_site_or_none(lock_db, site_id) is None:
                     return {
                         **deleted_site_noop(site_id),
                         "sync_batch_id": str(batch_id),
@@ -214,7 +216,7 @@ def sync_ga4_for_site(
     if db is None:
         raise ValueError("db or session_factory is required")
 
-    if site_missing(db, site_id):
+    if lock_site_or_none(db, site_id) is None:
         return {**deleted_site_noop(site_id), "sync_batch_id": str(batch_id)}
 
     def _work(session: Session, sync_batch_id: uuid.UUID) -> dict[str, Any]:
