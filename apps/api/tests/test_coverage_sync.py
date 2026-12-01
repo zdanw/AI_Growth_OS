@@ -200,6 +200,42 @@ def test_sync_lock_release_allows_new_acquire(db: Session):
     assert next_job.status == "pending"
 
 
+@requires_postgres
+def test_expired_sync_lock_can_be_reacquired(db: Session):
+    """Crashed pending/running locks expire via updated_at heartbeat TTL."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.services.sync_lock import (
+        DEFAULT_SYNC_LOCK_LEASE,
+        SyncLockConflict,
+        acquire_sync_lock,
+        mark_sync_running,
+    )
+
+    site = db.info["site"]
+    assert DEFAULT_SYNC_LOCK_LEASE >= timedelta(minutes=15)
+    assert DEFAULT_SYNC_LOCK_LEASE <= timedelta(minutes=60)
+
+    job = acquire_sync_lock(db, site_id=site.id, source="gsc")
+    mark_sync_running(db, job, sync_batch_id=uuid.uuid4())
+    # Still within lease → conflict
+    with pytest.raises(SyncLockConflict):
+        acquire_sync_lock(db, site_id=site.id, source="gsc", lease=timedelta(minutes=30))
+
+    # Simulate crashed worker: heartbeat far in the past
+    job.updated_at = datetime.now(timezone.utc) - timedelta(hours=2)
+    db.flush()
+
+    next_job = acquire_sync_lock(
+        db, site_id=site.id, source="gsc", lease=timedelta(minutes=30)
+    )
+    assert next_job.id != job.id
+    assert next_job.status == "pending"
+    db.refresh(job)
+    assert job.status == "failed"
+    assert job.error is not None and "lease expired" in job.error
+
+
 # --- Coverage + rankable ---
 
 
@@ -399,7 +435,7 @@ def test_enqueue_creates_stale_head_when_missing(db: Session):
     assert head is not None
     assert head.is_stale is True
     assert head.stale_reason == "gsc_coverage_changed"
-    assert head.expected_input_fingerprint == "unset"
+    assert head.expected_input_fingerprint.startswith("stale:")
     assert queue.status == "pending"
     assert (
         db.scalar(

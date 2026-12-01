@@ -307,6 +307,11 @@ def enqueue_ga4_outbox(
             active.updated_at = now
             db.flush()
 
+    # Explicitly store value-channel targeting on the instance for mark_done.
+    # (Not a DB column in the frozen dictionary; same-session + getattr path.)
+    outbox.channel = channel  # type: ignore[attr-defined]
+    outbox.window_days = window_days  # type: ignore[attr-defined]
+
     if enqueue_value:
         mark_stale_and_enqueue(
             db,
@@ -321,14 +326,76 @@ def enqueue_ga4_outbox(
     return outbox
 
 
+def _resolve_outbox_channel_window(
+    db: Session,
+    outbox: Ga4RecomputeOutbox,
+    *,
+    channel: str | None,
+    window_days: int | None,
+) -> tuple[str, int]:
+    """Resolve value channel/window from args, outbox-stored attrs, or related queue.
+
+    No silent ``organic``/``28`` defaults — those must be explicitly stored on the
+    outbox (instance attrs set at enqueue) or passed by the caller.
+    """
+    resolved_channel = channel
+    resolved_window = window_days
+    if resolved_channel is None:
+        resolved_channel = getattr(outbox, "channel", None)
+    if resolved_window is None:
+        resolved_window = getattr(outbox, "window_days", None)
+    if resolved_channel is not None and resolved_window is not None:
+        return str(resolved_channel), int(resolved_window)
+
+    # Fall back to a value queue row that lists this outbox as a blocker
+    # (enqueue_ga4_outbox wrote channel/window there).
+    from app.models import ValueRecomputeQueue
+
+    rows = db.scalars(
+        select(ValueRecomputeQueue)
+        .where(ValueRecomputeQueue.site_id == outbox.site_id)
+        .order_by(ValueRecomputeQueue.created_at.desc())
+    ).all()
+    for row in rows:
+        blockers = list(row.blocking_ga4_outbox_ids or [])
+        if outbox.id in blockers:
+            return str(row.channel), int(row.window_days)
+        for ref in _as_trigger_list_safe(row.trigger_refs):
+            if (
+                isinstance(ref, dict)
+                and str(ref.get("ga4_outbox_id") or "") == str(outbox.id)
+            ):
+                return str(row.channel), int(row.window_days)
+
+    raise AttributionError(
+        "channel/window_days must be passed or stored on outbox "
+        "(no silent organic/28 default)"
+    )
+
+
+def _as_trigger_list_safe(trigger_refs: Any) -> list[Any]:
+    if isinstance(trigger_refs, dict):
+        return [trigger_refs]
+    if isinstance(trigger_refs, list):
+        return list(trigger_refs)
+    return []
+
+
 def mark_ga4_outbox_done(
     db: Session,
     *,
     outbox_id: uuid.UUID,
     expected_payload_version: int | None = None,
     expected_attribution_revision: int | None = None,
+    channel: str | None = None,
+    window_days: int | None = None,
 ) -> Ga4RecomputeOutbox:
-    """Mark outbox done. Must NOT clear site_value_head."""
+    """Mark outbox done. Must NOT clear site_value_head.
+
+    Value recompute channel/window come from ``channel``/``window_days`` args,
+    attributes stored on the outbox at enqueue time, or the related value queue
+    row — never a hardcoded organic/28 fallback.
+    """
     outbox = db.scalar(
         select(Ga4RecomputeOutbox)
         .where(Ga4RecomputeOutbox.id == outbox_id)
@@ -348,6 +415,11 @@ def mark_ga4_outbox_done(
         outbox.attribution_revision
     ) != int(expected_attribution_revision):
         raise AttributionError("outbox attribution_revision mismatch; cannot mark done")
+
+    resolved_channel, resolved_window = _resolve_outbox_channel_window(
+        db, outbox, channel=channel, window_days=window_days
+    )
+
     outbox.status = OUTBOX_DONE
     outbox.completed_at = datetime.now(timezone.utc)
     outbox.updated_at = outbox.completed_at
@@ -358,8 +430,8 @@ def mark_ga4_outbox_done(
     mark_stale_and_enqueue(
         db,
         site_id=outbox.site_id,
-        channel="organic",
-        window_days=28,
+        channel=resolved_channel,
+        window_days=resolved_window,
         reason_codes=["ga4_outbox_done"],
         trigger_refs=[{"ga4_outbox_id": str(outbox.id), "event": "done"}],
         blocking_ga4_outbox_ids=[],
@@ -817,7 +889,8 @@ def invalidate_scope_head(
     affected_dates: list[date] | None = None,
     channel: str = "organic",
     window_days: int = 28,
-) -> Ga4DedupeScopeCoverageHead | None:
+) -> tuple[Ga4DedupeScopeCoverageHead | None, Ga4RecomputeOutbox | None]:
+    """Mark scope head stale and enqueue outbox. Returns ``(head, outbox_or_none)``."""
     head = db.scalar(
         select(Ga4DedupeScopeCoverageHead)
         .where(
@@ -829,7 +902,7 @@ def invalidate_scope_head(
         .with_for_update()
     )
     if head is None:
-        return None
+        return None, None
     head.is_stale = True
     head.updated_at = datetime.now(timezone.utc)
     db.flush()
@@ -847,8 +920,9 @@ def invalidate_scope_head(
             while cur <= proof.scope_end_date:
                 dates.append(cur)
                 cur = date.fromordinal(cur.toordinal() + 1)
+    outbox: Ga4RecomputeOutbox | None = None
     if dates:
-        enqueue_ga4_outbox(
+        outbox = enqueue_ga4_outbox(
             db,
             site_id=site_id,
             conversion_definition_id=conversion_definition_id,
@@ -859,7 +933,140 @@ def invalidate_scope_head(
             window_days=window_days,
             reason_codes=[reason],
         )
-    return head
+    return head, outbox
+
+
+def reconcile_unique_scope_proofs(
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    config_version: int,
+    definitions: list[dict[str, Any]],
+    ga4_binding_id: uuid.UUID,
+    ga4_binding_version: int,
+    property_id: str | None,
+    property_timezone: str | None,
+) -> list[Ga4DedupeScopeProof]:
+    """Issue/advance scope proofs when landing coverage is complete for unique defs.
+
+    ``scope_start`` = max(definition effective_from, earliest complete coverage day).
+    ``scope_end`` = contiguous complete watermark from that start under the current
+    binding. Fingerprint is built from coverage rows; identical live proof is skipped.
+    """
+    issued: list[Ga4DedupeScopeProof] = []
+    coverages = list(
+        db.scalars(
+            select(SourceDateCoverage)
+            .where(
+                SourceDateCoverage.site_id == site_id,
+                SourceDateCoverage.source == "ga4",
+                SourceDateCoverage.dataset == DATASET_GA4_LANDING_EVENT,
+                SourceDateCoverage.status == "complete",
+                SourceDateCoverage.ga4_binding_id == ga4_binding_id,
+                SourceDateCoverage.ga4_binding_version == ga4_binding_version,
+            )
+            .order_by(SourceDateCoverage.date.asc())
+        ).all()
+    )
+    if not coverages:
+        return issued
+
+    complete_dates = {c.date for c in coverages}
+    earliest_complete = min(complete_dates)
+
+    for d in definitions:
+        if str(d.get("counting_mode") or MODE_EVENT_COUNT) != MODE_UNIQUE:
+            continue
+        def_id = uuid.UUID(str(d["id"]))
+        effective_from: date | None = None
+        raw_ef = d.get("effective_from")
+        if raw_ef:
+            effective_from = (
+                date.fromisoformat(str(raw_ef)[:10])
+                if not isinstance(raw_ef, date)
+                else raw_ef
+            )
+        scope_start = (
+            max(earliest_complete, effective_from)
+            if effective_from is not None
+            else earliest_complete
+        )
+        if scope_start not in complete_dates:
+            # No contiguous complete day at/after the computed start.
+            continue
+        scope_end = scope_start
+        cur = scope_start
+        while cur in complete_dates:
+            scope_end = cur
+            cur = date.fromordinal(cur.toordinal() + 1)
+
+        fp = build_scope_fingerprint(
+            db,
+            site_id=site_id,
+            ga4_binding_id=ga4_binding_id,
+            ga4_binding_version=ga4_binding_version,
+            property_id=property_id,
+            property_timezone=property_timezone,
+            start=scope_start,
+            end=scope_end,
+        )
+        # Fingerprint must include every day as complete under this binding.
+        days_fp = fp.get("days") or {}
+        ok = True
+        check = scope_start
+        while check <= scope_end:
+            day_info = days_fp.get(check.isoformat())
+            if (
+                not isinstance(day_info, dict)
+                or day_info.get("status") != "complete"
+                or day_info.get("ga4_binding_id") != str(ga4_binding_id)
+                or day_info.get("ga4_binding_version") != ga4_binding_version
+            ):
+                ok = False
+                break
+            check = date.fromordinal(check.toordinal() + 1)
+        if not ok:
+            continue
+
+        head = db.scalar(
+            select(Ga4DedupeScopeCoverageHead).where(
+                Ga4DedupeScopeCoverageHead.site_id == site_id,
+                Ga4DedupeScopeCoverageHead.conversion_definition_id == def_id,
+                Ga4DedupeScopeCoverageHead.config_version == config_version,
+            )
+        )
+        if (
+            head is not None
+            and not head.is_stale
+            and head.current_proof_id is not None
+        ):
+            prev = db.get(Ga4DedupeScopeProof, head.current_proof_id)
+            if (
+                prev is not None
+                and prev.status == "complete"
+                and prev.scope_start_date == scope_start
+                and prev.scope_end_date == scope_end
+                and prev.ga4_binding_id == ga4_binding_id
+                and int(prev.ga4_binding_version) == int(ga4_binding_version)
+                and prev.source_coverage_fingerprint == fp
+            ):
+                continue
+
+        proof = issue_scope_proof(
+            db,
+            site_id=site_id,
+            conversion_definition_id=def_id,
+            config_version=config_version,
+            ga4_binding_id=ga4_binding_id,
+            ga4_binding_version=ga4_binding_version,
+            scope_start_date=scope_start,
+            scope_end_date=scope_end,
+            property_id=property_id,
+            property_timezone=property_timezone,
+            status="complete",
+        )
+        issued.append(proof)
+    return issued
 
 
 def scope_complete_for_day(
@@ -1077,6 +1284,7 @@ __all__ = [
     "known_zero_allowed",
     "lock_attribution_revision",
     "mark_ga4_outbox_done",
+    "reconcile_unique_scope_proofs",
     "resolve_definition_day_status",
     "revoke_attribution",
     "scope_complete_for_day",

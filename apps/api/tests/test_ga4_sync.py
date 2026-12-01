@@ -844,7 +844,7 @@ def test_incomplete_scope_keeps_unique_partial(db: Session):
 
 @requires_postgres
 def test_source_coverage_change_invalidates_dedupe_scope_coverage(db: Session):
-    from app.models import Ga4DedupeScopeCoverageHead
+    from app.models import Ga4DedupeScopeCoverageHead, Ga4DedupeScopeProof, Ga4RecomputeOutbox
     from app.services.coverage import (
         DATASET_GA4_LANDING_EVENT,
         content_fingerprint,
@@ -883,15 +883,133 @@ def test_source_coverage_change_invalidates_dedupe_scope_coverage(db: Session):
     head = db.get(Ga4DedupeScopeCoverageHead, (site.id, def_id, cfg.version))
     assert head is not None
     assert head.is_stale is False
+    old_proof_id = head.current_proof_id
 
-    # Resync changes coverage generation → invalidate via sync path
+    # Resync changes coverage generation → invalidate, then re-issue complete proof
     _run_sync(
         db,
         days=[_inject(rows=[_landing_row(path="/new")])],
         sync_batch_id=uuid.uuid4(),
     )
     db.refresh(head)
-    assert head.is_stale is True
+    assert head.current_proof_id != old_proof_id
+    new_proof = db.get(Ga4DedupeScopeProof, head.current_proof_id)
+    assert new_proof is not None
+    assert int(new_proof.reconciliation_generation) >= 2
+    # Invalidation enqueued an outbox for the affected definition
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Ga4RecomputeOutbox).where(
+                Ga4RecomputeOutbox.conversion_definition_id == def_id,
+                Ga4RecomputeOutbox.status == "pending",
+            )
+        )
+        >= 1
+    )
+
+
+@requires_postgres
+def test_ga4_sync_issues_and_advances_scope_proof(db: Session):
+    """Production sync path issues scope proof when landing coverage is complete."""
+    from app.models import (
+        Ga4DedupeScopeCoverageHead,
+        Ga4DedupeScopeProof,
+        Ga4DefinitionDateStatus,
+    )
+
+    site = db.info["site"]
+    cfg = db.info["config"]
+    def_id = db.info["unique_def_id"]
+
+    assert db.get(Ga4DedupeScopeCoverageHead, (site.id, def_id, cfg.version)) is None
+
+    _run_sync(
+        db,
+        days=[_inject(unique_five_ready=True)],
+        sync_batch_id=uuid.uuid4(),
+    )
+    head = db.get(Ga4DedupeScopeCoverageHead, (site.id, def_id, cfg.version))
+    assert head is not None
+    assert head.is_stale is False
+    assert head.current_proof_id is not None
+    proof1 = db.get(Ga4DedupeScopeProof, head.current_proof_id)
+    assert proof1 is not None
+    assert proof1.status == "complete"
+    assert proof1.scope_start_date == DAY
+    assert proof1.scope_end_date == DAY
+    assert int(proof1.reconciliation_generation) == 1
+
+    status = db.scalar(
+        select(Ga4DefinitionDateStatus).where(
+            Ga4DefinitionDateStatus.site_id == site.id,
+            Ga4DefinitionDateStatus.date == DAY,
+            Ga4DefinitionDateStatus.conversion_definition_id == def_id,
+            Ga4DefinitionDateStatus.config_version == cfg.version,
+        )
+    )
+    assert status is not None
+    assert status.status == "complete"
+
+    # Second sync with content change advances reconciliation generation
+    _run_sync(
+        db,
+        days=[_inject(rows=[_landing_row(path="/p2")], unique_five_ready=True)],
+        sync_batch_id=uuid.uuid4(),
+    )
+    db.refresh(head)
+    proof2 = db.get(Ga4DedupeScopeProof, head.current_proof_id)
+    assert proof2 is not None
+    assert proof2.id != proof1.id
+    assert int(proof2.reconciliation_generation) == 2
+
+
+@requires_postgres
+def test_apply_ga4_slices_blocking_outbox_ids_are_batch_scoped(db: Session):
+    """Value enqueue blockers are only outboxes touched in this sync batch."""
+    from app.models import Ga4RecomputeOutbox, ValueRecomputeQueue
+    from app.services.dedupe_attribution import enqueue_ga4_outbox
+
+    site = db.info["site"]
+    cfg = db.info["config"]
+    foreign = enqueue_ga4_outbox(
+        db,
+        site_id=site.id,
+        conversion_definition_id=db.info["event_def_id"],
+        config_version=cfg.version,
+        affected_dates=[DAY],
+        attribution_revision=1,
+        enqueue_value=False,
+    )
+    assert foreign.status == "pending"
+
+    # First sync: coverage gen=1 → no invalidation → blockers must stay empty
+    # (must not attach unrelated site-pending outboxes).
+    result = _run_sync(db, sync_batch_id=uuid.uuid4())
+    assert result["blocking_ga4_outbox_ids"] == []
+    queue = db.scalar(
+        select(ValueRecomputeQueue)
+        .where(
+            ValueRecomputeQueue.site_id == site.id,
+            ValueRecomputeQueue.status == "pending",
+        )
+        .order_by(ValueRecomputeQueue.created_at.desc())
+    )
+    assert queue is not None
+    assert foreign.id not in (queue.blocking_ga4_outbox_ids or [])
+
+    # Second sync invalidates unique scope → blockers are only batch-touched ids
+    result2 = _run_sync(
+        db,
+        days=[_inject(rows=[_landing_row(path="/x")])],
+        sync_batch_id=uuid.uuid4(),
+    )
+    blockers = {uuid.UUID(x) for x in result2["blocking_ga4_outbox_ids"]}
+    assert foreign.id not in blockers
+    assert blockers  # at least one outbox from this batch's invalidation
+    for oid in blockers:
+        row = db.get(Ga4RecomputeOutbox, oid)
+        assert row is not None
+        assert row.conversion_definition_id == db.info["unique_def_id"]
 
 
 @requires_postgres
@@ -1116,6 +1234,7 @@ def test_ga4_outbox_done_does_not_clear_lpv_head(db: Session):
 
 @requires_postgres
 def test_old_recompute_worker_cannot_clear_newer_stale_head(db: Session):
+    """Restale via mark_stale_and_enqueue bumps fingerprint; old CAS clear fails."""
     from app.models import SiteValueHead
     from app.services.dedupe_attribution import try_clear_lpv_head
     from app.services.value_recompute import mark_stale_and_enqueue
@@ -1132,33 +1251,43 @@ def test_old_recompute_worker_cannot_clear_newer_stale_head(db: Session):
     )
     head = db.get(SiteValueHead, (site.id, "organic", 28))
     assert head is not None
-    head.expected_input_fingerprint = "old-fp"
-    db.flush()
+    old_fp = head.expected_input_fingerprint
+    assert old_fp.startswith("stale:")
 
-    # Newer input restales with new fingerprint
-    head.expected_input_fingerprint = "new-fp"
-    head.is_stale = True
-    head.stale_reason = "newer"
-    db.flush()
+    # Newer restale without manual fingerprint edit
+    mark_stale_and_enqueue(
+        db,
+        site_id=site.id,
+        channel="organic",
+        window_days=28,
+        reason_codes=["newer"],
+        trigger_refs=[{"v": 2}],
+        stale_reason="newer",
+    )
+    db.refresh(head)
+    new_fp = head.expected_input_fingerprint
+    assert new_fp.startswith("stale:")
+    assert new_fp != old_fp
+    assert head.is_stale is True
 
     cleared = try_clear_lpv_head(
         db,
         site_id=site.id,
         channel="organic",
         window_days=28,
-        expected_input_fingerprint="old-fp",
+        expected_input_fingerprint=old_fp,
     )
     assert cleared is False
     db.refresh(head)
     assert head.is_stale is True
-    assert head.expected_input_fingerprint == "new-fp"
+    assert head.expected_input_fingerprint == new_fp
 
     cleared_ok = try_clear_lpv_head(
         db,
         site_id=site.id,
         channel="organic",
         window_days=28,
-        expected_input_fingerprint="new-fp",
+        expected_input_fingerprint=new_fp,
     )
     assert cleared_ok is True
     db.refresh(head)

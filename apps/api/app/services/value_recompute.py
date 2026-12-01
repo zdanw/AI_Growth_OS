@@ -17,6 +17,11 @@ _EMPTY_MANIFEST: dict[str, Any] = {}
 _UNSET_FINGERPRINT = "unset"
 
 
+def _invalidate_cas_fingerprint() -> str:
+    """New expected fingerprint so prior CAS tokens cannot clear after restale."""
+    return f"stale:{uuid.uuid4()}"
+
+
 def merge_key_for(site_id: uuid.UUID, channel: str, window_days: int) -> str:
     return f"{site_id}:{channel}:{window_days}"
 
@@ -100,6 +105,10 @@ def _ensure_stale_head(
     head.is_stale = True
     if stale_reason is not None:
         head.stale_reason = stale_reason
+    # Restale must invalidate prior CAS fingerprint so old workers cannot clear.
+    head.expected_input_fingerprint = _invalidate_cas_fingerprint()
+    head.expected_input_manifest = dict(_EMPTY_MANIFEST)
+    head.expected_definition_revisions = dict(_EMPTY_MANIFEST)
     head.updated_at = now
     db.flush()
     return head

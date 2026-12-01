@@ -32,6 +32,7 @@ from app.services.coverage import (
 from app.services.dedupe_attribution import (
     evaluate_definitions_for_day,
     invalidate_scope_head,
+    reconcile_unique_scope_proofs,
 )
 from app.services.site_config import save_site_config
 from app.services.value_recompute import mark_stale_and_enqueue
@@ -297,7 +298,7 @@ def rotate_binding_for_property_change(
             conversion_definition_id=def_id,
             config_version=config.version,
             reason="binding_change",
-        )
+        )  # returns (head, outbox); ignored on binding rotate
     return new_binding, new_cfg
 
 
@@ -649,9 +650,10 @@ def apply_ga4_slices(
     channel: str = "organic",
     window_days: int = 28,
 ) -> dict[str, Any]:
-    """Short-txn writes: upsert daily (+ghost delete), coverage, definition status, enqueue."""
+    """Short-txn writes: upsert daily (+ghost delete), coverage, scope proof, defs, enqueue."""
     coverage_summary: list[dict[str, Any]] = []
-    outbox_ids: list[uuid.UUID] = []
+    batch_outbox_ids: list[uuid.UUID] = []
+    slice_meta: list[tuple[Any, str, dict[str, Any], bool]] = []
 
     for slice_ in slices:
         status = slice_.status
@@ -718,7 +720,7 @@ def apply_ga4_slices(
                     def_id = uuid.UUID(str(d["id"]))
                 except (KeyError, ValueError):
                     continue
-                invalidate_scope_head(
+                _head, outbox = invalidate_scope_head(
                     db,
                     site_id=prep.site_id,
                     conversion_definition_id=def_id,
@@ -728,19 +730,12 @@ def apply_ga4_slices(
                     channel=channel,
                     window_days=window_days,
                 )
+                if outbox is not None and outbox.id not in batch_outbox_ids:
+                    batch_outbox_ids.append(outbox.id)
 
-        evaluate_definitions_for_day(
-            db,
-            site_id=prep.site_id,
-            day=slice_.day,
-            config_version=prep.config_version,
-            definitions=prep.conversion_definitions,
-            quality_flags=quality,
-            source_status=status,
-            unique_five_ready=slice_.unique_five_ready,
-            timezone_mismatch=prep.timezone_mismatch,
+        slice_meta.append(
+            (slice_.day, status, quality, bool(slice_.unique_five_ready))
         )
-
         coverage_summary.append(
             {
                 "day": slice_.day.isoformat(),
@@ -751,16 +746,31 @@ def apply_ga4_slices(
             }
         )
 
-    # Collect any pending outbox ids created during invalidation
-    from app.models import Ga4RecomputeOutbox
+    # Advance scope head when landing coverage is complete and fingerprint validates.
+    reconcile_unique_scope_proofs(
+        db,
+        site_id=prep.site_id,
+        config_version=prep.config_version,
+        definitions=prep.conversion_definitions,
+        ga4_binding_id=prep.binding_id,
+        ga4_binding_version=prep.binding_version,
+        property_id=prep.property_id,
+        property_timezone=prep.property_timezone,
+    )
 
-    pending_outboxes = db.scalars(
-        select(Ga4RecomputeOutbox).where(
-            Ga4RecomputeOutbox.site_id == prep.site_id,
-            Ga4RecomputeOutbox.status == "pending",
+    # Evaluate definitions after scope proofs so unique days can become complete.
+    for day, status, quality, unique_five_ready in slice_meta:
+        evaluate_definitions_for_day(
+            db,
+            site_id=prep.site_id,
+            day=day,
+            config_version=prep.config_version,
+            definitions=prep.conversion_definitions,
+            quality_flags=quality,
+            source_status=status,
+            unique_five_ready=unique_five_ready,
+            timezone_mismatch=prep.timezone_mismatch,
         )
-    ).all()
-    outbox_ids = [o.id for o in pending_outboxes]
 
     mark_stale_and_enqueue(
         db,
@@ -769,7 +779,7 @@ def apply_ga4_slices(
         window_days=window_days,
         reason_codes=["sync_ga4"],
         trigger_refs=[{"sync_batch_id": str(sync_batch_id)}],
-        blocking_ga4_outbox_ids=outbox_ids,
+        blocking_ga4_outbox_ids=batch_outbox_ids,
         stale_reason="ga4_coverage_changed",
     )
     db.flush()
@@ -780,7 +790,7 @@ def apply_ga4_slices(
         "binding_version": prep.binding_version,
         "config_version": prep.config_version,
         "coverage": coverage_summary,
-        "blocking_ga4_outbox_ids": [str(i) for i in outbox_ids],
+        "blocking_ga4_outbox_ids": [str(i) for i in batch_outbox_ids],
     }
 
 
