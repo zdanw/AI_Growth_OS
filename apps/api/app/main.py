@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from app.api.routes_auth import router as auth_router
 from app.api.routes_google import router as google_router
 from app.api.routes_sites import router as sites_router
+from app.api.routes_values import router as values_router
 from app.bootstrap import ensure_seed_admin
 from app.config import get_settings
 
@@ -36,3 +37,4 @@ def health() -> dict[str, str]:
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(sites_router, prefix="/api/v1")
 app.include_router(google_router, prefix="/api/v1")
+app.include_router(values_router, prefix="/api/v1")
