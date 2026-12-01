@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class SyncJobCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["gsc", "ga4"]
+
+
+class SyncJobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    site_id: uuid.UUID
+    source: str
+    status: str
+    sync_batch_id: uuid.UUID | None
+    cursor_json: dict[str, Any] | None
+    error: str | None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None
+
+
+class SyncJobListResponse(BaseModel):
+    items: list[SyncJobOut]
+    next_cursor: str | None = None
+
+
+class CrawlJobOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    site_id: uuid.UUID
+    status: str
+    url_limit: int
+    robots_mode: str
+    max_redirects: int
+    sync_batch_id: uuid.UUID | None
+    stats_json: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None
+
+
+class CrawlJobListResponse(BaseModel):
+    items: list[CrawlJobOut]
+    next_cursor: str | None = None
+
+
+class CrawlJobCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url_limit: int = Field(default=5000, ge=1, le=5000)
+    robots_mode: Literal["respect", "ignore_approved"] = "respect"
+    max_redirects: int = Field(default=5, ge=0, le=5)

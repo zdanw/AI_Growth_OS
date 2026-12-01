@@ -257,3 +257,122 @@ def recompute_from_config_version(
         "ga4_binding_version": row.ga4_binding_version,
         "snapshot_hash": row.snapshot_hash,
     }
+
+
+def latest_config_version(
+    db: Session, *, site_id: uuid.UUID
+) -> SiteConfigVersion | None:
+    return db.scalar(
+        select(SiteConfigVersion)
+        .where(SiteConfigVersion.site_id == site_id)
+        .order_by(SiteConfigVersion.version.desc())
+        .limit(1)
+    )
+
+
+def load_live_business_profile(db: Session, *, site_id: uuid.UUID) -> dict[str, Any]:
+    row = db.scalar(select(BusinessProfile).where(BusinessProfile.site_id == site_id))
+    if row is None:
+        return {}
+    return dict(row.profile_json or {})
+
+
+def load_live_money_pages(db: Session, *, site_id: uuid.UUID) -> list[dict[str, Any]]:
+    rows = list(
+        db.scalars(
+            select(MoneyPage)
+            .where(MoneyPage.site_id == site_id)
+            .order_by(MoneyPage.raw_url)
+        ).all()
+    )
+    return [
+        {
+            "raw_url": r.raw_url,
+            "category": r.category,
+            "notes": r.notes,
+            "url_identity_id": str(r.url_identity_id) if r.url_identity_id else None,
+        }
+        for r in rows
+    ]
+
+
+def load_live_conversion_definitions(
+    db: Session, *, site_id: uuid.UUID
+) -> list[dict[str, Any]]:
+    cfg = latest_config_version(db, site_id=site_id)
+    if cfg is None:
+        return []
+    return list((cfg.snapshot_json or {}).get("conversion_definitions") or [])
+
+
+def resolve_save_prerequisites(
+    db: Session, *, site_id: uuid.UUID
+) -> tuple[int, uuid.UUID, int]:
+    """Resolve identity_rules_version + current GA4 binding for a config save.
+
+    Prefers the latest SiteConfigVersion pin; otherwise live binding + max
+    identity_rule_versions. Raises SiteConfigError when prerequisites are missing.
+    """
+    from app.models import IdentityRuleVersion
+
+    cfg = latest_config_version(db, site_id=site_id)
+    if cfg is not None:
+        return cfg.identity_rules_version, cfg.ga4_binding_id, cfg.ga4_binding_version
+
+    binding = db.scalar(
+        select(SiteGoogleBinding)
+        .where(
+            SiteGoogleBinding.site_id == site_id,
+            SiteGoogleBinding.valid_to.is_(None),
+        )
+        .order_by(SiteGoogleBinding.binding_version.desc())
+        .limit(1)
+    )
+    if binding is None:
+        raise SiteConfigError("Google binding required before saving site config")
+
+    rules_version = db.scalar(
+        select(func.coalesce(func.max(IdentityRuleVersion.version), 0)).where(
+            IdentityRuleVersion.site_id == site_id
+        )
+    )
+    if not rules_version:
+        raise SiteConfigError("Identity rules required before saving site config")
+
+    return int(rules_version), binding.id, binding.binding_version
+
+
+def save_partial_site_config(
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    business_profile: dict[str, Any] | None = None,
+    conversion_definitions: list[dict[str, Any]] | None = None,
+    money_pages: list[dict[str, Any]] | None = None,
+) -> SiteConfigVersion:
+    """Save one OpenAPI section while preserving the other live sections."""
+    identity_rules_version, ga4_binding_id, ga4_binding_version = (
+        resolve_save_prerequisites(db, site_id=site_id)
+    )
+    return save_site_config(
+        db,
+        site_id=site_id,
+        business_profile=(
+            business_profile
+            if business_profile is not None
+            else load_live_business_profile(db, site_id=site_id)
+        ),
+        conversion_definitions=(
+            conversion_definitions
+            if conversion_definitions is not None
+            else load_live_conversion_definitions(db, site_id=site_id)
+        ),
+        money_pages=(
+            money_pages
+            if money_pages is not None
+            else load_live_money_pages(db, site_id=site_id)
+        ),
+        identity_rules_version=identity_rules_version,
+        ga4_binding_id=ga4_binding_id,
+        ga4_binding_version=ga4_binding_version,
+    )
