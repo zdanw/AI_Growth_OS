@@ -17,6 +17,7 @@ from app.schemas.values import (
     PageValuesResponse,
 )
 from app.services import data_health, values_read
+from app.services.page_value import normalize_reason_codes
 
 router = APIRouter(prefix="/sites/{site_id}", tags=["values"])
 
@@ -71,7 +72,7 @@ def get_page_values(
             is_rankable=row.is_rankable,
             value_currency=row.value_currency,
             head_is_stale=head_is_stale,
-            reasons=[str(r) for r in (row.reasons or [])],
+            reasons=normalize_reason_codes(row.reasons),
         )
         for row, head_is_stale in pairs
     ]

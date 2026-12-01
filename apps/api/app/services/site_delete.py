@@ -36,8 +36,10 @@ def delete_site(
 
     now = datetime.now(timezone.utc)
 
-    # Serialize with sync/crawl workers that also lock the site row before
-    # acquiring job locks (see tasks_sync.lock_site_or_none).
+    # Serialize with sync workers that lock the site row before acquiring
+    # SyncJob locks (see tasks_sync.lock_site_or_none). Crawl currently only
+    # uses site_missing (no FOR UPDATE); running crawl still blocks delete via
+    # the status check below. Value recompute also locks site before queue.
     running_sync = db.scalar(
         select(SyncJob.id)
         .where(SyncJob.site_id == site_id, SyncJob.status == "running")

@@ -17,7 +17,7 @@ from app.services.page_value import (
     claim_manifest_on_head,
     recompute_page_values,
 )
-from app.workers.site_guard import site_missing
+from app.workers.site_guard import lock_site_or_none
 
 LEASE_SECONDS = 60
 BLOCKER_RETRY_SECONDS = 5
@@ -28,6 +28,17 @@ _LEASEABLE = frozenset({"pending", "leased", "processing"})
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _lock_value_queue(
+    db: Session, queue_id: uuid.UUID
+) -> ValueRecomputeQueue | None:
+    """``SELECT … FOR UPDATE`` a value_recompute_queue row."""
+    return db.scalar(
+        select(ValueRecomputeQueue)
+        .where(ValueRecomputeQueue.id == queue_id)
+        .with_for_update()
+    )
 
 
 def _backoff_seconds(attempt_count: int) -> int:
@@ -158,11 +169,14 @@ def process_value_recompute(
 ) -> dict[str, Any]:
     """Process a leased value recompute task through snapshot + head CAS."""
     ts = now or _now()
-    row = db.scalar(
-        select(ValueRecomputeQueue)
-        .where(ValueRecomputeQueue.id == queue_id)
-        .with_for_update()
-    )
+    # Peek site_id without holding the queue lock so we can take locks in
+    # site → queue order (matches delete_site / sync workers; avoids deadlock).
+    peek = db.get(ValueRecomputeQueue, queue_id)
+    if peek is None:
+        return {"status": "missing"}
+
+    site = lock_site_or_none(db, peek.site_id)
+    row = _lock_value_queue(db, queue_id)
     if row is None:
         return {"status": "missing"}
     if row.status == "done":
@@ -175,7 +189,7 @@ def process_value_recompute(
         return {"status": row.status, "noop": True}
 
     # Site deleted → no-op (do not recreate site / head).
-    if site_missing(db, row.site_id):
+    if site is None:
         row.status = "done"
         row.completed_at = ts
         row.updated_at = ts

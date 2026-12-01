@@ -617,6 +617,246 @@ def test_data_health_coverage_partial_failed_summary(
 
 
 @requires_postgres
+def test_page_values_reasons_string_codes_from_engine_recompute(
+    values_client: TestClient,
+    auth_headers: dict[str, str],
+):
+    """Engine snapshot reasons must surface as OpenAPI string codes via /page-values."""
+    from datetime import date, datetime, timezone
+    from decimal import Decimal
+
+    from app.models import (
+        Ga4ConversionDaily,
+        Ga4DefinitionDateStatus,
+        Site,
+        SiteGoogleBinding,
+        SiteValueHead,
+        SourceDateCoverage,
+    )
+    from app.services.page_value import recompute_page_values
+    from app.services.site_config import save_site_config
+    from app.services.url_identity import (
+        create_or_advance_identity_rules,
+        upsert_identity,
+    )
+    from app.services.url_relations import commit_relation_version
+
+    site_id = _create_site(values_client, auth_headers)
+    day = date(2026, 11, 20)
+    db = _app_db()
+    try:
+        site = db.get(Site, site_id)
+        assert site is not None
+        host = site.domain
+        rules = create_or_advance_identity_rules(
+            db,
+            site_id=site_id,
+            rules={
+                "preferred_host": host,
+                "strip_params": ["utm_source"],
+                "trailing_slash": "strip",
+            },
+            algorithm_version="norm-v1",
+        )
+        commit_relation_version(db, site_id=site_id)
+        binding = SiteGoogleBinding(
+            id=uuid.uuid4(),
+            site_id=site_id,
+            ga4_property_id="properties/222",
+            ga4_property_currency="USD",
+            ga4_property_timezone="UTC",
+            binding_version=1,
+        )
+        db.add(binding)
+        db.flush()
+        event_def_id = uuid.uuid4()
+        unique_def_id = uuid.uuid4()
+        cfg = save_site_config(
+            db,
+            site_id=site_id,
+            business_profile={"name": "Reasons"},
+            conversion_definitions=[
+                {
+                    "id": str(event_def_id),
+                    "name": "lead",
+                    "event_name": "generate_lead",
+                    "counting_mode": "event_count",
+                    "value_source": "fixed",
+                    "fixed_value": 10,
+                    "value_currency": "USD",
+                    "necessary": True,
+                    "effective_from": "2026-01-01",
+                    "effective_to": None,
+                },
+                {
+                    "id": str(unique_def_id),
+                    "name": "purchase",
+                    "event_name": "purchase",
+                    "counting_mode": "unique_conversion_id",
+                    "value_source": "event_param",
+                    "value_event_param": "value",
+                    "value_currency": "USD",
+                    "necessary": False,
+                    "effective_from": "2026-01-01",
+                    "effective_to": None,
+                },
+            ],
+            money_pages=[],
+            identity_rules_version=rules.version,
+            ga4_binding_id=binding.id,
+            ga4_binding_version=binding.binding_version,
+        )
+        identity = upsert_identity(
+            db,
+            site_id=site_id,
+            identity_rules_version=rules.version,
+            raw_url=f"https://{host}/",
+            rules=rules.rules_json,
+            algorithm_version=rules.normalization_algorithm_version,
+        )
+        for source, dataset in (
+            ("gsc", "gsc_page"),
+            ("ga4", "ga4_landing_event"),
+        ):
+            db.add(
+                SourceDateCoverage(
+                    site_id=site_id,
+                    source=source,
+                    dataset=dataset,
+                    date=day,
+                    status="complete",
+                    coverage_generation=1,
+                    content_fingerprint=f"{source}-fp",
+                    sync_batch_id=uuid.uuid4(),
+                    ga4_binding_id=binding.id if source == "ga4" else None,
+                    ga4_binding_version=binding.binding_version
+                    if source == "ga4"
+                    else None,
+                )
+            )
+        for def_id, mode in (
+            (event_def_id, "event_count"),
+            (unique_def_id, "unique_conversion_id"),
+        ):
+            db.add(
+                Ga4DefinitionDateStatus(
+                    id=uuid.uuid4(),
+                    site_id=site_id,
+                    date=day,
+                    conversion_definition_id=def_id,
+                    config_version=cfg.version,
+                    requested_counting_mode=mode,
+                    status="complete",
+                    aggregate_count_capability="ready",
+                    event_level_unique_capability="ready",
+                    evaluated_at=datetime.now(timezone.utc),
+                    reason=None,
+                )
+            )
+        db.add(
+            Ga4ConversionDaily(
+                id=uuid.uuid4(),
+                site_id=site_id,
+                date=day,
+                raw_path="/",
+                channel_group="Organic Search",
+                event_name="generate_lead",
+                url_identity_id=identity.id,
+                conversion_definition_id=event_def_id,
+                config_version=cfg.version,
+                event_count=1,
+                realized_value_component=Decimal("40"),
+                source_currency="EUR",
+                unique_dedupe_claimed=False,
+                aggregation_only=True,
+                row_result_status="currency_mismatch",
+                aggregate_count_capability="ready",
+                event_level_unique_capability="ready",
+                reasons=[{"code": "currency_mismatch"}],
+                attribution_revision=0,
+            )
+        )
+        db.flush()
+        snap = recompute_page_values(
+            db,
+            site_id=site_id,
+            channel="organic",
+            window_days=1,
+            end_date=day,
+        )
+        db.add(
+            SiteValueHead(
+                site_id=site_id,
+                channel="organic",
+                window_days=1,
+                current_snapshot_id=snap.id,
+                is_stale=False,
+                stale_reason=None,
+                expected_definition_revisions={},
+                expected_input_manifest=snap.input_manifest,
+                expected_input_fingerprint=snap.input_fingerprint,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    response = values_client.get(
+        f"/api/v1/sites/{site_id}/page-values",
+        headers=auth_headers,
+        params={"channel": "organic", "window_days": 1, "only_rankable": "false"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["rows"], body
+    mismatch_rows = [
+        r for r in body["rows"] if "currency_mismatch" in (r.get("reasons") or [])
+    ]
+    assert mismatch_rows, body["rows"]
+    for row in body["rows"]:
+        assert isinstance(row["reasons"], list)
+        assert all(isinstance(code, str) for code in row["reasons"])
+        assert all(not code.startswith("{") for code in row["reasons"])
+
+
+@requires_postgres
+def test_page_values_normalizes_legacy_dict_reasons(
+    values_client: TestClient,
+    auth_headers: dict[str, str],
+):
+    site_id = _create_site(values_client, auth_headers)
+    db = _app_db()
+    try:
+        _seed_value_graph(
+            db,
+            site_id=site_id,
+            is_stale=False,
+            window_days=28,
+            rows=[
+                {
+                    "path": "/",
+                    "value": Decimal("10.0000"),
+                    "status": "partial",
+                    "is_rankable": False,
+                    "reasons": [{"code": "currency_mismatch", "date": "2026-11-20"}],
+                }
+            ],
+        )
+    finally:
+        db.close()
+
+    response = values_client.get(
+        f"/api/v1/sites/{site_id}/page-values",
+        headers=auth_headers,
+        params={"channel": "organic", "window_days": 28, "only_rankable": "false"},
+    )
+    assert response.status_code == 200, response.text
+    rows = response.json()["rows"]
+    assert len(rows) == 1
+    assert rows[0]["reasons"] == ["currency_mismatch"]
+
+
+@requires_postgres
 def test_values_site_not_found(
     values_client: TestClient, auth_headers: dict[str, str]
 ):

@@ -286,6 +286,18 @@ def _complete_defs_for_day(db: Session, day: date) -> None:
 # --- Pure helpers ---
 
 
+def test_normalize_reason_codes_dict_and_str():
+    from app.services.page_value import normalize_reason_codes
+
+    assert normalize_reason_codes(
+        [{"code": "currency_mismatch", "date": "2026-11-20"}, "partial", {"x": 1}]
+    ) == ["currency_mismatch", "partial"]
+    assert normalize_reason_codes(["currency_mismatch", "currency_mismatch"]) == [
+        "currency_mismatch"
+    ]
+    assert normalize_reason_codes(None) == []
+
+
 def test_fingerprint_stable_and_includes_calculation_version():
     from app.services.page_value import CALCULATION_VERSION, fingerprint_manifest
 
@@ -815,6 +827,8 @@ def test_currency_mismatch_page_partial(db: Session):
     assert row is not None
     assert row.landing_page_realized_value_status == "partial"
     assert row.is_rankable is False
+    assert row.reasons == ["currency_mismatch"]
+    assert all(isinstance(r, str) for r in row.reasons)
 
 
 @requires_postgres

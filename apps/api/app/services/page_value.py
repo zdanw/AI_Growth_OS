@@ -77,6 +77,26 @@ def fingerprint_manifest(manifest: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def normalize_reason_codes(reasons: list[Any] | None) -> list[str]:
+    """OpenAPI ``reasons: string[]`` — dict → ``code``, plain str kept; dedupe."""
+    out: list[str] = []
+    for r in reasons or []:
+        if isinstance(r, str):
+            code = r
+        elif isinstance(r, dict) and r.get("code") is not None:
+            code = str(r["code"])
+        else:
+            continue
+        if code not in out:
+            out.append(code)
+    return out
+
+
+def _append_reason_code(reasons: list[str], code: str) -> None:
+    if code not in reasons:
+        reasons.append(code)
+
+
 def _canonicalize(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(k): _canonicalize(value[k]) for k in sorted(value, key=str)}
@@ -552,7 +572,7 @@ class _PageAgg:
     known_amount: Decimal
     partial_amount: Decimal
     day_statuses: list[str]
-    reasons: list[Any]
+    reasons: list[str]
     currency_mismatch: bool
     value_currency: str
     days_rankable: list[bool]
@@ -667,7 +687,7 @@ def recompute_page_values(
 
     # Definition completeness only (no currency) — currency is per-page.
     site_day_def_status: dict[date, str] = {}
-    site_day_reasons: dict[date, list[Any]] = {}
+    site_day_reasons: dict[date, list[str]] = {}
     for day in days:
         applicable = applicable_definitions_for_day(pinned.definitions, day)
         by_def: dict[uuid.UUID, Ga4DefinitionDateStatus | None] = {
@@ -684,15 +704,11 @@ def recompute_page_values(
         if not any_applicable:
             st = STATUS_UNKNOWN
         site_day_def_status[day] = st
-        reasons: list[Any] = []
+        reasons: list[str] = []
         if st == STATUS_FAILED:
-            reasons.append(
-                {"code": "necessary_definition_failed", "date": day.isoformat()}
-            )
+            _append_reason_code(reasons, "necessary_definition_failed")
         if st == STATUS_PARTIAL and any(v is None for v in by_def.values()):
-            reasons.append(
-                {"code": "missing_definition_date_status", "date": day.isoformat()}
-            )
+            _append_reason_code(reasons, "missing_definition_date_status")
         site_day_reasons[day] = reasons
 
     row_identity: dict[uuid.UUID, uuid.UUID] = {}
@@ -747,13 +763,7 @@ def recompute_page_values(
                     continue
                 if _is_currency_mismatch(r, value_currency=agg.value_currency):
                     agg.partial_amount += Decimal(amount)
-                    agg.reasons.append(
-                        {
-                            "code": "currency_mismatch",
-                            "date": day.isoformat(),
-                            "raw_path": r.raw_path,
-                        }
-                    )
+                    _append_reason_code(agg.reasons, "currency_mismatch")
                     continue
                 if r.row_result_status == STATUS_KNOWN:
                     day_known += Decimal(amount)
@@ -765,8 +775,7 @@ def recompute_page_values(
                 agg.known_amount += day_known
 
             for reason in site_day_reasons[day]:
-                if reason not in agg.reasons:
-                    agg.reasons.append(reason)
+                _append_reason_code(agg.reasons, reason)
 
     snapshot_hash = content_fingerprint(
         {
@@ -840,7 +849,7 @@ def recompute_page_values(
                 data_completeness=agg.data_completeness,
                 is_rankable=is_rankable,
                 value_currency=agg.value_currency,
-                reasons=agg.reasons,
+                reasons=normalize_reason_codes(agg.reasons),
             )
         )
     db.flush()
@@ -936,6 +945,7 @@ __all__ = [
     "claim_manifest_on_head",
     "definition_revisions_vector",
     "fingerprint_manifest",
+    "normalize_reason_codes",
     "page_day_status",
     "recompute_page_values",
     "resolve_pinned_inputs",

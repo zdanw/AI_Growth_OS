@@ -405,7 +405,7 @@ def test_value_worker_noop_when_site_missing(db: Session, monkeypatch):
     db.add(row)
     db.flush()
 
-    monkeypatch.setattr(tasks_value, "site_missing", lambda _db, _sid: True)
+    monkeypatch.setattr(tasks_value, "lock_site_or_none", lambda _db, _sid: None)
 
     result = process_value_recompute(
         db, queue_id=row.id, lease_token="tok", owner="worker-test"
@@ -414,6 +414,64 @@ def test_value_worker_noop_when_site_missing(db: Session, monkeypatch):
     db.refresh(row)
     assert row.status == "done"
     assert row.last_error == "site_deleted"
+
+
+@requires_postgres
+def test_value_worker_locks_site_before_queue(db: Session, monkeypatch):
+    """Regression: site → queue lock order (matches delete_site / sync)."""
+    from app.models import Site, ValueRecomputeQueue
+    from app.workers import tasks_value
+    from app.workers.site_guard import lock_site_or_none as real_lock_site
+    from app.workers.tasks_value import process_value_recompute
+
+    site = Site(
+        id=uuid.uuid4(),
+        name="Lock Order",
+        domain=f"lock-{uuid.uuid4().hex[:8]}.example",
+        timezone="UTC",
+        currency="USD",
+        allowed_hosts=["example.com"],
+    )
+    db.add(site)
+    db.flush()
+    row = ValueRecomputeQueue(
+        id=uuid.uuid4(),
+        site_id=site.id,
+        channel="organic",
+        window_days=28,
+        reason_codes=["test"],
+        trigger_refs=[{"k": "v"}],
+        merge_key=f"{site.id}:organic:28",
+        payload_version=1,
+        status="leased",
+        lease_token="tok",
+        lease_owner="worker-test",
+        lease_until=datetime.now(timezone.utc),
+    )
+    db.add(row)
+    db.flush()
+
+    order: list[str] = []
+    real_queue_lock = tasks_value._lock_value_queue
+
+    def tracking_site(sess, site_id):
+        order.append("site")
+        return real_lock_site(sess, site_id)
+
+    def tracking_queue(sess, queue_id):
+        order.append("queue")
+        return real_queue_lock(sess, queue_id)
+
+    monkeypatch.setattr(tasks_value, "lock_site_or_none", tracking_site)
+    monkeypatch.setattr(tasks_value, "_lock_value_queue", tracking_queue)
+
+    result = process_value_recompute(
+        db, queue_id=row.id, lease_token="tok", owner="worker-test"
+    )
+    assert "site" in order and "queue" in order
+    assert order.index("site") < order.index("queue")
+    # Without SiteValueHead the worker fails after locks; order already asserted.
+    assert result["status"] in {"failed", "done", "wait_blockers"}
 
 
 @requires_postgres
