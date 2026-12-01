@@ -2,14 +2,15 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
 import type { Site } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
 import { siteQueryCache } from "../lib/siteQueryCache";
-
-const SITE_KEY = "wi_selected_site_id";
+import { SITE_STORAGE_KEY } from "./siteStorage";
 
 type SiteContextValue = {
   siteId: string | null;
@@ -20,10 +21,20 @@ type SiteContextValue = {
 const SiteContext = createContext<SiteContextValue | null>(null);
 
 export function SiteProvider({ children }: { children: ReactNode }) {
+  const { token } = useAuth();
   const [site, setSiteState] = useState<Site | null>(null);
   const [siteId, setSiteId] = useState<string | null>(
-    () => localStorage.getItem(SITE_KEY),
+    () => localStorage.getItem(SITE_STORAGE_KEY),
   );
+
+  // Auth logout clears storage + cache; reset React site selection too.
+  useEffect(() => {
+    if (!token) {
+      setSiteState(null);
+      setSiteId(null);
+      localStorage.removeItem(SITE_STORAGE_KEY);
+    }
+  }, [token]);
 
   const setSite = useCallback((next: Site | null) => {
     setSiteState(next);
@@ -34,9 +45,9 @@ export function SiteProvider({ children }: { children: ReactNode }) {
         siteQueryCache.invalidateSite(prev);
       }
       if (nextId) {
-        localStorage.setItem(SITE_KEY, nextId);
+        localStorage.setItem(SITE_STORAGE_KEY, nextId);
       } else {
-        localStorage.removeItem(SITE_KEY);
+        localStorage.removeItem(SITE_STORAGE_KEY);
       }
       return nextId;
     });

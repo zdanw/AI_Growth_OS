@@ -7,6 +7,8 @@ import {
   type ReactNode,
 } from "react";
 import { apiFetch } from "../api/client";
+import { siteQueryCache } from "../lib/siteQueryCache";
+import { SITE_STORAGE_KEY } from "../site/siteStorage";
 
 const TOKEN_KEY = "wi_access_token";
 
@@ -27,7 +29,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [email, setEmail] = useState<string | null>(null);
 
   const logout = useCallback(() => {
+    // Drop in-memory site-scoped query results so the next session cannot see them.
+    siteQueryCache.clear();
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(SITE_STORAGE_KEY);
     setToken(null);
     setEmail(null);
   }, []);

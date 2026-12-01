@@ -24,6 +24,17 @@ export function useCachedQuery<T>(
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [tick, setTick] = useState(0);
+  const [seenKey, setSeenKey] = useState(key);
+
+  // Key change must reset component state synchronously (render phase).
+  // Otherwise tables keep rendering the previous site's rows until the effect runs.
+  if (key !== seenKey) {
+    setSeenKey(key);
+    const cached = key ? siteQueryCache.get<T>(key) : undefined;
+    setData(cached ?? null);
+    setError(null);
+    setLoading(Boolean(key && path && token && cached === undefined));
+  }
 
   useEffect(() => {
     if (!key || !path || !token) {
@@ -42,6 +53,8 @@ export function useCachedQuery<T>(
     }
 
     const controller = new AbortController();
+    // Miss: clear stale rows before the network round-trip completes.
+    setData(null);
     setLoading(true);
     setError(null);
     apiFetch<T>(path, { token, signal: controller.signal })
