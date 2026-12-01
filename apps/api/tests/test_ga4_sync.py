@@ -1163,3 +1163,249 @@ def test_old_recompute_worker_cannot_clear_newer_stale_head(db: Session):
     assert cleared_ok is True
     db.refresh(head)
     assert head.is_stale is False
+
+
+@requires_postgres
+def test_winner_move_clears_old_lp_conversion_daily(db: Session):
+    """Same unique reattributed A→B leaves only B with known contribution."""
+    from app.models import Ga4ConversionDaily
+    from app.services.dedupe_attribution import (
+        attribute_raw_events,
+        write_conversion_daily_from_attribution,
+    )
+
+    site = db.info["site"]
+    binding = db.info["binding"]
+    cfg = db.info["config"]
+    def_id = db.info["unique_def_id"]
+    channel = "Organic Search"
+    r_a = _add_raw(
+        db,
+        path="/a",
+        channel=channel,
+        event_name="purchase",
+        def_id=def_id,
+        config_version=cfg.version,
+        binding_id=binding.id,
+        key_name="transaction_id",
+        key_value="TX-MOVE",
+        observed_at=datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc),
+    )
+    first = attribute_raw_events(
+        db,
+        site_id=site.id,
+        conversion_definition_id=def_id,
+        config_version=cfg.version,
+        event_name="purchase",
+        raw_events=[r_a],
+    )
+    write_conversion_daily_from_attribution(
+        db,
+        site_id=site.id,
+        day=DAY,
+        conversion_definition_id=def_id,
+        config_version=cfg.version,
+        event_name="purchase",
+        attribution_revision=first["revision"],
+        aggregate_cap="ready",
+        unique_cap="ready",
+    )
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Ga4ConversionDaily).where(
+                Ga4ConversionDaily.conversion_definition_id == def_id,
+                Ga4ConversionDaily.raw_path == "/a",
+                Ga4ConversionDaily.row_result_status == "known",
+            )
+        )
+        == 1
+    )
+
+    # Earlier observation on /b wins; /a must be cleared from conversion_daily.
+    r_b = _add_raw(
+        db,
+        path="/b",
+        channel=channel,
+        event_name="purchase",
+        def_id=def_id,
+        config_version=cfg.version,
+        binding_id=binding.id,
+        key_name="transaction_id",
+        key_value="TX-MOVE",
+        observed_at=datetime(2026, 11, 15, 9, 0, tzinfo=timezone.utc),
+    )
+    second = attribute_raw_events(
+        db,
+        site_id=site.id,
+        conversion_definition_id=def_id,
+        config_version=cfg.version,
+        event_name="purchase",
+        raw_events=[r_b, r_a],
+    )
+    rows = write_conversion_daily_from_attribution(
+        db,
+        site_id=site.id,
+        day=DAY,
+        conversion_definition_id=def_id,
+        config_version=cfg.version,
+        event_name="purchase",
+        attribution_revision=second["revision"],
+        aggregate_cap="ready",
+        unique_cap="ready",
+    )
+    assert sum(r.event_count for r in rows) == 1
+    assert [r.raw_path for r in rows] == ["/b"]
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Ga4ConversionDaily).where(
+                Ga4ConversionDaily.conversion_definition_id == def_id,
+                Ga4ConversionDaily.date == DAY,
+            )
+        )
+        == 1
+    )
+    only = db.scalar(
+        select(Ga4ConversionDaily).where(
+            Ga4ConversionDaily.conversion_definition_id == def_id,
+            Ga4ConversionDaily.date == DAY,
+        )
+    )
+    assert only is not None
+    assert only.raw_path == "/b"
+    assert only.row_result_status == "known"
+    assert only.unique_dedupe_claimed is True
+
+
+@requires_postgres
+def test_source_failed_sets_definition_date_status_failed(db: Session):
+    from app.models import Ga4DefinitionDateStatus
+    from app.services.dedupe_attribution import evaluate_definitions_for_day
+
+    cfg = db.info["config"]
+    rows = evaluate_definitions_for_day(
+        db,
+        site_id=db.info["site"].id,
+        day=DAY,
+        config_version=cfg.version,
+        definitions=cfg.snapshot_json["conversion_definitions"],
+        quality_flags={},  # no quality.failed — source status alone must map
+        source_status="failed",
+        unique_five_ready=True,
+    )
+    assert rows
+    assert all(r.status == "failed" for r in rows)
+    assert all(r.reason == "source_failed" for r in rows)
+    stored = list(
+        db.scalars(
+            select(Ga4DefinitionDateStatus).where(
+                Ga4DefinitionDateStatus.site_id == db.info["site"].id,
+                Ga4DefinitionDateStatus.date == DAY,
+            )
+        )
+    )
+    assert len(stored) == 2
+    assert {s.status for s in stored} == {"failed"}
+
+
+@requires_postgres
+def test_revoke_winner_sets_unresolved_and_enqueues_outbox(db: Session):
+    from app.models import (
+        Ga4AttributionRevision,
+        Ga4ConversionDaily,
+        Ga4DedupeAttribution,
+        Ga4RecomputeOutbox,
+    )
+    from app.services.dedupe_attribution import (
+        attribute_raw_events,
+        revoke_attribution,
+        write_conversion_daily_from_attribution,
+    )
+
+    site = db.info["site"]
+    binding = db.info["binding"]
+    cfg = db.info["config"]
+    def_id = db.info["unique_def_id"]
+    raw = _add_raw(
+        db,
+        path="/a",
+        channel="Organic Search",
+        event_name="purchase",
+        def_id=def_id,
+        config_version=cfg.version,
+        binding_id=binding.id,
+        key_name="transaction_id",
+        key_value="TX-REV",
+    )
+    first = attribute_raw_events(
+        db,
+        site_id=site.id,
+        conversion_definition_id=def_id,
+        config_version=cfg.version,
+        event_name="purchase",
+        raw_events=[raw],
+    )
+    write_conversion_daily_from_attribution(
+        db,
+        site_id=site.id,
+        day=DAY,
+        conversion_definition_id=def_id,
+        config_version=cfg.version,
+        event_name="purchase",
+        attribution_revision=first["revision"],
+        aggregate_cap="ready",
+        unique_cap="ready",
+    )
+    rev_before = db.get(Ga4AttributionRevision, (site.id, def_id, cfg.version))
+    assert rev_before is not None
+    before = int(rev_before.revision)
+
+    revoked = revoke_attribution(
+        db,
+        site_id=site.id,
+        conversion_definition_id=def_id,
+        config_version=cfg.version,
+        event_name="purchase",
+        dedupe_key_name="transaction_id",
+        dedupe_key_value="TX-REV",
+        reason="revoked",
+    )
+    assert revoked["status"] == "unresolved"
+    assert revoked["outbox_id"] is not None
+    assert int(revoked["revision"]) == before + 1
+
+    attr = db.scalar(
+        select(Ga4DedupeAttribution).where(
+            Ga4DedupeAttribution.dedupe_key_value == "TX-REV"
+        )
+    )
+    assert attr is not None
+    assert attr.status == "unresolved"
+    assert attr.winner_raw_event_id is None
+    assert attr.conflict_reason == "revoked"
+
+    outbox = db.get(Ga4RecomputeOutbox, revoked["outbox_id"])
+    assert outbox is not None
+    assert outbox.status == "pending"
+
+    # Rematerialize: unresolved has no winners → no known unique contribution.
+    rows = write_conversion_daily_from_attribution(
+        db,
+        site_id=site.id,
+        day=DAY,
+        conversion_definition_id=def_id,
+        config_version=cfg.version,
+        event_name="purchase",
+        attribution_revision=revoked["revision"],
+        aggregate_cap="ready",
+        unique_cap="ready",
+    )
+    assert rows == []
+    assert (
+        db.scalar(
+            select(func.count()).select_from(Ga4ConversionDaily).where(
+                Ga4ConversionDaily.conversion_definition_id == def_id,
+                Ga4ConversionDaily.date == DAY,
+            )
+        )
+        == 0
+    )

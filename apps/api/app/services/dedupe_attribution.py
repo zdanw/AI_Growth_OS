@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -89,10 +89,13 @@ def resolve_definition_day_status(
     counting_mode: str,
     aggregate_cap: str,
     unique_cap: str,
-    source_complete: bool,
+    source_status: str,
     scope_complete: bool | None,
 ) -> str:
     """Compatibility matrix → definition_date_status.status."""
+    if source_status == "failed":
+        return "failed"
+    source_complete = source_status == "complete"
     if aggregate_cap == CAP_UNKNOWN or unique_cap == CAP_UNKNOWN:
         return "partial" if source_complete else "failed"
     if not source_complete:
@@ -335,6 +338,8 @@ def mark_ga4_outbox_done(
         raise AttributionError(f"Unknown outbox {outbox_id}")
     if outbox.status == OUTBOX_DONE:
         return outbox
+    if outbox.status == OUTBOX_SUPERSEDED:
+        raise AttributionError("cannot mark superseded outbox done")
     if expected_payload_version is not None and int(outbox.payload_version) != int(
         expected_payload_version
     ):
@@ -567,9 +572,98 @@ def attribute_raw_events(
     return {
         "winners": winners,
         "conflicts": conflicts,
+        "unresolved": 0,
         "revision": revision if revision_bumped else int(rev_row.revision),
         "outbox_id": outbox_id,
         "changed_dates": sorted(changed_dates),
+    }
+
+
+def revoke_attribution(
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    conversion_definition_id: uuid.UUID,
+    config_version: int,
+    event_name: str,
+    dedupe_key_name: str,
+    dedupe_key_value: str,
+    reason: str = "revoked",
+    channel: str = "organic",
+    window_days: int = 28,
+) -> dict[str, Any]:
+    """Revoke a winner → ``unresolved``; bump revision + GA4 outbox.
+
+    Unique contributions must not be treated as known while unresolved.
+    """
+    lock_attribution_revision(
+        db,
+        site_id=site_id,
+        conversion_definition_id=conversion_definition_id,
+        config_version=config_version,
+    )
+    existing = db.scalar(
+        select(Ga4DedupeAttribution)
+        .where(
+            Ga4DedupeAttribution.site_id == site_id,
+            Ga4DedupeAttribution.conversion_definition_id == conversion_definition_id,
+            Ga4DedupeAttribution.config_version == config_version,
+            Ga4DedupeAttribution.event_name == event_name,
+            Ga4DedupeAttribution.dedupe_key_name == dedupe_key_name,
+            Ga4DedupeAttribution.dedupe_key_value == dedupe_key_value,
+        )
+        .with_for_update()
+    )
+    if existing is None:
+        raise AttributionError(
+            f"No attribution row for key {dedupe_key_name}={dedupe_key_value!r}"
+        )
+    if existing.status == "unresolved" and existing.winner_raw_event_id is None:
+        return {
+            "status": "unresolved",
+            "revision": None,
+            "outbox_id": None,
+            "changed_dates": [],
+        }
+
+    old_date = existing.winner_date
+    existing.status = "unresolved"
+    existing.conflict_reason = reason
+    existing.winner_raw_event_id = None
+    existing.winner_date = None
+    existing.winner_raw_path = None
+    existing.winner_channel_group = None
+    existing.attribution_epoch = int(existing.attribution_epoch) + 1
+    existing.updated_at = datetime.now(timezone.utc)
+    db.flush()
+
+    if old_date is None:
+        raise AttributionError("cannot revoke attribution without a prior winner_date")
+    changed_dates = [old_date]
+
+    revision = bump_attribution_revision(
+        db,
+        site_id=site_id,
+        conversion_definition_id=conversion_definition_id,
+        config_version=config_version,
+    )
+    # Callers rewriting conversion_daily for affected days must clear known uniques.
+    outbox = enqueue_ga4_outbox(
+        db,
+        site_id=site_id,
+        conversion_definition_id=conversion_definition_id,
+        config_version=config_version,
+        affected_dates=changed_dates,
+        attribution_revision=revision,
+        channel=channel,
+        window_days=window_days,
+        reason_codes=["ga4_attribution_revoked"],
+    )
+    return {
+        "status": "unresolved",
+        "revision": revision,
+        "outbox_id": outbox.id,
+        "changed_dates": changed_dates,
     }
 
 
@@ -808,12 +902,14 @@ def evaluate_definitions_for_day(
     aggregate_cap, unique_cap = evaluate_quality_capabilities(
         quality_flags, unique_five_ready=unique_five_ready
     )
-    if timezone_mismatch:
-        source_complete = False
+    effective_source = source_status
+    reason_tz: str | None = None
+    if source_status == "failed":
+        effective_source = "failed"
+    elif timezone_mismatch:
+        # Timezone mismatch blocks complete but is not a hard source failure.
+        effective_source = "partial" if source_status == "complete" else source_status
         reason_tz = "timezone_mismatch"
-    else:
-        source_complete = source_status == "complete"
-        reason_tz = None
 
     out: list[Ga4DefinitionDateStatus] = []
     for d in definitions:
@@ -841,10 +937,12 @@ def evaluate_definitions_for_day(
             counting_mode=mode,
             aggregate_cap=aggregate_cap,
             unique_cap=unique_cap,
-            source_complete=source_complete,
+            source_status=effective_source,
             scope_complete=scope_ok,
         )
         reason = reason_tz
+        if status == "failed":
+            reason = reason or "source_failed"
         if status == "partial" and mode == MODE_UNIQUE and unique_cap != CAP_READY:
             reason = reason or "unique_unsupported"
         if status == "partial" and mode == MODE_UNIQUE and scope_ok is False:
@@ -877,7 +975,7 @@ def write_conversion_daily_from_attribution(
     aggregate_cap: str,
     unique_cap: str,
 ) -> list[Ga4ConversionDaily]:
-    """Materialize one conversion_daily row per winning LP for the day (unique mode)."""
+    """Materialize conversion_daily for current winners only; delete lost-LP ghosts."""
     winners = db.scalars(
         select(Ga4DedupeAttribution).where(
             Ga4DedupeAttribution.site_id == site_id,
@@ -893,6 +991,23 @@ def write_conversion_daily_from_attribution(
     for w in winners:
         key = (w.winner_raw_path or "", w.winner_channel_group or "")
         by_lp[key] = by_lp.get(key, 0) + 1
+
+    # Drop former winner LPs so reattribution cannot double-count.
+    existing_all = db.scalars(
+        select(Ga4ConversionDaily).where(
+            Ga4ConversionDaily.site_id == site_id,
+            Ga4ConversionDaily.date == day,
+            Ga4ConversionDaily.event_name == event_name,
+            Ga4ConversionDaily.conversion_definition_id == conversion_definition_id,
+            Ga4ConversionDaily.config_version == config_version,
+        )
+    ).all()
+    for row in existing_all:
+        if (row.raw_path, row.channel_group) not in by_lp:
+            db.execute(
+                delete(Ga4ConversionDaily).where(Ga4ConversionDaily.id == row.id)
+            )
+    db.flush()
 
     rows: list[Ga4ConversionDaily] = []
     for (path, channel_group), count in by_lp.items():
@@ -933,6 +1048,7 @@ def write_conversion_daily_from_attribution(
             existing.event_count = count
             existing.unique_dedupe_claimed = True
             existing.aggregation_only = False
+            existing.row_result_status = "known"
             existing.attribution_revision = attribution_revision
             existing.aggregate_count_capability = aggregate_cap
             existing.event_level_unique_capability = unique_cap
@@ -962,6 +1078,7 @@ __all__ = [
     "lock_attribution_revision",
     "mark_ga4_outbox_done",
     "resolve_definition_day_status",
+    "revoke_attribution",
     "scope_complete_for_day",
     "try_clear_lpv_head",
     "upsert_definition_date_status",
