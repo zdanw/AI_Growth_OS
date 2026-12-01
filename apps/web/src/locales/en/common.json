@@ -83,7 +83,18 @@
     "startOauth": "Start OAuth",
     "disconnect": "Disconnect",
     "authorizeUrl": "Authorize URL:",
-    "disconnected": "Disconnected local Google tokens."
+    "disconnected": "Disconnected local Google tokens.",
+    "oauthConnected": "Google authorization completed.",
+    "oauthFailed": "Google authorization failed ({{reason}}). Please retry.",
+    "selectGsc": "Select GSC site",
+    "selectGa4": "Select GA4 property",
+    "manualGsc": "GSC site URL (manual entry OK)",
+    "manualGa4": "GA4 property ID (manual entry OK)",
+    "chooseOption": "Choose…",
+    "noGoogleResources": "No GSC/GA4 resources for this Google account. Use an account with access, or enter IDs manually below.",
+    "saveBinding": "Save binding",
+    "bindingSaved": "Binding saved.",
+    "selectResourcesFirst": "Select at least a GSC site or GA4 property."
   },
   "businessProfile": {
     "title": "Business Profile",

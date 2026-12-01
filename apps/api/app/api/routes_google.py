@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,12 +15,15 @@ from app.models import Site, SiteGoogleBinding, User
 from app.schemas.google import (
     DisconnectResponse,
     GoogleBindingOut,
+    GoogleBindingUpdate,
+    GoogleResourcesOut,
     OAuthStartResponse,
     RevokeResponse,
 )
-from app.services import google_oauth
+from app.services import google_binding, google_oauth
 
 router = APIRouter(prefix="/sites/{site_id}/google", tags=["google"])
+fixed_router = APIRouter(prefix="/sites", tags=["google"])
 
 
 def _get_site_or_404(db: Session, site_id: uuid.UUID) -> Site:
@@ -27,6 +31,56 @@ def _get_site_or_404(db: Session, site_id: uuid.UUID) -> Site:
     if site is None:
         raise api_error("not_found", "Site not found", 404)
     return site
+
+
+def _oauth_error_reason(exc: HTTPException) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        err = detail.get("error")
+        if isinstance(err, dict) and err.get("code"):
+            return str(err["code"])
+    return "oauth_failed"
+
+
+@fixed_router.get("/oauth-callback-fixed")
+def oauth_callback_fixed(
+    db: Session = Depends(get_db),
+    code: str | None = Query(None),
+    state: str | None = Query(None),
+    error: str | None = Query(None),
+) -> RedirectResponse:
+    """Google browser redirect target — no JWT; site/user come from one-time state."""
+    if error:
+        return RedirectResponse(
+            google_oauth.build_frontend_oauth_return_url(
+                status="error", reason=error
+            ),
+            status_code=302,
+        )
+    if not code or not state:
+        return RedirectResponse(
+            google_oauth.build_frontend_oauth_return_url(
+                status="error", reason="missing_params"
+            ),
+            status_code=302,
+        )
+    try:
+        binding = google_oauth.complete_fixed_oauth_callback(
+            db, code=code, state=state
+        )
+    except HTTPException as exc:
+        return RedirectResponse(
+            google_oauth.build_frontend_oauth_return_url(
+                status="error", reason=_oauth_error_reason(exc)
+            ),
+            status_code=302,
+        )
+    return RedirectResponse(
+        google_oauth.build_frontend_oauth_return_url(
+            status="connected", site_id=binding.site_id
+        ),
+        status_code=302,
+    )
 
 
 @router.post("/oauth/start", response_model=OAuthStartResponse)
@@ -82,6 +136,35 @@ def get_binding(
     )
     if binding is None:
         raise api_error("not_found", "Google binding not found", 404)
+    return GoogleBindingOut.model_validate(binding)
+
+
+@router.get("/resources", response_model=GoogleResourcesOut)
+def list_resources(
+    site_id: uuid.UUID,
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> GoogleResourcesOut:
+    _get_site_or_404(db, site_id)
+    return GoogleResourcesOut.model_validate(
+        google_binding.list_google_resources(db, site_id=site_id)
+    )
+
+
+@router.put("/binding", response_model=GoogleBindingOut)
+def put_binding(
+    site_id: uuid.UUID,
+    body: GoogleBindingUpdate,
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> GoogleBindingOut:
+    _get_site_or_404(db, site_id)
+    binding = google_binding.update_google_binding(
+        db,
+        site_id=site_id,
+        gsc_site_url=body.gsc_site_url,
+        ga4_property_id=body.ga4_property_id,
+    )
     return GoogleBindingOut.model_validate(binding)
 
 

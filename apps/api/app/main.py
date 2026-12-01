@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from app.api.routes_auth import router as auth_router
 from app.api.routes_business import router as business_router
 from app.api.routes_crawl import router as crawl_router
+from app.api.routes_google import fixed_router as google_fixed_router
 from app.api.routes_google import router as google_router
 from app.api.routes_sites import router as sites_router
 from app.api.routes_sync import router as sync_router
@@ -50,6 +51,8 @@ def health() -> dict[str, str]:
 
 
 app.include_router(auth_router, prefix="/api/v1")
+# Fixed OAuth callback must register before /sites/{site_id} routes.
+app.include_router(google_fixed_router, prefix="/api/v1")
 app.include_router(sites_router, prefix="/api/v1")
 app.include_router(google_router, prefix="/api/v1")
 app.include_router(business_router, prefix="/api/v1")

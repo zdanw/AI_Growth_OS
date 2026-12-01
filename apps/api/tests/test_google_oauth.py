@@ -74,6 +74,7 @@ def oauth_client(oauth_db_engine, monkeypatch):
     monkeypatch.setenv("GOOGLE_CLIENT_ID", CLIENT_ID)
     monkeypatch.setenv("GOOGLE_CLIENT_SECRET", CLIENT_SECRET)
     monkeypatch.setenv("GOOGLE_OAUTH_REDIRECT_URI", FIXED_REDIRECT)
+    monkeypatch.setenv("FRONTEND_BASE_URL", "http://localhost:5173")
     get_settings.cache_clear()
     reset_db_state()
 
@@ -187,6 +188,42 @@ def test_oauth_start_uses_fixed_redirect_and_one_time_state(
     assert qs["response_type"] == ["code"]
     assert "state" in qs
     assert "access_type" in qs and qs["access_type"] == ["offline"]
+
+
+@requires_postgres
+def test_fixed_callback_completes_without_bearer_and_redirects(
+    oauth_client: TestClient,
+    auth_headers: dict[str, str],
+    site_id: str,
+    monkeypatch,
+):
+    """Browser Google redirect has no JWT; fixed URI must finish OAuth via state."""
+    _mock_token_exchange(monkeypatch, refresh_token="refresh-fixed")
+
+    start = oauth_client.post(
+        f"/api/v1/sites/{site_id}/google/oauth/start",
+        headers=auth_headers,
+    )
+    assert start.status_code == 200
+    state = _parse_state(start.json()["authorize_url"])
+
+    response = oauth_client.get(
+        "/api/v1/sites/oauth-callback-fixed",
+        params={"code": "fixed-ok", "state": state},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    location = response.headers["location"]
+    assert "/data-sources" in location
+    assert "google_oauth=connected" in location
+    assert f"site_id={site_id}" in location
+
+    rows = _binding_rows(uuid.UUID(site_id))
+    assert len(rows) == 1
+    assert rows[0].binding_version == 1
+    cred = _credential(uuid.UUID(site_id))
+    assert cred is not None
+    assert cred.encrypted_refresh_token is not None
 
 
 @requires_postgres

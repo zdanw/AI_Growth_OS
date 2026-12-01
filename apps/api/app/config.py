@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Self
 
 from pydantic import model_validator
@@ -8,9 +9,20 @@ PLACEHOLDER_CREDENTIAL_ENCRYPT_KEY = "0" * 64
 PLACEHOLDER_JWT_SECRET = "dev-only-change-me"
 DEFAULT_ADMIN_SEED_PASSWORD = "admin"
 
+# Prefer apps/api/.env, then repo-root .env (README places the file at repo root).
+_CONFIG_DIR = Path(__file__).resolve().parent
+_ENV_CANDIDATES = (
+    _CONFIG_DIR.parent / ".env",  # apps/api/.env
+    _CONFIG_DIR.parents[2] / ".env",  # repo root /.env
+)
+_ENV_FILES = tuple(path for path in _ENV_CANDIDATES if path.is_file())
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=_ENV_FILES or ".env",
+        extra="ignore",
+    )
 
     app_env: str = "development"
     credential_encrypt_key: str = PLACEHOLDER_CREDENTIAL_ENCRYPT_KEY
@@ -24,6 +36,7 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: str = ""
     google_oauth_redirect_uri: str = ""
+    frontend_base_url: str = "http://localhost:5173"
 
     @model_validator(mode="after")
     def reject_placeholder_in_production(self) -> Self:

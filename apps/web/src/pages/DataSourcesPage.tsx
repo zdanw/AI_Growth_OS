@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { apiFetch, ApiError } from "../api/client";
 import { useCachedQuery } from "../api/hooks";
-import type { DataHealthResponse, GoogleBinding } from "../api/types";
+import type {
+  DataHealthResponse,
+  GoogleBinding,
+  GoogleResources,
+} from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { apiErrorMessage } from "../lib/apiErrorMessage";
 import { dataHealthCacheKey } from "../lib/cacheKeys";
@@ -13,9 +17,15 @@ export function DataSourcesPage() {
   const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId } = useSite();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [binding, setBinding] = useState<GoogleBinding | null>(null);
   const [bindingError, setBindingError] = useState<string | null>(null);
-  const [oauthUrl, setOauthUrl] = useState<string | null>(null);
+  const [bindingTick, setBindingTick] = useState(0);
+  const [resources, setResources] = useState<GoogleResources | null>(null);
+  const [resourcesError, setResourcesError] = useState<string | null>(null);
+  const [selectedGsc, setSelectedGsc] = useState("");
+  const [selectedGa4, setSelectedGa4] = useState("");
+  const [saving, setSaving] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
   const healthKey = siteId ? dataHealthCacheKey(siteId) : null;
@@ -23,8 +33,26 @@ export function DataSourcesPage() {
   const health = useCachedQuery<DataHealthResponse>(healthKey, healthPath, token);
 
   useEffect(() => {
+    const oauthStatus = searchParams.get("google_oauth");
+    if (!oauthStatus) return;
+    if (oauthStatus === "connected") {
+      setActionMsg(t("dataSources.oauthConnected"));
+      setBindingTick((n) => n + 1);
+    } else {
+      const reason = searchParams.get("reason") || "oauth_failed";
+      setActionMsg(t("dataSources.oauthFailed", { reason }));
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete("google_oauth");
+    next.delete("reason");
+    next.delete("site_id");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, t]);
+
+  useEffect(() => {
     if (!siteId || !token) {
       setBinding(null);
+      setResources(null);
       return;
     }
     let cancelled = false;
@@ -33,11 +61,14 @@ export function DataSourcesPage() {
         if (!cancelled) {
           setBinding(b);
           setBindingError(null);
+          setSelectedGsc(b.gsc_site_url ?? "");
+          setSelectedGa4(b.ga4_property_id ?? "");
         }
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         setBinding(null);
+        setResources(null);
         if (err instanceof ApiError && err.status === 404) {
           setBindingError(t("dataSources.noBinding"));
         } else {
@@ -47,7 +78,32 @@ export function DataSourcesPage() {
     return () => {
       cancelled = true;
     };
-  }, [siteId, token, t]);
+  }, [siteId, token, t, bindingTick]);
+
+  useEffect(() => {
+    if (!siteId || !token || !binding) {
+      setResources(null);
+      return;
+    }
+    let cancelled = false;
+    setResourcesError(null);
+    apiFetch<GoogleResources>(`/api/v1/sites/${siteId}/google/resources`, {
+      token,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setResources(res);
+        if (res.warnings?.length) {
+          setResourcesError(res.warnings.join(" | "));
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setResourcesError(apiErrorMessage(err, t));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [siteId, token, binding, t]);
 
   async function startOauth() {
     if (!siteId || !token) return;
@@ -57,7 +113,7 @@ export function DataSourcesPage() {
         `/api/v1/sites/${siteId}/google/oauth/start`,
         { method: "POST", token },
       );
-      setOauthUrl(res.authorize_url);
+      window.location.assign(res.authorize_url);
     } catch (err) {
       setActionMsg(apiErrorMessage(err, t));
     }
@@ -72,9 +128,42 @@ export function DataSourcesPage() {
         token,
       });
       setBinding(null);
+      setResources(null);
+      setSelectedGsc("");
+      setSelectedGa4("");
       setActionMsg(t("dataSources.disconnected"));
     } catch (err) {
       setActionMsg(apiErrorMessage(err, t));
+    }
+  }
+
+  async function saveBinding() {
+    if (!siteId || !token) return;
+    if (!selectedGsc && !selectedGa4) {
+      setActionMsg(t("dataSources.selectResourcesFirst"));
+      return;
+    }
+    setSaving(true);
+    setActionMsg(null);
+    try {
+      const body: {
+        gsc_site_url?: string;
+        ga4_property_id?: string;
+      } = {};
+      if (selectedGsc) body.gsc_site_url = selectedGsc;
+      if (selectedGa4) body.ga4_property_id = selectedGa4;
+      const updated = await apiFetch<GoogleBinding>(
+        `/api/v1/sites/${siteId}/google/binding`,
+        { method: "PUT", token, body },
+      );
+      setBinding(updated);
+      setSelectedGsc(updated.gsc_site_url ?? "");
+      setSelectedGa4(updated.ga4_property_id ?? "");
+      setActionMsg(t("dataSources.bindingSaved"));
+    } catch (err) {
+      setActionMsg(apiErrorMessage(err, t));
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -138,24 +227,92 @@ export function DataSourcesPage() {
             <div>
               {t("dataSources.bindingVersion")} {binding.binding_version}
             </div>
+
+            {resources &&
+            resources.gsc_sites.length === 0 &&
+            resources.ga4_properties.length === 0 &&
+            !resourcesError ? (
+              <p className="muted">{t("dataSources.noGoogleResources")}</p>
+            ) : null}
+
+            {(resources?.gsc_sites.length ?? 0) > 0 ? (
+              <label className="stack">
+                <span>{t("dataSources.selectGsc")}</span>
+                <select
+                  value={selectedGsc}
+                  onChange={(e) => setSelectedGsc(e.target.value)}
+                >
+                  <option value="">{t("dataSources.chooseOption")}</option>
+                  {resources?.gsc_sites.map((s) => (
+                    <option key={s.site_url} value={s.site_url}>
+                      {s.site_url}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+
+            <label className="stack">
+              <span>{t("dataSources.manualGsc")}</span>
+              <input
+                value={selectedGsc}
+                onChange={(e) => setSelectedGsc(e.target.value.trim())}
+                placeholder="sc-domain:bebcare.com 或 https://bebcare.com/"
+              />
+            </label>
+
+            {(resources?.ga4_properties.length ?? 0) > 0 ? (
+              <label className="stack">
+                <span>{t("dataSources.selectGa4")}</span>
+                <select
+                  value={selectedGa4}
+                  onChange={(e) => setSelectedGa4(e.target.value)}
+                >
+                  <option value="">{t("dataSources.chooseOption")}</option>
+                  {resources?.ga4_properties.map((p) => (
+                    <option key={p.property_id} value={p.property_id}>
+                      {p.account_display_name
+                        ? `${p.account_display_name} / ${p.display_name}`
+                        : p.display_name}{" "}
+                      ({p.property_id})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+
+            <label className="stack">
+              <span>{t("dataSources.manualGa4")}</span>
+              <input
+                value={selectedGa4}
+                onChange={(e) => setSelectedGa4(e.target.value.trim())}
+                placeholder="properties/123456789"
+              />
+            </label>
+
+            {resourcesError ? <p className="error">{resourcesError}</p> : null}
+
+            <button
+              type="button"
+              onClick={() => void saveBinding()}
+              disabled={saving}
+            >
+              {saving ? t("common.loading") : t("dataSources.saveBinding")}
+            </button>
           </div>
         ) : null}
         <div className="row">
           <button type="button" onClick={() => void startOauth()}>
             {t("dataSources.startOauth")}
           </button>
-          <button type="button" className="secondary" onClick={() => void disconnect()}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => void disconnect()}
+          >
             {t("dataSources.disconnect")}
           </button>
         </div>
-        {oauthUrl ? (
-          <p>
-            {t("dataSources.authorizeUrl")}{" "}
-            <a href={oauthUrl} target="_blank" rel="noreferrer">
-              {oauthUrl}
-            </a>
-          </p>
-        ) : null}
         {actionMsg ? <p className="muted">{actionMsg}</p> : null}
       </section>
     </div>

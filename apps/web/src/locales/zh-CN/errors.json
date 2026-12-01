@@ -4,6 +4,7 @@
   "not_found": "未找到请求的资源。",
   "conflict": "与现有数据冲突。",
   "validation_error": "请求参数无效。",
+  "google_api_error": "Google API 调用失败。",
   "head_stale": "价值 head 已过期，请等待重算完成。",
   "site_busy": "站点正忙，请稍后重试。",
   "oauth_state_invalid": "OAuth 状态无效或已使用。",

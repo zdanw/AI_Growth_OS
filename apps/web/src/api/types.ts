@@ -42,6 +42,16 @@ export type GoogleBinding = {
   valid_to: string | null;
 };
 
+export type GoogleResources = {
+  gsc_sites: Array<{ site_url: string; permission_level: string }>;
+  ga4_properties: Array<{
+    property_id: string;
+    display_name: string;
+    account_display_name: string;
+  }>;
+  warnings?: string[];
+};
+
 export type SyncJob = {
   id: string;
   site_id: string;

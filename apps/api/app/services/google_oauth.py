@@ -182,40 +182,20 @@ def _upsert_credentials(
     return cred
 
 
-def complete_oauth_callback(
+def _state_expired(expires_at: datetime) -> bool:
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at < datetime.now(timezone.utc)
+
+
+def _finish_oauth_after_state(
     db: Session,
     *,
     site: Site,
-    user: User,
     code: str,
-    state: str,
 ) -> SiteGoogleBinding:
+    """Exchange code and persist credentials. State must already be committed consumed."""
     settings = get_settings()
-    _require_google_settings(settings)
-
-    # Consume state first (GETDEL). Never leave reusable state after this point.
-    consumed = getdel_oauth_state(db, state)
-    if consumed is None:
-        db.rollback()
-        raise api_error("oauth_state_invalid", "OAuth state is invalid or reused", 400)
-
-    invalid = False
-    if consumed.site_id != site.id or consumed.user_id != user.id:
-        invalid = True
-    else:
-        expires_at = consumed.expires_at
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if expires_at < datetime.now(timezone.utc):
-            invalid = True
-
-    if invalid:
-        db.commit()
-        raise api_error("oauth_state_invalid", "OAuth state is invalid or reused", 400)
-
-    # Persist consume before external exchange so failures cannot revive state.
-    db.commit()
-
     try:
         token_payload = exchange_code_for_tokens(
             code=code,
@@ -241,6 +221,82 @@ def complete_oauth_callback(
     db.commit()
     db.refresh(binding)
     return binding
+
+
+def complete_oauth_callback(
+    db: Session,
+    *,
+    site: Site,
+    user: User,
+    code: str,
+    state: str,
+) -> SiteGoogleBinding:
+    settings = get_settings()
+    _require_google_settings(settings)
+
+    # Consume state first (GETDEL). Never leave reusable state after this point.
+    consumed = getdel_oauth_state(db, state)
+    if consumed is None:
+        db.rollback()
+        raise api_error("oauth_state_invalid", "OAuth state is invalid or reused", 400)
+
+    invalid = (
+        consumed.site_id != site.id
+        or consumed.user_id != user.id
+        or _state_expired(consumed.expires_at)
+    )
+    if invalid:
+        db.commit()
+        raise api_error("oauth_state_invalid", "OAuth state is invalid or reused", 400)
+
+    # Persist consume before external exchange so failures cannot revive state.
+    db.commit()
+    return _finish_oauth_after_state(db, site=site, code=code)
+
+
+def complete_fixed_oauth_callback(
+    db: Session,
+    *,
+    code: str,
+    state: str,
+) -> SiteGoogleBinding:
+    """Browser redirect callback: resolve site/user from one-time state (no JWT)."""
+    settings = get_settings()
+    _require_google_settings(settings)
+
+    consumed = getdel_oauth_state(db, state)
+    if consumed is None:
+        db.rollback()
+        raise api_error("oauth_state_invalid", "OAuth state is invalid or reused", 400)
+
+    if _state_expired(consumed.expires_at):
+        db.commit()
+        raise api_error("oauth_state_invalid", "OAuth state is invalid or reused", 400)
+
+    site = db.get(Site, consumed.site_id)
+    user = db.get(User, consumed.user_id)
+    if site is None or user is None or not user.is_active:
+        db.commit()
+        raise api_error("oauth_state_invalid", "OAuth state is invalid or reused", 400)
+
+    db.commit()
+    return _finish_oauth_after_state(db, site=site, code=code)
+
+
+def build_frontend_oauth_return_url(
+    *,
+    status: str,
+    site_id: uuid.UUID | None = None,
+    reason: str | None = None,
+) -> str:
+    settings = get_settings()
+    base = settings.frontend_base_url.rstrip("/")
+    query: dict[str, str] = {"google_oauth": status}
+    if site_id is not None:
+        query["site_id"] = str(site_id)
+    if reason:
+        query["reason"] = reason
+    return f"{base}/data-sources?{urlencode(query)}"
 
 
 def clear_local_tokens(db: Session, site_id: uuid.UUID) -> GoogleCredential | None:

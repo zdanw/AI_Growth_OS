@@ -83,7 +83,18 @@
     "startOauth": "开始 OAuth",
     "disconnect": "断开连接",
     "authorizeUrl": "授权 URL：",
-    "disconnected": "已清除本地 Google 令牌。"
+    "disconnected": "已清除本地 Google 令牌。",
+    "oauthConnected": "Google 授权已完成。",
+    "oauthFailed": "Google 授权失败（{{reason}}）。请重试。",
+    "selectGsc": "选择 GSC 站点",
+    "selectGa4": "选择 GA4 属性",
+    "manualGsc": "GSC 站点 URL（可手动填写）",
+    "manualGa4": "GA4 Property ID（可手动填写）",
+    "chooseOption": "请选择…",
+    "noGoogleResources": "当前 Google 账号下未列出任何 GSC/GA4 资源。请确认用的是有权限的账号，或下方手动填写。",
+    "saveBinding": "保存绑定",
+    "bindingSaved": "绑定已保存。",
+    "selectResourcesFirst": "请至少选择 GSC 或 GA4 资源。"
   },
   "businessProfile": {
     "title": "业务资料",

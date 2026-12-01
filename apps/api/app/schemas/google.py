@@ -24,6 +24,28 @@ class GoogleBindingOut(BaseModel):
     valid_to: datetime | None
 
 
+class GscSiteResource(BaseModel):
+    site_url: str
+    permission_level: str = ""
+
+
+class Ga4PropertyResource(BaseModel):
+    property_id: str
+    display_name: str
+    account_display_name: str = ""
+
+
+class GoogleResourcesOut(BaseModel):
+    gsc_sites: list[GscSiteResource]
+    ga4_properties: list[Ga4PropertyResource]
+    warnings: list[str] = []
+
+
+class GoogleBindingUpdate(BaseModel):
+    gsc_site_url: str | None = None
+    ga4_property_id: str | None = None
+
+
 class DisconnectResponse(BaseModel):
     status: str
 

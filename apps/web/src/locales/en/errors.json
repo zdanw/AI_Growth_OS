@@ -4,6 +4,7 @@
   "not_found": "The requested resource was not found.",
   "conflict": "Conflicts with existing data.",
   "validation_error": "Invalid request parameters.",
+  "google_api_error": "Google API request failed.",
   "head_stale": "Value head is stale; wait for recompute to finish.",
   "site_busy": "Site is busy; try again shortly.",
   "oauth_state_invalid": "OAuth state is invalid or reused.",
