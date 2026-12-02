@@ -81,9 +81,24 @@
 
 清单见 `docs/qa/manual-google-checklist.md`（主榜相关已勾；Disconnect/Revoke/Crawl 等仍开放）。
 
+**真机第二轮（同日下午）：**
+
+| 项 | 结果 |
+| --- | --- |
+| 多站隔离 | 临时站 0 行 vs bebcare 30 行；删临时站后 bebcare 不变 |
+| 重复同步锁 | 第二次 GA4 **409**；第一次 **complete** |
+| currency_mismatch | EUR 定义 PUT **422**；真实页翻 EUR 后 **partial/掉榜**，恢复后回榜 |
+| DST | 回拨/跳变均映射同一日历日；跨 DST 28 日窗完整 |
+| 入队失败 503 | 停 Redis 后 **503** 且任务 **failed**（非 pending）；已恢复 Redis/Worker |
+| Revoke/Disconnect | `revoke_status=succeeded`；本地 token 清空；同步 **failed（无 refresh token）**；历史榜仍可查 |
+| Crawl | 链路至终态 **failed**，但本机 fake-IP DNS（`198.18.*`）被 SafeHttp `ssrf_blocked`，成功抓取待换网络 |
+
+**当前状态：** Google 清单 **A–E 全勾**；bebcare 已 Revoke，**需重新 OAuth** 才能再同步（历史 29 页 / 538 USD 仍可查）。
+
 **仍开放：**
 
-- 手工清单剩余项（Disconnect/Revoke、爬虫真机、DST、无 Worker 503、签字归档）。
+- Crawl 成功抓取（非 fake-IP 网络下重跑；禁止放宽 SSRF）。
+- bebcare 重新 OAuth（人工浏览器操作）。
 - 二期：AI Chat / Agent / SEO 诊断建议（不在第一阶段范围）。
 
 ## M0 — 设计冻结包（实现前强制）
@@ -1188,5 +1203,5 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 
 **Plan:** `docs/superpowers/plans/2026-11-30-data-foundation.md`
 
-**状态（2026-12-02）：** M0–M4 / T1–T17 已合入；联调收尾已合入；bebcare Dashboard 主榜已复验通过（30 / 555 USD）。剩余手工项或延期签字。  
+**状态（2026-12-02）：** M0–M4 / T1–T17 已合入；bebcare Dashboard 主榜已复验；手工 Google 清单 **A–E 全勾**。开放：Crawl 成功抓取（网络）、bebcare 重新 OAuth。  
 **正式延期/签字：** 若仍缺签字归档，使用 `docs/qa/manual-deferral-template.md`（禁止伪造签字）。

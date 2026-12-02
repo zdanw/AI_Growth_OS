@@ -6,8 +6,8 @@
 工作台固定五页：Dashboard · Pages · Data Sources · Business Profile · Sync Jobs（另含 Login 与 Sites），支持中英双语。
 
 **第一阶段进度（2026-12-02）：** M0–M4 / T1–T17 **已完成**（含 GSC/GA4 同步、LPV、五页工作台、验收夹具）；并已合入 Binding、双语、商用 UI、爬虫/定时同步/CI。  
-**联调收尾（同日已合入并复验）：** Identity 自动种子、domain 规范化、`event_count`→`conversion_daily` 物化；bebcare Dashboard **30** 可排名页 / **555 USD** — 见 [实施计划 · 实现进度](docs/superpowers/plans/2026-11-30-data-foundation.md#实现进度)。  
-开放项：[手工清单](docs/qa/manual-google-checklist.md) 剩余项（Disconnect/Revoke/Crawl 等）与签字归档。
+**联调收尾（同日已合入并复验）：** Identity 自动种子、domain 规范化、`event_count`→`conversion_daily` 物化；bebcare Dashboard **29–30** 可排名页 — 见 [实施计划 · 实现进度](docs/superpowers/plans/2026-11-30-data-foundation.md#实现进度)。  
+真机第二轮：[手工清单](docs/qa/manual-google-checklist.md) **A–E 全勾**（含 Revoke）。开放：Crawl 成功抓取（本机 fake-IP 阻塞）、bebcare **重新 OAuth**（Revoke 后需人工操作）。
 
 > 本阶段不做 AI Chat / Agent / SEO 诊断建议。产品边界见设计规格。
 

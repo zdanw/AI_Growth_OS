@@ -15,4 +15,4 @@
 | [2026-12-01-commercial-ui-redesign.md](plans/2026-12-01-commercial-ui-redesign.md) | **完成** |
 | [design-freeze/](design-freeze/) | **已冻结并用于实现** |
 
-主榜已复验（bebcare 30/555 USD）。开放：[manual-google-checklist.md](../qa/manual-google-checklist.md) 剩余项与签字；二期 AI/Agent 不在本期。
+主榜已复验；手工 Google 清单 A–E 全勾。开放：Crawl 成功抓取（fake-IP 网络）、bebcare 重新 OAuth；二期 AI/Agent 不在本期。
