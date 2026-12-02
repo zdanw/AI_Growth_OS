@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -38,12 +39,34 @@ def validate_currency(value: str) -> str:
     return code
 
 
+def normalize_hostname(value: str) -> str:
+    """Accept bare hosts or URLs; store hostname only (no scheme/path/port)."""
+    raw = value.strip().lower()
+    if not raw:
+        raise ValueError("hostname must not be empty")
+    candidate = raw if "://" in raw else f"https://{raw}"
+    host = urlsplit(candidate).hostname
+    if not host:
+        raise ValueError(f"invalid hostname: {value!r}")
+    return host.rstrip(".")
+
+
 class SiteCreate(BaseModel):
     name: str = Field(min_length=1)
     domain: str = Field(min_length=1)
     timezone: str = Field(min_length=1)
     currency: str = Field(min_length=3, max_length=3)
     allowed_hosts: list[str] = Field(default_factory=list)
+
+    @field_validator("domain")
+    @classmethod
+    def _check_domain(cls, value: str) -> str:
+        return normalize_hostname(value)
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _check_allowed_hosts(cls, value: list[str]) -> list[str]:
+        return [normalize_hostname(v) for v in value]
 
     @field_validator("timezone")
     @classmethod
@@ -62,6 +85,16 @@ class SiteUpdate(BaseModel):
     timezone: str | None = Field(default=None, min_length=1)
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     allowed_hosts: list[str] | None = None
+
+    @field_validator("domain")
+    @classmethod
+    def _check_domain(cls, value: str | None) -> str | None:
+        return None if value is None else normalize_hostname(value)
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _check_allowed_hosts(cls, value: list[str] | None) -> list[str] | None:
+        return None if value is None else [normalize_hostname(v) for v in value]
 
     @field_validator("timezone")
     @classmethod

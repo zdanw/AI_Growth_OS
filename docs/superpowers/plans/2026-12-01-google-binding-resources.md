@@ -28,3 +28,7 @@
 ## Task 3: Verify
 
 - pytest oauth + binding tests pass
+
+## 实现进度（2026-12-02 回填）
+
+**状态：完成。** `1aa3e94` finish Google OAuth callback and GA4/GSC binding selection；覆盖后端 list/put 与 Data Sources 前端选择。

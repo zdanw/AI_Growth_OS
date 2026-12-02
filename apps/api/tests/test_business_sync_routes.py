@@ -104,22 +104,12 @@ def _create_site(client: TestClient, headers: dict[str, str]) -> uuid.UUID:
     return uuid.UUID(resp.json()["id"])
 
 
-def _seed_prereqs(site_id: uuid.UUID) -> None:
+def _seed_binding(site_id: uuid.UUID) -> None:
+    """Google binding is the only manual prerequisite; identity rules auto-seed."""
     from app.models import SiteGoogleBinding
-    from app.services.url_identity import create_or_advance_identity_rules
 
     db = _app_db()
     try:
-        create_or_advance_identity_rules(
-            db,
-            site_id=site_id,
-            rules={
-                "preferred_host": "www.example.com",
-                "strip_params": ["utm_source"],
-                "trailing_slash": "strip",
-            },
-            algorithm_version="norm-v1",
-        )
         binding = SiteGoogleBinding(
             id=uuid.uuid4(),
             site_id=site_id,
@@ -205,15 +195,16 @@ def test_business_profile_get_put(client: TestClient, auth_headers: dict[str, st
     assert empty.status_code == 200
     assert empty.json()["profile_json"] == {}
 
-    # Without binding/rules, PUT must fail honestly.
+    # Without Google binding, PUT must fail honestly.
     blocked = client.put(
         f"/api/v1/sites/{site_id}/business-profile",
         headers=auth_headers,
         json={"profile_json": {"name": "Acme"}},
     )
     assert blocked.status_code == 422
+    assert "Google binding" in blocked.json()["error"]["message"]
 
-    _seed_prereqs(site_id)
+    _seed_binding(site_id)
     saved = client.put(
         f"/api/v1/sites/{site_id}/business-profile",
         headers=auth_headers,

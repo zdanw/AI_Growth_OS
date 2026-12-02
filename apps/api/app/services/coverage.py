@@ -26,6 +26,8 @@ DATASET_GSC_QUERY_PAGE = "gsc_query_page"
 DATASET_GA4_LANDING_EVENT = "ga4_landing_event"
 
 COVERAGE_STATUSES = frozenset({"complete", "partial", "delayed", "failed"})
+# schema_restriction only disables event-level unique capability; aggregate
+# event_count coverage may still be complete (see evaluate_quality_capabilities).
 _QUALITY_FAILURE_KEYS = frozenset(
     {
         "shards_failed",
@@ -33,7 +35,6 @@ _QUALITY_FAILURE_KEYS = frozenset(
         "truncated",
         "sampling",
         "delayed",
-        "schema_restriction",
     }
 )
 

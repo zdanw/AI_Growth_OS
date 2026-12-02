@@ -19,6 +19,7 @@ from app.models import (
     Ga4DedupeScopeCoverageHead,
     Ga4DedupeScopeProof,
     Ga4DefinitionDateStatus,
+    Ga4LandingEventDaily,
     Ga4LandingEventRaw,
     Ga4RecomputeOutbox,
     SiteValueHead,
@@ -1170,6 +1171,171 @@ def evaluate_definitions_for_day(
     return out
 
 
+def _event_count_realized(
+    definition: dict[str, Any], *, event_count: int, actual_value: Decimal | None
+) -> tuple[Decimal | None, str]:
+    """Return (realized_value_component, row_result_status) for event_count mode."""
+    value_source = str(definition.get("value_source") or "fixed")
+    if value_source == "fixed":
+        fixed = definition.get("fixed_value")
+        if fixed is None:
+            return None, "partial"
+        return Decimal(str(fixed)) * Decimal(event_count), "known"
+    if value_source == "event_value":
+        if actual_value is None:
+            return None, "partial"
+        return Decimal(str(actual_value)), "known"
+    return None, "partial"
+
+
+def write_conversion_daily_from_event_count(
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    day: date,
+    definition: dict[str, Any],
+    config_version: int,
+    ga4_binding_id: uuid.UUID,
+    aggregate_cap: str,
+    unique_cap: str,
+    source_currency: str | None = None,
+) -> list[Ga4ConversionDaily]:
+    """Materialize conversion_daily from ga4_landing_event_daily for event_count defs.
+
+    Unique-mode definitions are skipped (they need attribution winners).
+    """
+    mode = str(definition.get("counting_mode") or MODE_EVENT_COUNT)
+    if mode != MODE_EVENT_COUNT:
+        return []
+
+    event_name = str(definition.get("event_name") or "")
+    if not event_name:
+        return []
+    def_id = uuid.UUID(str(definition["id"]))
+    value_currency = str(definition.get("value_currency") or "").upper() or None
+
+    landing_rows = db.scalars(
+        select(Ga4LandingEventDaily).where(
+            Ga4LandingEventDaily.site_id == site_id,
+            Ga4LandingEventDaily.date == day,
+            Ga4LandingEventDaily.ga4_binding_id == ga4_binding_id,
+            Ga4LandingEventDaily.event_name == event_name,
+        )
+    ).all()
+    by_lp: dict[tuple[str, str], Ga4LandingEventDaily] = {
+        (r.raw_path, r.channel_group): r for r in landing_rows
+    }
+
+    existing_all = db.scalars(
+        select(Ga4ConversionDaily).where(
+            Ga4ConversionDaily.site_id == site_id,
+            Ga4ConversionDaily.date == day,
+            Ga4ConversionDaily.event_name == event_name,
+            Ga4ConversionDaily.conversion_definition_id == def_id,
+            Ga4ConversionDaily.config_version == config_version,
+        )
+    ).all()
+    for row in existing_all:
+        if (row.raw_path, row.channel_group) not in by_lp:
+            db.execute(delete(Ga4ConversionDaily).where(Ga4ConversionDaily.id == row.id))
+    db.flush()
+
+    rows: list[Ga4ConversionDaily] = []
+    for (path, channel_group), landing in by_lp.items():
+        realized, row_status = _event_count_realized(
+            definition,
+            event_count=int(landing.event_count),
+            actual_value=landing.actual_value,
+        )
+        currency = (
+            landing.source_currency
+            or source_currency
+            or value_currency
+        )
+        if currency:
+            currency = currency.upper()
+        existing = db.scalar(
+            select(Ga4ConversionDaily).where(
+                Ga4ConversionDaily.site_id == site_id,
+                Ga4ConversionDaily.date == day,
+                Ga4ConversionDaily.raw_path == path,
+                Ga4ConversionDaily.channel_group == channel_group,
+                Ga4ConversionDaily.event_name == event_name,
+                Ga4ConversionDaily.conversion_definition_id == def_id,
+                Ga4ConversionDaily.config_version == config_version,
+            )
+        )
+        if existing is None:
+            existing = Ga4ConversionDaily(
+                id=uuid.uuid4(),
+                site_id=site_id,
+                date=day,
+                raw_path=path,
+                channel_group=channel_group,
+                event_name=event_name,
+                conversion_definition_id=def_id,
+                config_version=config_version,
+                event_count=int(landing.event_count),
+                realized_value_component=realized,
+                source_currency=currency,
+                unique_dedupe_claimed=False,
+                aggregation_only=True,
+                row_result_status=row_status,
+                aggregate_count_capability=aggregate_cap,
+                event_level_unique_capability=unique_cap,
+                reasons=[],
+                attribution_revision=0,
+            )
+            db.add(existing)
+        else:
+            existing.event_count = int(landing.event_count)
+            existing.realized_value_component = realized
+            existing.source_currency = currency
+            existing.unique_dedupe_claimed = False
+            existing.aggregation_only = True
+            existing.row_result_status = row_status
+            existing.aggregate_count_capability = aggregate_cap
+            existing.event_level_unique_capability = unique_cap
+            existing.attribution_revision = 0
+        rows.append(existing)
+    db.flush()
+    return rows
+
+
+def materialize_event_count_conversions_for_day(
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    day: date,
+    config_version: int,
+    definitions: list[dict[str, Any]],
+    ga4_binding_id: uuid.UUID,
+    quality_flags: dict[str, Any] | None,
+    unique_five_ready: bool,
+    source_currency: str | None = None,
+) -> list[Ga4ConversionDaily]:
+    """Write conversion_daily for all event_count definitions on one day."""
+    aggregate_cap, unique_cap = evaluate_quality_capabilities(
+        quality_flags, unique_five_ready=unique_five_ready
+    )
+    out: list[Ga4ConversionDaily] = []
+    for definition in definitions:
+        out.extend(
+            write_conversion_daily_from_event_count(
+                db,
+                site_id=site_id,
+                day=day,
+                definition=definition,
+                config_version=config_version,
+                ga4_binding_id=ga4_binding_id,
+                aggregate_cap=aggregate_cap,
+                unique_cap=unique_cap,
+                source_currency=source_currency,
+            )
+        )
+    return out
+
+
 def write_conversion_daily_from_attribution(
     db: Session,
     *,
@@ -1290,5 +1456,7 @@ __all__ = [
     "scope_complete_for_day",
     "try_clear_lpv_head",
     "upsert_definition_date_status",
+    "materialize_event_count_conversions_for_day",
     "write_conversion_daily_from_attribution",
+    "write_conversion_daily_from_event_count",
 ]

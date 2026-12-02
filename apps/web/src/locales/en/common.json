@@ -103,7 +103,7 @@
   },
   "businessProfile": {
     "title": "Business Profile",
-    "intro": "Edits create a new SiteConfigVersion. Requires Google binding + identity rules.",
+    "intro": "Edits create a new SiteConfigVersion. Complete Google binding in Data Sources first; URL identity rules are created automatically on site create or first save.",
     "configVersion": "Current config version: {{version}}.",
     "profileJson": "Business profile JSON",
     "moneyPages": "Money pages JSON array",

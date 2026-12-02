@@ -151,6 +151,21 @@ def db(identity_db_engine) -> Session:
 
 
 @requires_postgres
+def test_ensure_default_identity_rules_seeds_once(db: Session):
+    from app.services.url_identity import ensure_default_identity_rules
+
+    site = db.info["site"]
+    v1 = ensure_default_identity_rules(db, site_id=site.id)
+    assert v1.version == 1
+    assert v1.rules_json["preferred_host"] == "example.com"
+    assert v1.normalization_algorithm_version == "norm-v1"
+
+    again = ensure_default_identity_rules(db, site_id=site.id)
+    assert again.id == v1.id
+    assert again.version == 1
+
+
+@requires_postgres
 def test_create_and_advance_identity_rule_versions(db: Session):
     from app.models import IdentityRuleVersion
     from app.services.url_identity import create_or_advance_identity_rules

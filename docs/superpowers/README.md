@@ -4,3 +4,15 @@
 
 - 当前实现的权威来源：`docs/superpowers/specs/`、`docs/superpowers/plans/` 与 `docs/superpowers/design-freeze/`。
 - 这些 txt 仅用于追溯需求来源；与规范冲突时以冻结设计为准。
+
+## 第一阶段进度（简表）
+
+| 计划 | 状态 |
+| --- | --- |
+| [2026-11-30-data-foundation.md](plans/2026-11-30-data-foundation.md) | **M0–M4 / T1–T17 完成**；联调收尾（identity 种子 / event_count 物化）**已合入**（2026-12-02） |
+| [2026-12-01-google-binding-resources.md](plans/2026-12-01-google-binding-resources.md) | **完成** |
+| [2026-12-01-i18n-bilingual.md](plans/2026-12-01-i18n-bilingual.md) | **完成** |
+| [2026-12-01-commercial-ui-redesign.md](plans/2026-12-01-commercial-ui-redesign.md) | **完成** |
+| [design-freeze/](design-freeze/) | **已冻结并用于实现** |
+
+开放：复验主榜后勾清单；[manual-google-checklist.md](../qa/manual-google-checklist.md) 剩余项与签字；二期 AI/Agent 不在本期。

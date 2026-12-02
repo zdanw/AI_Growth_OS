@@ -5,6 +5,10 @@
 
 工作台固定五页：Dashboard · Pages · Data Sources · Business Profile · Sync Jobs（另含 Login 与 Sites），支持中英双语。
 
+**第一阶段进度（2026-12-02）：** M0–M4 / T1–T17 **已完成**（含 GSC/GA4 同步、LPV、五页工作台、验收夹具）；并已合入 Binding、双语、商用 UI、爬虫/定时同步/CI。  
+**联调收尾（同日已合入）：** Identity 自动种子、domain 规范化、`event_count`→`conversion_daily` 物化等 — 见 [实施计划 · 实现进度](docs/superpowers/plans/2026-11-30-data-foundation.md#实现进度)。  
+开放项：主榜复验后勾完 [手工清单](docs/qa/manual-google-checklist.md)；剩余项与签字归档。
+
 > 本阶段不做 AI Chat / Agent / SEO 诊断建议。产品边界见设计规格。
 
 ## 仓库结构
@@ -66,6 +70,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\compose_smoke.ps1
 
 若出现 `Bind for 0.0.0.0:5432/6379/8000 failed`，先停掉占用这些端口的其他容器后再启动。
 
+## 正常配置流程
+
+1. **站点**：创建站点（domain 填主机名如 `bebcare.com`，时区需与 GA4 Property 一致；会自动种子默认 URL identity rules 与 relation v1）。
+2. **数据源**：完成 Google OAuth，并绑定 GSC / GA4 资源。
+3. **业务资料**：保存 Business Profile / Money Pages / 转化定义（会写出 `SiteConfigVersion`）。`event_count` 转化会在 GA4 同步时从 `landing_event_daily` 物化到 `conversion_daily` 并进入价值榜。
+4. **同步任务**：触发 GSC/GA4 同步或爬虫（需 ARQ Worker 在跑）。
+
+已有站点若缺 identity rules，首次保存业务资料时也会自动补齐；缺少 Google 绑定仍会返回 422。站点时区与 GA4 不一致时，覆盖会被标 `partial`，主榜不会出现可排名行。
+
 ## 数据库迁移
 
 Compose 启动后，在仓库根目录执行：
@@ -114,6 +127,27 @@ uvicorn app.main:app --reload --port 8000
 
 需本机可达的 Postgres / Redis（可用 `docker compose up -d postgres redis`）。
 
+## ARQ Worker
+
+同步 GSC/GA4、爬虫、价值重算、定时增量同步都依赖 Worker。未启动时，API 仍可建站与维护资料，但同步/爬虫任务会入队后失败并释放同步锁。
+
+**Docker：** `docker compose up -d --build` 已包含 `worker` 服务，一般无需另开。单独重启：
+
+```powershell
+docker compose up -d worker
+docker compose logs -f worker
+```
+
+**本地开发：** 在 API 进程之外再开一个终端（同样需要 Postgres / Redis 与 `.env` 中的 `DATABASE_URL` / `REDIS_URL`）：
+
+```powershell
+conda activate Ai_growth_os
+cd apps\api
+arq app.workers.settings.WorkerSettings
+```
+
+Worker 内置 cron 与队列行为见下方「定时任务与运维」。
+
 ## 测试
 
 ```powershell
@@ -146,7 +180,6 @@ npm run test
 
 ## 已知限制
 
-- 同步 GSC/GA4 需本机 Redis，并另开 ARQ Worker：`cd apps\api` 后执行 `arq app.workers.settings.WorkerSettings`。API 创建同步任务时会立即入队；worker 未启动时任务会失败并释放同步锁。
 - Google OAuth 需填写 `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`；固定回调地址由 `GOOGLE_OAUTH_REDIRECT_URI` 指定（默认 `/api/v1/sites/oauth-callback-fixed`）。
 - 未完成 Google 授权的站点只能建站和维护业务资料，无法同步 GSC/GA4。
 - 本阶段仅提供数据事实层，不含 AI Chat、Agent、SEO 诊断建议与内容生成。

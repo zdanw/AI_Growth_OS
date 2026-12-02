@@ -10,6 +10,11 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-01-i18n-bilingual-design.md`
 
+
+## 实现进度（2026-12-02 回填）
+
+**状态：完成。** 后端 714436b（users.locale + /auth/me）；前端 677b390（react-i18next + 账号语言同步）。
+
 ## Global Constraints
 
 - 支持语言仅 `zh-CN` | `en`；新产品/新用户默认 `zh-CN`
@@ -51,7 +56,7 @@
 - Produces: `User.locale: str`；`MeResponse(email: str, locale: str)`；`PATCH /api/v1/auth/me` body `{ locale: str }` → `MeResponse`
 - Allowed locales: frozenset `{"zh-CN", "en"}`
 
-- [ ] **Step 1: Write failing tests in `test_auth.py`**
+- [x] **Step 1: Write failing tests in `test_auth.py`**
 
 ```python
 @requires_postgres
@@ -115,13 +120,13 @@ def test_patch_me_requires_auth(auth_client):
 
 Also update `test_protected_route_with_valid_token` to assert `"locale" in body`.
 
-- [ ] **Step 2: Run tests — expect fail**
+- [x] **Step 2: Run tests — expect fail**
 
 Run: `conda activate Ai_growth_os; cd apps/api; pytest tests/test_auth.py -v -k locale`
 
 Expected: FAIL（无 `locale` 字段 / 无 PATCH）
 
-- [ ] **Step 3: Migration + model**
+- [x] **Step 3: Migration + model**
 
 Migration `20261201_0005` revises `20261130_0004`:
 
@@ -145,7 +150,7 @@ locale: Mapped[str] = mapped_column(
 )
 ```
 
-- [ ] **Step 4: Routes**
+- [x] **Step 4: Routes**
 
 In `routes_auth.py`:
 
@@ -182,13 +187,13 @@ def patch_me(
     return MeResponse(email=current_user.email, locale=current_user.locale)
 ```
 
-- [ ] **Step 5: Run tests — expect pass**
+- [x] **Step 5: Run tests — expect pass**
 
 Run: `pytest tests/test_auth.py -v`
 
 Expected: PASS（含 postgres 时）
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add apps/api/alembic/versions/20261201_0005_user_locale.py apps/api/app/models/core.py apps/api/app/api/routes_auth.py apps/api/tests/test_auth.py
@@ -214,20 +219,20 @@ git commit -m "feat(api): persist user locale on /auth/me"
 - Produces: `getStoredLocale(): "zh-CN" | "en"`；`setStoredLocale(locale)`；`applyDocumentLang(locale)`；`apiErrorMessage(err, t): string`；`LanguageSwitcher` props `{ onLocaleChange?: (locale) => Promise<void> | void }`
 - Consumes: i18next resources `common` / `errors`
 
-- [ ] **Step 1: Install deps**
+- [x] **Step 1: Install deps**
 
 ```bash
 cd apps/web
 npm install i18next react-i18next
 ```
 
-- [ ] **Step 2: Write failing unit tests**
+- [x] **Step 2: Write failing unit tests**
 
 `localeStorage.test.ts`: get/set roundtrip；非法值回退 `zh-CN`。
 
 `apiErrorMessage.test.ts`: `ApiError` with `invalid_credentials` → 中文 key 文案；未知 code → 英文 message；无 message → `unknown`。
 
-- [ ] **Step 3: Implement localeStorage + apiErrorMessage + i18n + JSON + LanguageSwitcher**
+- [x] **Step 3: Implement localeStorage + apiErrorMessage + i18n + JSON + LanguageSwitcher**
 
 `localeStorage.ts`:
 
@@ -262,19 +267,19 @@ export function applyDocumentLang(locale: AppLocale): void {
 
 `common` JSON 至少含：nav 各页、login、logout、loading、noSite、品牌旁站点标签、语言切换 aria。
 
-- [ ] **Step 4: Wire `main.tsx`**
+- [x] **Step 4: Wire `main.tsx`**
 
 ```typescript
 import "./i18n";
 ```
 
-- [ ] **Step 5: Run vitest for new tests**
+- [x] **Step 5: Run vitest for new tests**
 
 Run: `cd apps/web; npm test -- src/lib/localeStorage.test.ts src/lib/apiErrorMessage.test.ts`
 
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add apps/web/package.json apps/web/package-lock.json apps/web/src/i18n apps/web/src/locales apps/web/src/lib/localeStorage.ts apps/web/src/lib/localeStorage.test.ts apps/web/src/lib/apiErrorMessage.ts apps/web/src/lib/apiErrorMessage.test.ts apps/web/src/components/LanguageSwitcher.tsx apps/web/src/main.tsx
@@ -296,7 +301,7 @@ git commit -m "feat(web): bootstrap i18next and locale helpers"
 - Consumes: Task 1 `MeResponse.locale`、Task 2 helpers / LanguageSwitcher
 - Produces: `AuthContextValue.setLocale(locale: AppLocale): Promise<void>`
 
-- [ ] **Step 1: Extend AuthContext**
+- [x] **Step 1: Extend AuthContext**
 
 `Me` type `{ email: string; locale: string }`。
 
@@ -310,29 +315,29 @@ git commit -m "feat(web): bootstrap i18next and locale helpers"
 3. 若无 token：结束
 4. `PATCH /api/v1/auth/me`；失败则回滚到 `prev` 并 throw / 返回错误供 UI 提示
 
-- [ ] **Step 2: Place LanguageSwitcher**
+- [x] **Step 2: Place LanguageSwitcher**
 
 - `LoginPage`：调用 `setLocale` 或未登录时直接 `changeLanguage`（与 Auth 的 `setLocale` 无 token 分支一致更佳）
 - `Layout`：侧栏底部，已登录走 `setLocale`
 
-- [ ] **Step 3: Replace hardcoded English**
+- [x] **Step 3: Replace hardcoded English**
 
 所有用户可见壳文案改 `useTranslation("common")`；错误展示改 `apiErrorMessage(err, t)`（`t` 来自 `useTranslation("errors")` 或 `t("key", { ns: "errors" })`）。
 
 `RankingTable`：`title` / `emptyLabel` 可由父组件传入已翻译字符串（保持组件纯展示）。
 
-- [ ] **Step 4: Frontend tests**
+- [x] **Step 4: Frontend tests**
 
 - Auth：mock `/me` 返回 `locale: "en"` → 调用后 language 为 `en`
 - `setLocale` PATCH 失败回滚（mock fetch reject）
 
-- [ ] **Step 5: Run frontend tests**
+- [x] **Step 5: Run frontend tests**
 
 Run: `cd apps/web; npm test`
 
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add apps/web/src
@@ -346,19 +351,19 @@ git commit -m "feat(web): bilingual UI with account locale sync"
 **Files:**
 - Possibly touch: missing translation keys discovered during smoke
 
-- [ ] **Step 1: Apply migration locally**
+- [x] **Step 1: Apply migration locally**
 
 Run: `cd apps/api; alembic upgrade head`（或项目既有 migrate 脚本）
 
 Expected: `users.locale` 存在
 
-- [ ] **Step 2: API smoke**
+- [x] **Step 2: API smoke**
 
 Run: `pytest tests/test_auth.py -v`
 
 Expected: PASS
 
-- [ ] **Step 3: Manual checklist**
+- [x] **Step 3: Manual checklist**
 
 1. 登录页切中/英，刷新保持  
 2. 登录后为账号语言  
@@ -366,7 +371,7 @@ Expected: PASS
 4. 错误密码显示当前语言文案  
 5. 导航/按钮无裸英文壳文案（业务数据除外）
 
-- [ ] **Step 4: Final commit if fixes**
+- [x] **Step 4: Final commit if fixes**
 
 ```bash
 git commit -m "fix: i18n smoke follow-ups"

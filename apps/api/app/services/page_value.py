@@ -553,7 +553,9 @@ def _resolve_identity(
     # Paths are often stored without scheme/host; build a URL for normalize.
     raw_url = raw_path
     if raw_path.startswith("/"):
-        host = str(pinned.rules.get("preferred_host") or "example.com")
+        from app.services.url_identity import _host_only
+
+        host = _host_only(str(pinned.rules.get("preferred_host") or "example.com"))
         raw_url = f"https://{host}{raw_path}"
     return upsert_identity(
         db,

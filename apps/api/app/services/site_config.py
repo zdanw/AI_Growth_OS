@@ -315,14 +315,19 @@ def resolve_save_prerequisites(
 ) -> tuple[int, uuid.UUID, int]:
     """Resolve identity_rules_version + current GA4 binding for a config save.
 
-    Prefers the latest SiteConfigVersion pin; otherwise live binding + max
-    identity_rule_versions. Raises SiteConfigError when prerequisites are missing.
+    Prefers the latest SiteConfigVersion pin; otherwise live binding + identity
+    rules (auto-seeded when missing). Raises SiteConfigError when Google binding
+    is missing.
     """
-    from app.models import IdentityRuleVersion
+    from app.services.url_identity import ensure_default_identity_rules
+
+    # Always pin the latest identity rules so advancing URL rules then saving
+    # business profile / conversions picks them up (no silent stick on v1).
+    rules = ensure_default_identity_rules(db, site_id=site_id)
 
     cfg = latest_config_version(db, site_id=site_id)
     if cfg is not None:
-        return cfg.identity_rules_version, cfg.ga4_binding_id, cfg.ga4_binding_version
+        return int(rules.version), cfg.ga4_binding_id, cfg.ga4_binding_version
 
     binding = db.scalar(
         select(SiteGoogleBinding)
@@ -336,15 +341,7 @@ def resolve_save_prerequisites(
     if binding is None:
         raise SiteConfigError("Google binding required before saving site config")
 
-    rules_version = db.scalar(
-        select(func.coalesce(func.max(IdentityRuleVersion.version), 0)).where(
-            IdentityRuleVersion.site_id == site_id
-        )
-    )
-    if not rules_version:
-        raise SiteConfigError("Identity rules required before saving site config")
-
-    return int(rules_version), binding.id, binding.binding_version
+    return int(rules.version), binding.id, binding.binding_version
 
 
 def save_partial_site_config(

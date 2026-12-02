@@ -10,6 +10,11 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-01-commercial-ui-redesign-design.md`
 
+
+## 实现进度（2026-12-02 回填）
+
+**状态：完成。** 6a0fede commercial data-console UI shell and metrics。
+
 ## Global Constraints
 
 - 主色 `#2563eb`；背景 `#f4f6f9`；侧栏 `#0b1220`
@@ -23,29 +28,29 @@
 
 **Files:** `apps/web/index.html`, `apps/web/src/styles.css`
 
-- [ ] 引入字体链接
-- [ ] 重写 CSS 变量与按钮/输入/panel/table/toolbar/metric-grid/shell/topbar
-- [ ] Commit: `style(web): commercial data-console design tokens`
+- [x] 引入字体链接
+- [x] 重写 CSS 变量与按钮/输入/panel/table/toolbar/metric-grid/shell/topbar
+- [x] Commit: `style(web): commercial data-console design tokens`
 
 ### Task 2: Shell + Login + LanguageSwitcher
 
 **Files:** `Layout.tsx`, `LanguageSwitcher.tsx`, `LoginPage.tsx`, locale JSON（如需）
 
-- [ ] Layout：深色侧栏 + 顶栏（站点/语言/用户/退出）
-- [ ] Login：居中认证卡
-- [ ] LanguageSwitcher：segmented 样式
-- [ ] Commit: `feat(web): commercial shell layout and login`
+- [x] Layout：深色侧栏 + 顶栏（站点/语言/用户/退出）
+- [x] Login：居中认证卡
+- [x] LanguageSwitcher：segmented 样式
+- [x] Commit: `feat(web): commercial shell layout and login`
 
 ### Task 3: Dashboard metrics + RankingTable + page polish
 
 **Files:** `DashboardPage.tsx`, `RankingTable.tsx`, 其他 pages（toolbar class）
 
-- [ ] Dashboard `.metric-grid`
-- [ ] RankingTable 粘头/hover/数值右对齐 + `.table-scroll`
-- [ ] 各页 page-header / toolbar 对齐
-- [ ] Commit: `feat(web): metric cards and dense tables`
+- [x] Dashboard `.metric-grid`
+- [x] RankingTable 粘头/hover/数值右对齐 + `.table-scroll`
+- [x] 各页 page-header / toolbar 对齐
+- [x] Commit: `feat(web): metric cards and dense tables`
 
 ### Task 4: Verify
 
-- [ ] `npm test` + `npm run build`
-- [ ] 修复测试选择器（若有）
+- [x] `npm test` + `npm run build`
+- [x] 修复测试选择器（若有）

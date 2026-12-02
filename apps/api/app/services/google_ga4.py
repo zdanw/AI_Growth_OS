@@ -32,6 +32,7 @@ from app.services.coverage import (
 from app.services.dedupe_attribution import (
     evaluate_definitions_for_day,
     invalidate_scope_head,
+    materialize_event_count_conversions_for_day,
     reconcile_unique_scope_proofs,
 )
 from app.services.site_config import save_site_config
@@ -770,6 +771,18 @@ def apply_ga4_slices(
             source_status=status,
             unique_five_ready=unique_five_ready,
             timezone_mismatch=prep.timezone_mismatch,
+        )
+        # event_count path: landing_event_daily → conversion_daily (no raw attribution).
+        materialize_event_count_conversions_for_day(
+            db,
+            site_id=prep.site_id,
+            day=day,
+            config_version=prep.config_version,
+            definitions=prep.conversion_definitions,
+            ga4_binding_id=prep.binding_id,
+            quality_flags=quality,
+            unique_five_ready=unique_five_ready,
+            source_currency=prep.property_currency,
         )
 
     mark_stale_and_enqueue(

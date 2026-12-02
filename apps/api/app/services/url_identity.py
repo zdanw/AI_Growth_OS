@@ -28,11 +28,21 @@ class UnknownAlgorithmVersion(ValueError):
     """Raised when no registered implementation exists for the pinned version."""
 
 
+def _host_only(value: str | None) -> str:
+    """Normalize preferred_host that may accidentally include a scheme/path."""
+    if not value:
+        return ""
+    raw = str(value).strip().lower()
+    if "://" in raw:
+        return (urlsplit(raw).hostname or "").rstrip(".")
+    return raw.split("/")[0].split(":")[0].rstrip(".")
+
+
 def _normalize_v1(url: str, rules: Rules) -> str:
     parts = urlsplit(url.strip())
     scheme = (parts.scheme or "https").lower()
 
-    preferred = rules.get("preferred_host")
+    preferred = _host_only(rules.get("preferred_host"))
     host = preferred if preferred else (parts.hostname or "")
     host = host.lower()
 
@@ -67,6 +77,18 @@ def _normalize_v1(url: str, rules: Rules) -> str:
 ALGORITHM_REGISTRY: dict[str, NormalizeFn] = {
     "norm-v1": _normalize_v1,
 }
+
+DEFAULT_ALGORITHM_VERSION = "norm-v1"
+
+DEFAULT_STRIP_PARAMS: list[str] = [
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "gclid",
+    "fbclid",
+]
 
 
 def normalize_url(url: str, rules: Rules, algorithm_version: str) -> str:
@@ -121,6 +143,44 @@ def create_or_advance_identity_rules(
     db.add(row)
     db.flush()
     return row
+
+
+def default_identity_rules(*, preferred_host: str) -> dict[str, Any]:
+    """Baseline URL identity rules seeded for new sites."""
+    return {
+        "preferred_host": _host_only(preferred_host),
+        "strip_params": list(DEFAULT_STRIP_PARAMS),
+        "trailing_slash": "strip",
+    }
+
+
+def ensure_default_identity_rules(
+    db: Session, *, site_id: uuid.UUID
+) -> IdentityRuleVersion:
+    """Return the latest identity rules, creating v1 defaults if none exist.
+
+    Called from site create and config save so operators are not blocked by a
+    missing URL-identity bootstrap step.
+    """
+    existing = db.scalar(
+        select(IdentityRuleVersion)
+        .where(IdentityRuleVersion.site_id == site_id)
+        .order_by(IdentityRuleVersion.version.desc())
+        .limit(1)
+    )
+    if existing is not None:
+        return existing
+
+    site = db.get(Site, site_id)
+    if site is None:
+        raise ValueError(f"Site {site_id} not found")
+
+    return create_or_advance_identity_rules(
+        db,
+        site_id=site_id,
+        rules=default_identity_rules(preferred_host=site.domain),
+        algorithm_version=DEFAULT_ALGORITHM_VERSION,
+    )
 
 
 def upsert_identity(

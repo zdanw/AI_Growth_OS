@@ -103,7 +103,7 @@
   },
   "businessProfile": {
     "title": "业务资料",
-    "intro": "编辑会创建新的 SiteConfigVersion。需要 Google 绑定与 identity rules。",
+    "intro": "编辑会创建新的 SiteConfigVersion。保存前请先在数据源完成 Google 绑定；URL identity rules 会在建站或首次保存时自动创建。",
     "configVersion": "当前配置版本：{{version}}。",
     "profileJson": "业务资料 JSON",
     "moneyPages": "Money pages JSON 数组",

@@ -13,6 +13,7 @@ from app.db import get_db
 from app.models import Site, User
 from app.schemas.site import SiteCreate, SiteListResponse, SiteOut, SiteUpdate
 from app.services.site_delete import delete_site as delete_site_service
+from app.services.url_identity import ensure_default_identity_rules
 from app.services.url_relations import ensure_relation_version
 
 router = APIRouter(prefix="/sites", tags=["sites"])
@@ -77,9 +78,11 @@ def create_site(
     )
     db.add(site)
     try:
-        # Relation v1 is created explicitly here so LPV manifests stay read-only.
+        # Seed relation + identity v1 so LPV manifests stay read-only and
+        # Business Profile can save after Google binding without a manual bootstrap.
         db.flush()
         ensure_relation_version(db, site_id=site.id)
+        ensure_default_identity_rules(db, site_id=site.id)
         db.commit()
     except IntegrityError as exc:
         db.rollback()

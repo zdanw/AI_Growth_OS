@@ -127,7 +127,14 @@ def test_duplicate_domain_returns_409(
 
 
 @requires_postgres
-def test_create_and_list_sites(sites_client: TestClient, auth_headers: dict[str, str]):
+def test_create_and_list_sites(
+    sites_client: TestClient, auth_headers: dict[str, str], sites_db_engine
+):
+    from sqlalchemy import select
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models import IdentityRuleVersion
+
     create = sites_client.post(
         "/api/v1/sites",
         headers=auth_headers,
@@ -143,6 +150,18 @@ def test_create_and_list_sites(sites_client: TestClient, auth_headers: dict[str,
     assert "id" in created
     assert "created_at" in created
     assert "updated_at" in created
+
+    SessionLocal = sessionmaker(bind=sites_db_engine, autoflush=False)
+    with SessionLocal() as db:
+        rules = db.scalar(
+            select(IdentityRuleVersion).where(
+                IdentityRuleVersion.site_id == uuid.UUID(created["id"])
+            )
+        )
+        assert rules is not None
+        assert rules.version == 1
+        assert rules.rules_json["preferred_host"] == "list.example"
+        assert rules.normalization_algorithm_version == "norm-v1"
 
     listing = sites_client.get("/api/v1/sites", headers=auth_headers)
     assert listing.status_code == 200

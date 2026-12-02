@@ -14,6 +14,71 @@
 **Spec:** `docs/superpowers/specs/2026-11-30-data-foundation-design.md`  
 **Design Freeze Package:** `docs/superpowers/design-freeze/` → 实现期只读权威副本同步至 `apps/api/docs/`、`docs/ops/`、`docs/qa/`。
 
+## 实现进度
+
+> 回填：2026-12-02；续更：同日 11:10（含 bebcare 联调 WIP）。
+
+| 里程碑 | 状态 | 说明 |
+| --- | --- | --- |
+| **M0** 设计冻结包 | **完成** | `docs/superpowers/design-freeze/` 八份文档齐；实现副本已同步 |
+| **M1** T1–T8 | **完成** | 脚手架 → ORM → Auth → Sites → URL Identity/Relations → Config → OAuth |
+| **M2** T9–T12 | **完成** | Coverage/Sync 锁 → GSC → GA4（能力/Outbox/scope）→ SafeHttp |
+| **M3** T13–T15 | **完成** | LPV / Value Recompute → Values API → Disconnect/Revoke/删站审计 |
+| **M4** T16–T17 | **完成** | 五页 React 工作台 + 验收夹具 / 手工清单 / 延期单模板 |
+
+**主干锚点提交（计划约定 message）：**
+
+| Task | Commit |
+| --- | --- |
+| T1 | `3167dbb` scaffold |
+| T2 | `d4b05ac` ORM from frozen dictionary |
+| T3 | `bed1e9d` admin JWT auth |
+| T4 | `60fbeae` multi-site CRUD |
+| T5 | `3a2657a` URL normalization and identity |
+| T6 | `3f10175` URL relation conflicts and versioned graphs |
+| T7 | `6f5786c` immutable site config snapshots |
+| T8 | `cad6aa8` hardened Google OAuth |
+| T9 | `6016461` dataset coverage and sync locks |
+| T10 | `19a03a8` GSC sync |
+| T11 | `72c6fd7` GA4 sync |
+| T12 | `d99c3f8` SafeHttpClient |
+| T13 | `5a246c7` page value engine |
+| T14 | `4871a12` values APIs |
+| T15 | `a2efa7c` disconnect / revoke / delete |
+| T16 | `5fa34a9` React console |
+| T17 | `80e3655` acceptance fixtures + deferral template |
+
+**第一阶段后续增强（计划外但同属一期交付，已合入）：**
+
+| 项 | Commit / 说明 |
+| --- | --- |
+| Google Binding 资源选择 | `1aa3e94`（计划 `2026-12-01-google-binding-resources.md`） |
+| 中英双语 i18n | `714436b` / `677b390`（计划 `2026-12-01-i18n-bilingual.md`） |
+| 商用数据台 UI | `6a0fede`（计划 `2026-12-01-commercial-ui-redesign.md`） |
+| 爬虫 / 定时同步 / 硬化 / CI / 观测 | `30a2f55`（已合入 HEAD；后端约 207 测、前端约 21 测通过） |
+
+### 联调收尾（bebcare 真站）
+
+真实站点联调暴露「同步成功但 Dashboard 空」等流程缺口；以下已合入（`feat: materialize event_count conversions and seed identity rules`）：
+
+| 项 | 状态 | 内容 |
+| --- | --- | --- |
+| Identity 自动种子 | **已合入** | 建站与首次保存业务资料时 `ensure_default_identity_rules` |
+| Domain 主机名规范化 | **已合入** | `normalize_hostname`；拒绝 `https://…` 写入 domain / allowed_hosts |
+| `event_count` → `conversion_daily` | **已合入** | GA4 同步后物化聚合转化；`test_event_count_conversion.py` |
+| Coverage `schema_restriction` | **已合入** | 不再把仅 unique 受限当成整批 coverage 失败 |
+| preferred_host 容错 | **已合入** | LPV 解析 path 时 `_host_only` |
+| README Worker / 业务流 | **已合入** | 本地 `arq` 与「绑定 → 业务资料 → 同步 → LPV」说明 |
+| bebcare 修复脚本 | **已合入（运维工具）** | `apps/api/scripts/repair_bebcare_pipeline.py` |
+
+**联调实况（bebcare，2026-12-02）：** OAuth + GSC/GA4 同步已跑通。空榜根因：时区不一致、unique/`schema_restriction`、以及 **`event_count` 未写入 `ga4_conversion_daily`**（已修复）。清单见 `docs/qa/manual-google-checklist.md`。
+
+**仍开放：**
+
+- 合入后复跑 GA4 同步 / Value Recompute，确认 Dashboard / Pages 有可排名行后再勾清单。
+- 手工清单剩余项（Disconnect/Revoke、爬虫真机、DST/快照、签字归档）。
+- 二期：AI Chat / Agent / SEO 诊断建议（不在第一阶段范围）。
+
 ## M0 — 设计冻结包（实现前强制）
 
 | 文档 | 路径（冻结权威） | 实现阶段职责 |
@@ -28,7 +93,8 @@
 | `LPV_STATUS_RULES.md` | `docs/superpowers/design-freeze/LPV_STATUS_RULES.md` | 日/窗口状态、rankable、适用性 |
 
 **冻结声明条件：** 上表文档全部存在、无「…/同理/待定」缺口、人工评审勾选通过。  
-**未完成 M0 = 不得开始 T1。**
+**未完成 M0 = 不得开始 T1。**  
+**进度回填：** M0 已满足；T1–T17 已实现（见上方「实现进度」）。
 
 ## Global Constraints
 
@@ -60,13 +126,13 @@
 
 ## 里程碑
 
-| M | Tasks | 验收 |
-| --- | --- | --- |
-| **M0** | 设计冻结包 | 字典/OpenAPI/能力/矩阵/运维/队列契约/LPV 规则评审通过；**才可 v1.0 冻结** |
-| M1 | T1–T8 | 登录、建站、业务+快照、OAuth（**T2=ORM from 冻结字典**） |
-| M2 | T9–T12 | 同步不翻倍、coverage 原子批、SafeHttp、GA4 按已冻结能力矩阵 |
-| M3 | T13–T15 | LPV；Value Recompute；跨 LP；历史钉住；Disconnect/删站 |
-| M4 | T16–T17 | 五页；夹具；真实 Google 或延期单 |
+| M | Tasks | 验收 | 进度 |
+| --- | --- | --- | --- |
+| **M0** | 设计冻结包 | 字典/OpenAPI/能力/矩阵/运维/队列契约/LPV 规则评审通过；**才可 v1.0 冻结** | **完成** |
+| M1 | T1–T8 | 登录、建站、业务+快照、OAuth（**T2=ORM from 冻结字典**） | **完成** |
+| M2 | T9–T12 | 同步不翻倍、coverage 原子批、SafeHttp、GA4 按已冻结能力矩阵 | **完成** |
+| M3 | T13–T15 | LPV；Value Recompute；跨 LP；历史钉住；Disconnect/删站 | **完成** |
+| M4 | T16–T17 | 五页；夹具；真实 Google 或延期单 | **完成**（真站部分联调；清单/签字与 WIP 复验仍开放） |
 
 **并行（M0 通过后）：**  
 T1→T2 串行。T2 后仅 T3。`normalize_url` 纯函数单测可与 T3 并行；完整 T5（含 DB）←T4。T4←T3；T6←T5；T7←T4；T8←T4；T9←T2；T10←T9；**T12 可自 T1 开发 SafeHttp，集成验收与爬虫调用须在 T9 之后**；T11←T9+T7（对照冻结 `GA4_CAPABILITIES.md`）；T13←T5–T11；T14←T13（对照冻结 OpenAPI）；T15∥T14；T16←T14 合入；T17 最后。
@@ -107,9 +173,9 @@ docs/qa/{manual-google-checklist,manual-deferral-template,reliability-test-matri
 **依赖：** **M0 已冻结**  
 **接口：** `GET /health` → `{status}`；`Settings` 在 `APP_ENV=production` 拒绝 `CREDENTIAL_ENCRYPT_KEY="0"*64`
 
-- [ ] 写失败测试 → 实现（postgres/redis healthcheck；api/worker depends_on healthy；默认不抢跑 migrate；`VITE_API_BASE_URL=http://localhost:8000`）→ 绿  
-- [ ] Commit: `chore: scaffold stack with healthchecks and migrate entrypoint`  
-- [ ] 验收：compose up 后 health 200；生产占位密钥启动失败
+- [x] 写失败测试 → 实现（postgres/redis healthcheck；api/worker depends_on healthy；默认不抢跑 migrate；`VITE_API_BASE_URL=http://localhost:8000`）→ 绿  
+- [x] Commit: `chore: scaffold stack with healthchecks and migrate entrypoint`  
+- [x] 验收：compose up 后 health 200；生产占位密钥启动失败
 
 ---
 
@@ -811,11 +877,11 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 **T2 完成定义：**  
 对照 **M0 已冻结** `DATA_DICTIONARY.md` 实现模型与 migration；跑约束测试。计划摘要仅供导航。**字典未在 M0 完成 = 本 Task 不得开始。**
 
-- [ ] 同步冻结字典至 `apps/api/docs/DATA_DICTIONARY.md`  
-- [ ] ORM + migration 与字典逐字段一致  
-- [ ] 约束测试：raw CHECK/生成列、attribution、revision、scope、复合 FK（含 conversion→config、raw→config+binding）、版本 RESTRICT、coverage history  
-- [ ] 禁止 NULLS NOT DISTINCT 压无 key  
-- [ ] Commit: `feat: ORM and migrations from frozen data dictionary`
+- [x] 同步冻结字典至 `apps/api/docs/DATA_DICTIONARY.md`  
+- [x] ORM + migration 与字典逐字段一致  
+- [x] 约束测试：raw CHECK/生成列、attribution、revision、scope、复合 FK（含 conversion→config、raw→config+binding）、版本 RESTRICT、coverage history  
+- [x] 禁止 NULLS NOT DISTINCT 压无 key  
+- [x] Commit: `feat: ORM and migrations from frozen data dictionary`
 
 ---
 
@@ -826,8 +892,8 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 **Files:** `security/*`, `routes_auth.py`, `tests/test_auth.py`  
 **接口：** `POST /api/v1/auth/login` → `{access_token}`；受保护路由无 token → 401  
 **依赖：** T1  
-- [ ] 测试 login ok / 401 → 实现（启动种子 admin）→ Commit `feat: admin JWT auth`  
-- [ ] 验收：错误密码失败；正确密码得 token
+- [x] 测试 login ok / 401 → 实现（启动种子 admin）→ Commit `feat: admin JWT auth`  
+- [x] 验收：错误密码失败；正确密码得 token
 
 ---
 
@@ -838,8 +904,8 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 **Files:** `routes_sites.py`, `schemas/site.py`, `tests/test_sites.py`  
 **依赖：** T3  
 **接口：** CRUD `/api/v1/sites`  
-- [ ] 创建列表测试；不存在 site → 404  
-- [ ] Commit `feat: multi-site CRUD`
+- [x] 创建列表测试；不存在 site → 404  
+- [x] Commit `feat: multi-site CRUD`
 
 ---
 
@@ -850,8 +916,8 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 **Files:** `url_identity.py`, `tests/test_url_identity.py`  
 **依赖：** **T2 + T4**（完整 T5 含 DB；`normalize_url` 纯函数单测可与 T3 并行准备，但不得提前标 T5 完成）  
 **接口：** `normalize_url(rules, algorithm_version)`, `upsert_identity`  
-- [ ] utm/host 测试；旧 algorithm_version 不被新代码 silent 替换  
-- [ ] Commit `feat: URL normalization and identity`
+- [x] utm/host 测试；旧 algorithm_version 不被新代码 silent 替换  
+- [x] Commit `feat: URL normalization and identity`
 
 ---
 
@@ -861,8 +927,8 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 **不做：** 复杂 UI 审计（可只 API）。  
 **Files:** `url_relations.py`, `tests/test_url_relations.py`  
 **依赖：** 完整 T5  
-- [ ] mismatch/环测试；历史 version 重读与当前图可分离  
-- [ ] Commit `feat: URL relation conflicts and versioned graphs`
+- [x] mismatch/环测试；历史 version 重读与当前图可分离  
+- [x] Commit `feat: URL relation conflicts and versioned graphs`
 
 ---
 
@@ -872,7 +938,7 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 **并发：** `SELECT … FOR UPDATE` site 行或 `INSERT version` 遇 UK 重试。  
 **依赖：** T4,T2  
 **测试：** 并发双保存得 version 1 与 2；旧 snapshot fixed=100 不变；重算指定 version  
-- [ ] Commit `feat: immutable site config snapshots with transactional versioning`
+- [x] Commit `feat: immutable site config snapshots with transactional versioning`
 
 ---
 
@@ -882,7 +948,7 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 **不做：** 多 Google 账号。  
 **依赖：** T4  
 **测试：** 重放 400 且 binding 仍为 1  
-- [ ] Commit `feat: hardened Google OAuth with atomic one-time state`
+- [x] Commit `feat: hardened Google OAuth with atomic one-time state`
 
 ---
 
@@ -892,8 +958,8 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 **接口：** `is_rankable_day := gsc_page complete ∧ ga4_landing_event complete`  
 **共同约束（P0）：** 来源写入 + coverage history + 当前指针 **同 `sync_batch_id` 事务**；提交后才触发 Value Recompute；head stale 必须有队列入口。  
 **依赖：** T2  
-- [ ] 测 page complete query partial；缺 conversion/definition_status ≠ zero；`test_sync_batch_atomic_data_and_coverage`  
-- [ ] Commit `feat: dataset coverage and sync locks`
+- [x] 测 page complete query partial；缺 conversion/definition_status ≠ zero；`test_sync_batch_atomic_data_and_coverage`  
+- [x] Commit `feat: dataset coverage and sync locks`
 
 ---
 
@@ -902,7 +968,7 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 **目标：** 三分页；per-dataset coverage；不填洞；退避。  
 **共同约束：** 同 T9 原子批；成功提交后入队 Value Recompute（非仅标 stale）。  
 **依赖：** T9  
-- [ ] Commit `feat: GSC sync with per-dataset coverage`
+- [x] Commit `feat: GSC sync with per-dataset coverage`
 
 ---
 
@@ -918,9 +984,9 @@ WHERE has_dedupe_key = FALSE AND source_observation_id IS NOT NULL;
 同步前验证 Property ID / timezone / currency；Raw/Daily 钉住 `ga4_binding_id`。  
 Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteConfigVersion（id+version）**；禁跨 Property 覆盖 Daily 或入同一 attribution scope。
 
-- [ ] 测：跨 LP；能力/质量门槛；缺 definition_date_status≠0；两定义  
-- [ ] 测：归属失效 Outbox；跨日重算；scope 不全；`test_dates_before_scope_start_remain_partial`；`test_source_coverage_change_invalidates_dedupe_scope_coverage`；`test_binding_change_invalidates_scope_proof`；`test_sync_batch_atomic_data_and_coverage`；`test_ga4_outbox_done_does_not_clear_lpv_head`；`test_old_recompute_worker_cannot_clear_newer_stale_head`；leased 合并竞态；max epoch 不掩盖；event_count 在 unique unsupported 时仍可 complete；unique+unique-unsupported≠known0；时区不一致不得 complete；Property 变更新 binding id  
-- [ ] Commit `feat: GA4 sync with capability, revision outbox, scope coverage`
+- [x] 测：跨 LP；能力/质量门槛；缺 definition_date_status≠0；两定义  
+- [x] 测：归属失效 Outbox；跨日重算；scope 不全；`test_dates_before_scope_start_remain_partial`；`test_source_coverage_change_invalidates_dedupe_scope_coverage`；`test_binding_change_invalidates_scope_proof`；`test_sync_batch_atomic_data_and_coverage`；`test_ga4_outbox_done_does_not_clear_lpv_head`；`test_old_recompute_worker_cannot_clear_newer_stale_head`；leased 合并竞态；max epoch 不掩盖；event_count 在 unique unsupported 时仍可 complete；unique+unique-unsupported≠known0；时区不一致不得 complete；Property 变更新 binding id  
+- [x] Commit `feat: GA4 sync with capability, revision outbox, scope coverage`
 
 ---
 
@@ -938,7 +1004,7 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 - **开发：** 可自 **T1** 起实现与单元验收（不依赖 sync）。  
 - **集成验收：** 必须在 **T9 之后**、爬虫实际调用 SafeHttp **之前**完成（与并行图一致：`T12 可自 T1 开发，集成验收与爬虫调用须在 T9 之后`）。  
 
-- [ ] Commit `feat: SafeHttpClient with three-layer pin verification`
+- [x] Commit `feat: SafeHttpClient with three-layer pin verification`
 
 ---
 
@@ -968,7 +1034,7 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 
 **必测：** 跨 LP；历史全套版本钉住；`test_historical_recompute_fails_if_pinned_version_unavailable`；归属失效→stale→Value Recompute→旧 Worker 不能 clear；`test_ga4_outbox_done_does_not_clear_lpv_head`；跨日+scope 缺口日；input_manifest CAS；双能力维；缺 status≠0；必要 failed→页面 failed；`currency_mismatch`  
 **依赖：** T5–T11  
-- [ ] Commit `feat: page value engine with revision-aware freshness`
+- [x] Commit `feat: page value engine with revision-aware freshness`
 
 ---
 
@@ -977,7 +1043,7 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 **目标：** 按 M0 `openapi-frozen.md` 实现 dashboard / page-values / data-health；schema_version；`is_rankable` 服务端计算。  
 **不做：** 在实现中新增未冻结字段或改错误码语义。  
 **依赖：** T13 + M0 OpenAPI  
-- [ ] 契约测试对照冻结 OpenAPI → Commit `feat: values APIs per frozen OpenAPI`
+- [x] 契约测试对照冻结 OpenAPI → Commit `feat: values APIs per frozen OpenAPI`
 
 ---
 
@@ -990,8 +1056,8 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 **不做：** 软删回收站。  
 **Files:** routes_google/sites, audit helpers, tests  
 **依赖：** T8,T2  
-- [ ] 测 revoke 失败仍无 token；删站后 audit 在  
-- [ ] Commit `feat: disconnect revoke delete with durable audit`
+- [x] 测 revoke 失败仍无 token；删站后 audit 在  
+- [x] Commit `feat: disconnect revoke delete with durable audit`
 
 ---
 
@@ -999,7 +1065,7 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 
 **目标：** 五页+Login+Sites；siteId 缓存隔离；展示 realized_status / partial 分区 / 按定义拆分；无 AI。  
 **依赖：** T14 契约（可提前按冻结 OpenAPI 开发）  
-- [ ] ranking + siteId 测试 → Commit `feat: Website Intelligence React console`
+- [x] ranking + siteId 测试 → Commit `feat: Website Intelligence React console`
 
 ---
 
@@ -1007,7 +1073,7 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 
 **目标：** 自动化夹具 + 手工清单或正式延期单（签字人/原因/未完成/责任人/日期）。  
 **依赖：** M1–M4 代码  
-- [ ] Commit `test: P0 acceptance fixtures and deferral template`
+- [x] Commit `test: P0 acceptance fixtures and deferral template`
 
 ---
 
@@ -1092,28 +1158,28 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 
 ## 冻结前检查清单（最终验收）
 
-> **先完成 M0 文档包，再声明 v1.0。** 当前：**0/14 已确认**。
+> **先完成 M0 文档包，再声明 v1.0。** 当前：**14/14 已确认**（实现已落地；对照冻结包与提交记录回填）。
 
 | # | 项 | 优先级 |
 | --- | --- | --- |
-| [ ] | **M0** `DATA_DICTIONARY.md` 全表字段/UK/索引/FK/ON DELETE（含 users/sites/…）无摘要缺口 | P0 |
-| [ ] | **M0** `openapi-frozen.md` / `GA4_CAPABILITIES.md` / `reliability-test-matrix.md` / ops 两份 | P0 |
-| [ ] | **M0** `QUEUE_CONTRACTS.md` + `LPV_STATUS_RULES.md` | P0 |
-| [ ] | Value Recompute：合并/后继/租约/重试/dead；Outbox 依赖等待；完成 CAS | P0 |
-| [ ] | Manifest 一致性快照读取 + 旧 Worker 不得 clear 新 stale | P0 |
-| [ ] | 输入变更同事务 stale+enqueue；Coverage 批与下游入队不丢 | P0 |
-| [ ] | Binding FK 矩阵覆盖 Raw/Daily/Conversion/Attribution/Outbox/Status/Proof | P0 |
-| [ ] | Scope 缺口日 / proof 边界；head+input_manifest；Raw CHECK | P0 |
-| [ ] | T2 定义为「按冻结字典实现」，非「编写字典」 | P0 |
-| [ ] | 窗口状态 + rankable 特例 + 历史适用性 | P1 |
-| [ ] | 两类队列状态机分界 | P1 |
-| [ ] | Crawl / URL Identity 迁移 / 删站串行 | P1 |
-| [ ] | T12 开发←T1 / 集成←T9 | P1 |
-| [ ] | 矩阵含 Outbox↔Value 竞态与窗口汇总测项 | P1 |
+| [x] | **M0** `DATA_DICTIONARY.md` 全表字段/UK/索引/FK/ON DELETE（含 users/sites/…）无摘要缺口 | P0 |
+| [x] | **M0** `openapi-frozen.md` / `GA4_CAPABILITIES.md` / `reliability-test-matrix.md` / ops 两份 | P0 |
+| [x] | **M0** `QUEUE_CONTRACTS.md` + `LPV_STATUS_RULES.md` | P0 |
+| [x] | Value Recompute：合并/后继/租约/重试/dead；Outbox 依赖等待；完成 CAS | P0 |
+| [x] | Manifest 一致性快照读取 + 旧 Worker 不得 clear 新 stale | P0 |
+| [x] | 输入变更同事务 stale+enqueue；Coverage 批与下游入队不丢 | P0 |
+| [x] | Binding FK 矩阵覆盖 Raw/Daily/Conversion/Attribution/Outbox/Status/Proof | P0 |
+| [x] | Scope 缺口日 / proof 边界；head+input_manifest；Raw CHECK | P0 |
+| [x] | T2 定义为「按冻结字典实现」，非「编写字典」 | P0 |
+| [x] | 窗口状态 + rankable 特例 + 历史适用性 | P1 |
+| [x] | 两类队列状态机分界 | P1 |
+| [x] | Crawl / URL Identity 迁移 / 删站串行 | P1 |
+| [x] | T12 开发←T1 / 集成←T9 | P1 |
+| [x] | 矩阵含 Outbox↔Value 竞态与窗口汇总测项 | P1 |
 
 ---
 
 **Plan:** `docs/superpowers/plans/2026-11-30-data-foundation.md`
 
-**下一步：** 完成 **M0 设计冻结包**（尤其全表 `DATA_DICTIONARY.md`）后，再确认是否冻结 **v1.0** 并开始 **M1**；选择 Subagent-Driven 或 Inline。  
-**当前不得开始 T1 实现。**
+**状态（2026-12-02）：** M0–M4 / T1–T17 已合入；联调收尾（identity / event_count 物化）已合入。下一步：复跑同步/重算确认主榜 → 勾完手工清单或签字延期。  
+**正式延期/签字：** 若仍缺签字归档，使用 `docs/qa/manual-deferral-template.md`（禁止伪造签字）。
