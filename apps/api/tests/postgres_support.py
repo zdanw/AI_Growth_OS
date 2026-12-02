@@ -34,6 +34,12 @@ def postgres_available() -> bool:
             conn.execute(text("SELECT 1"))
         return True
     except Exception:
+        if os.environ.get("REQUIRE_POSTGRES"):
+            # CI sets REQUIRE_POSTGRES=1 so the suite cannot "pass" by skipping.
+            raise RuntimeError(
+                "Postgres is required but unreachable at "
+                f"{DATABASE_URL!r}; start the service or fix TEST_DATABASE_URL"
+            ) from None
         return False
     finally:
         engine.dispose()

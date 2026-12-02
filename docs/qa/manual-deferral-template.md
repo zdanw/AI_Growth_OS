@@ -28,8 +28,8 @@
 - [ ] GSC Search Analytics 同步与按日 coverage 核对
 - [ ] GA4 同步与转化 / 币种 / unique 语义核对
 - [ ] Disconnect / Revoke 真机验证
-- [ ] Crawl 触发：`POST .../crawl/jobs` 仍为 501 `not_implemented`
-- [ ] Sync Jobs：HTTP 触发仅为 lock/pending，Worker 全链路未从该路径拉起
+- [ ] Crawl 触发：`POST .../crawl/jobs` 入队后核对 robots/限速/`crawl_urls` 与终态
+- [ ] Sync Jobs：HTTP 触发入队与 Worker 全链路联调
 - [ ] 其它：________________________________
 
 ---

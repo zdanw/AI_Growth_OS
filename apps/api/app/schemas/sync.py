@@ -57,6 +57,7 @@ class CrawlJobListResponse(BaseModel):
 class CrawlJobCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    url_limit: int = Field(default=5000, ge=1, le=5000)
+    # Design §14: default 500, hard cap 2000.
+    url_limit: int = Field(default=500, ge=1, le=2000)
     robots_mode: Literal["respect", "ignore_approved"] = "respect"
     max_redirects: int = Field(default=5, ge=0, le=5)

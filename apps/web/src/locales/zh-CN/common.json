@@ -42,7 +42,8 @@
     "headStale": "Head 过期：",
     "loadingRanking": "加载排名中…",
     "mainRanking": "主榜（仅可排名）",
-    "emptyRankable": "该站点/窗口下没有可排名页面。"
+    "emptyRankable": "该站点/窗口下没有可排名页面。",
+    "emptyHint": "主榜需要：① 业务资料中配置转化定义；② GA4 属性在窗口内有事件；③ 再同步 GA4。当前若 GA4 无流量或未配转化，即使 GSC 有点击也会是 0。"
   },
   "pages": {
     "title": "页面",
@@ -50,6 +51,12 @@
     "onlyRankable": "only_rankable",
     "onlyRankableFalse": "false（诊断 / 全部状态）",
     "onlyRankableTrue": "true（服务端主榜过滤）",
+    "channel": "渠道",
+    "channelAll": "全部渠道",
+    "channelOrganic": "自然流量",
+    "channelGoogleOrganic": "Google 自然搜索",
+    "window": "窗口",
+    "windowOption": "{{days}} 天",
     "allRows": "全部返回行",
     "partitionKnown": "分区：known",
     "partitionPartial": "分区：partial",
@@ -88,10 +95,8 @@
     "oauthFailed": "Google 授权失败（{{reason}}）。请重试。",
     "selectGsc": "选择 GSC 站点",
     "selectGa4": "选择 GA4 属性",
-    "manualGsc": "GSC 站点 URL（可手动填写）",
-    "manualGa4": "GA4 Property ID（可手动填写）",
     "chooseOption": "请选择…",
-    "noGoogleResources": "当前 Google 账号下未列出任何 GSC/GA4 资源。请确认用的是有权限的账号，或下方手动填写。",
+    "noGoogleResources": "当前 Google 账号下未列出任何 GSC/GA4 资源。请换用有权限的账号重新 OAuth。",
     "saveBinding": "保存绑定",
     "bindingSaved": "绑定已保存。",
     "selectResourcesFirst": "请至少选择 GSC 或 GA4 资源。"

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { apiFetch } from "../api/client";
@@ -23,6 +23,8 @@ type CrawlList = {
   next_cursor: string | null;
 };
 
+const POLL_INTERVAL_MS = 5000;
+
 export function SyncJobsPage() {
   const { t } = useTranslation("common");
   const { token } = useAuth();
@@ -37,6 +39,16 @@ export function SyncJobsPage() {
   const crawlKey = siteId ? `crawl-jobs:${siteId}` : null;
   const crawlPath = siteId ? `/api/v1/sites/${siteId}/crawl/jobs` : null;
   const crawl = useCachedQuery<CrawlList>(crawlKey, crawlPath, token);
+
+  // Poll while the page is open so pending/running jobs settle without a manual refresh.
+  useEffect(() => {
+    if (!siteId || !token) return;
+    const timer = window.setInterval(() => {
+      sync.refetch();
+      crawl.refetch();
+    }, POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [siteId, token]); // refetch helpers only touch state; key follows siteId
 
   async function trigger(source: "gsc" | "ga4") {
     if (!siteId || !token) return;

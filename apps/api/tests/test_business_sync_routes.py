@@ -52,11 +52,15 @@ def client(biz_db_engine, monkeypatch):
     from app.db import reset_db_state
     from app.main import app
 
+    async def _fake_enqueue(**_kwargs):
+        return "test-arq-job-id"
+
     monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
     monkeypatch.setenv("ADMIN_SEED_EMAIL", ADMIN_EMAIL)
     monkeypatch.setenv("ADMIN_SEED_PASSWORD", ADMIN_PASSWORD)
     monkeypatch.setenv("JWT_SECRET_KEY", "test-jwt-secret-key-at-least-32-chars!!")
     monkeypatch.setenv("CREDENTIAL_ENCRYPT_KEY", ENCRYPT_KEY)
+    monkeypatch.setattr("app.api.routes_sync.enqueue_sync_job", _fake_enqueue)
     get_settings.cache_clear()
     reset_db_state()
 
@@ -165,9 +169,7 @@ def test_sync_job_create_list_and_get(client: TestClient, auth_headers: dict[str
 
 
 @requires_postgres
-def test_crawl_list_ok_post_not_implemented(
-    client: TestClient, auth_headers: dict[str, str]
-):
+def test_crawl_create_and_list(client: TestClient, auth_headers: dict[str, str]):
     site_id = _create_site(client, auth_headers)
     listed = client.get(f"/api/v1/sites/{site_id}/crawl/jobs", headers=auth_headers)
     assert listed.status_code == 200
@@ -178,8 +180,20 @@ def test_crawl_list_ok_post_not_implemented(
         headers=auth_headers,
         json={},
     )
-    assert created.status_code == 501
-    assert created.json()["error"]["code"] == "not_implemented"
+    # Crawl trigger is implemented: creates a pending job and enqueues it.
+    assert created.status_code == 201
+    body = created.json()
+    assert body["status"] == "pending"
+    assert body["url_limit"] == 500
+    assert body["robots_mode"] == "respect"
+
+    listed_again = client.get(
+        f"/api/v1/sites/{site_id}/crawl/jobs", headers=auth_headers
+    )
+    assert listed_again.status_code == 200
+    items = listed_again.json()["items"]
+    assert len(items) == 1
+    assert items[0]["id"] == body["id"]
 
 
 @requires_postgres

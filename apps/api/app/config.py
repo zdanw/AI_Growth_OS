@@ -37,6 +37,15 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_oauth_redirect_uri: str = ""
     frontend_base_url: str = "http://localhost:5173"
+    # Comma-separated allowlist. Production must set explicit HTTPS origins.
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    login_max_failures: int = 10
+    login_failure_window_seconds: int = 900
+    data_retention_days: int = 90
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @model_validator(mode="after")
     def reject_placeholder_in_production(self) -> Self:
@@ -52,6 +61,11 @@ class Settings(BaseSettings):
             raise ValueError(
                 "ADMIN_SEED_PASSWORD must not be the default weak value in production"
             )
+        origins = self.cors_origin_list
+        if not origins:
+            raise ValueError("CORS_ORIGINS must list at least one explicit origin in production")
+        if any("*" in origin for origin in origins):
+            raise ValueError("CORS_ORIGINS must not contain wildcard origins in production")
         return self
 
 

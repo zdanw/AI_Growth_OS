@@ -42,7 +42,8 @@
     "headStale": "Head stale:",
     "loadingRanking": "Loading ranking…",
     "mainRanking": "Main ranking (only_rankable)",
-    "emptyRankable": "No rankable pages for this site/window."
+    "emptyRankable": "No rankable pages for this site/window.",
+    "emptyHint": "Ranking needs: (1) conversion definitions in Business profile; (2) GA4 events in the window; (3) a GA4 re-sync. GSC clicks alone will not fill the board."
   },
   "pages": {
     "title": "Pages",
@@ -50,6 +51,12 @@
     "onlyRankable": "only_rankable",
     "onlyRankableFalse": "false (diagnostic / all statuses)",
     "onlyRankableTrue": "true (server main-board filter)",
+    "channel": "Channel",
+    "channelAll": "All channels",
+    "channelOrganic": "Organic",
+    "channelGoogleOrganic": "Google organic",
+    "window": "Window",
+    "windowOption": "{{days}} days",
     "allRows": "All returned rows",
     "partitionKnown": "Partition: known",
     "partitionPartial": "Partition: partial",
@@ -88,10 +95,8 @@
     "oauthFailed": "Google authorization failed ({{reason}}). Please retry.",
     "selectGsc": "Select GSC site",
     "selectGa4": "Select GA4 property",
-    "manualGsc": "GSC site URL (manual entry OK)",
-    "manualGa4": "GA4 property ID (manual entry OK)",
     "chooseOption": "Choose…",
-    "noGoogleResources": "No GSC/GA4 resources for this Google account. Use an account with access, or enter IDs manually below.",
+    "noGoogleResources": "No GSC/GA4 resources for this Google account. Re-run OAuth with an account that has access.",
     "saveBinding": "Save binding",
     "bindingSaved": "Binding saved.",
     "selectResourcesFirst": "Select at least a GSC site or GA4 property."

@@ -1,3 +1,11 @@
+"""Authentication dependency.
+
+Single-admin model: every authenticated user is the instance administrator.
+There is no per-user ACL; site isolation is enforced by explicit site_id in
+each route path + FK cascades, not by ownership rows. Do not add multi-tenant
+permission checks here without a schema change (see README「单管理员模型」).
+"""
+
 from __future__ import annotations
 
 import jwt

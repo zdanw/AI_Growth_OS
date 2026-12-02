@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { apiFetch } from "../api/client";
 import type { Site } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { siteQueryCache } from "../lib/siteQueryCache";
@@ -35,6 +36,27 @@ export function SiteProvider({ children }: { children: ReactNode }) {
       localStorage.removeItem(SITE_STORAGE_KEY);
     }
   }, [token]);
+
+  // Restore site label after refresh (localStorage only keeps siteId).
+  useEffect(() => {
+    if (!token || !siteId) return;
+    if (site?.id === siteId) return;
+    let cancelled = false;
+    apiFetch<Site>(`/api/v1/sites/${siteId}`, { token })
+      .then((fetched) => {
+        if (!cancelled) setSiteState(fetched);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSiteState(null);
+          setSiteId(null);
+          localStorage.removeItem(SITE_STORAGE_KEY);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, siteId, site?.id]);
 
   const setSite = useCallback((next: Site | null) => {
     setSiteState(next);

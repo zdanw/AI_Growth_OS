@@ -28,6 +28,7 @@ describe("logout clears site query cache and selection", () => {
     siteQueryCache.clear();
     localStorage.clear();
     apiFetchMock.mockReset();
+    apiFetchMock.mockImplementation(() => Promise.resolve(null));
     await i18n.changeLanguage("zh-CN");
   });
 

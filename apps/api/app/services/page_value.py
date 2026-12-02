@@ -35,6 +35,7 @@ from app.services.coverage import (
     rankable_day_statuses,
 )
 from app.services.site_config import load_config_version
+from app.services.site_time import site_yesterday
 from app.services.url_identity import upsert_identity
 from app.services.url_relations import load_relation_version
 
@@ -47,9 +48,6 @@ STATUS_FAILED = "failed"
 # Intermediate day marker only — inactive (def not effective) is skipped in window rollup.
 STATUS_INACTIVE = "inactive"
 
-
-def _utc_today() -> date:
-    return datetime.now(timezone.utc).date()
 
 _CHANNEL_GROUPS: dict[str, frozenset[str] | None] = {
     "all": None,
@@ -356,8 +354,9 @@ def build_input_manifest(
         )
     )
     if not relation_version:
+        # Relation v1 is created at site/config init; the read path never writes.
         raise PinnedVersionUnavailable(
-            f"No url_relation_version for site {site_id}"
+            f"No url_relation_version for site {site_id}; initialize site config"
         )
 
     definitions = list(
@@ -589,7 +588,11 @@ def recompute_page_values(
     manifest: dict[str, Any] | None = None,
 ) -> PageValueSnapshot:
     """Compute a new immutable page_value snapshot from a pinned input_manifest."""
-    end = end_date or _utc_today()
+    site = db.get(Site, site_id)
+    if site is None:
+        raise PageValueError(f"Site {site_id} not found")
+    # Default window end = yesterday in the site's calendar (today is incomplete).
+    end = end_date or site_yesterday(site.timezone)
     if manifest is None:
         manifest = build_input_manifest(
             db,
@@ -622,9 +625,6 @@ def recompute_page_values(
     fp = fingerprint_manifest(manifest)
     days = window_dates(end_date=end, window_days=window_days)
     groups = channel_groups_for(channel)
-    site = db.get(Site, site_id)
-    if site is None:
-        raise PageValueError(f"Site {site_id} not found")
     site_currency = site.currency
     pinned_revs = _pinned_revision_map(manifest)
 

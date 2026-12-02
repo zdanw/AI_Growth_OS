@@ -279,6 +279,24 @@ def commit_relation_version(db: Session, *, site_id: uuid.UUID) -> UrlRelationVe
     return row
 
 
+def ensure_relation_version(
+    db: Session, *, site_id: uuid.UUID
+) -> UrlRelationVersion:
+    """Return the latest relation version, creating an empty v1 if none exists.
+
+    Called from site/config initialization so the LPV read path never writes.
+    """
+    existing = db.scalar(
+        select(UrlRelationVersion)
+        .where(UrlRelationVersion.site_id == site_id)
+        .order_by(UrlRelationVersion.version.desc())
+        .limit(1)
+    )
+    if existing is not None:
+        return existing
+    return commit_relation_version(db, site_id=site_id)
+
+
 def load_relation_version(
     db: Session, *, site_id: uuid.UUID, version: int
 ) -> dict[str, Any]:

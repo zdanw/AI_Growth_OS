@@ -1,0 +1,200 @@
+
+Noel Ceta
+@noelcetaSEO
+Fable 5.2 is a better SEO than most agencies. If you feed it this.
+(30 moves, the data each one needs, and where to get it)
+Most people ask Claude "how do I improve my SEO" and get a generic blog post back.
+The problem isn't the model. It's the data. Claude can't see your Search Console, your pages or your sales. Give it those, plus the rules we use on client sites, and it does in an hour what takes an SEO a week.
+This is the exact setup:
+What to export (20 minutes, all free)
+How to load it into Claude
+30 moves, in order, each with a prompt you copy and paste
+One client, 16 months: 18.1M clicks from Google. 
+Before someone starts crying: Yes, I know, Fable wasn't released when these results were achieved. That doesn't change anything, because I am sharing my own custom processes. Fable simply speeds up work that a couple of people had to handle previously.
+SEO hasn't changed, just the execution has.
+Part 1: Get your data (20 minutes)
+You need 6 files and one page of notes. Everything is free.
+File 1: Search Console, searches and pages
+Search Console > Performance > Search results
+Date > Compare > "Compare last 3 months to previous period" > Apply
+Export (top right) > Download CSV. Unzip it.
+Keep Queries.csv and Pages.csv.
+File 2: Which page ranks for which search
+The normal export doesn't link searches to pages. You need this for half the moves.
+Open a Google Sheet. Extensions > Add-ons > install "Search Analytics for Sheets" (free).
+Pull your site, last 3 months, group by Query and Page.
+Do a second pull for the 3 months before that.
+Download both as CSV: query-page-now.csv and query-page-before.csv.
+File 3: Pages Google won't show
+Search Console > Indexing > Pages
+Under "Why pages aren't indexed", open each reason and Export.
+File 4: Your links
+Search Console > Links
+Export "Top linked pages" (external links) and "Internal links".
+File 5: A crawl of your site
+Download Screaming Frog (free up to 500 URLs).
+Crawl your homepage.
+Internal tab > filter HTML > Export. You get every page's title, H1, word count, status code, canonical, indexability and internal links in one file.
+File 6: What makes money
+Google Analytics > Reports > Engagement > Landing page.
+Add your key events (purchases, sign-ups, form fills). Last 3 months.
+Share > Download file > CSV.
+No analytics? Skip it and list your money pages by hand in the notes.
+Your notes (one page, plain text):
+What you sell, and to who
+Your money pages: the 5 to 20 URLs where people buy, sign up or ask for a quote
+Average order or contract value per product or service (a rough guess is fine)
+Countries or areas you serve
+3 to 5 competitors you lose deals to
+Your brand name (Claude leaves it out of every analysis)
+10 questions customers ask before buying (from sales calls, support or reviews)
+That last one is gold. It's the words your buyers actually use.
+Optional, if you pay for an SEO tool: backlink exports for you and 3 competitors, and a keyword gap export. Unlocks moves 24 to 27.
+Part 2: Load it into Claude
+Claude > Projects > New project. Call it "SEO".
+Upload all the files to the project.
+Paste your notes into the project instructions.
+Paste the master prompt below into the instructions too.
+Pick Fable 5.2. Turn on web search.
+Every chat in the project now starts knowing your site.
+The master prompt:
+You're a senior SEO working on my site. The project files are my real data: Search Console exports, a site crawl, links, and conversions by landing page. My notes describe the business.
+
+Rules:
+- Use code for every calculation. Only use numbers from my files. No industry averages, no made-up benchmarks.
+- Leave out every search that contains my brand name, including when you work out my averages.
+- Compare me with my own site, never with "typical" CTRs or positions from the internet.
+- Prioritise by value, not traffic: searches x what that page is worth to me. Money pages first.
+- Fix existing pages before suggesting new ones.
+- One search = one page. Never suggest two pages for the same intent.
+- For any page, say whether the problem is: Google can't index it, two of my pages compete, the format is wrong, the content is thin, it lacks internal links, or it lacks backlinks. In that order. Don't skip to links.
+- If my files can't answer something, say what file you need instead of guessing.
+- Plain English. Give me a table first, then exact changes. Say how long each fix takes (15 min, 1 hour, half a day).
+Part 3: The 30 moves
+Run them in order, one per chat. Each shows the files it uses and the prompt to paste.
+Know what matters
+1. Rank your pages by money, not traffic
+Uses: File 1, File 6, notes
+Join my pages with conversions and my value notes. Give me every page's clicks, conversions and estimated monthly value. Mark my money pages. Which 10 pages matter most to revenue, and which high-traffic pages make nothing?
+2. Give every page one main keyword
+Uses: File 2, File 5, notes
+For each money page and top 30 page by clicks, pick one main keyword: the search that matches what the page sells, not just what it ranks for today. Never my brand. Show the keyword, its impressions, current position, and flag pages where the best search is NOT what the page currently gets.
+3. Find your real competitors
+Uses: notes, web search
+Take my 10 most valuable keywords. For each, search the web and list the sites ranking. Keep only sites selling the same thing to the same buyer. Drop directories, marketplaces, forums, news sites and big national brands: list those separately as link opportunities. Which competitors show up most?
+Tip: Claude's web search isn't Google's exact top 10. For your 5 biggest keywords, Google them in a private window and paste the top 10 URLs into the chat.
+Real example: an SEO tool listed 15 "competitors" for one of our clients. Only 5 were real. The rest were parts shops, a forum and a national brand.
+Fix what stops Google showing your pages
+4. Find pages Google quietly dropped
+Uses: File 1, File 2
+Find pages with 100+ impressions in the earlier period and close to zero now. List them with their old clicks, old top search and value. These likely fell out of Google.
+Real example: a guide getting 142,770 impressions a month at position 3.5 vanished from Google. Nobody noticed for 5 months.
+5. Find indexing problems on pages that matter
+Uses: File 3, File 5, notes
+Cross-check my not-indexed exports and crawl against my money pages and top 50 pages. Flag: 4xx/5xx, redirects, noindex, canonicals pointing elsewhere, and pages blocked by robots. Mark anything on a money page as critical. For each, tell me the exact fix.
+Then: paste each fixed URL into Search Console's inspection bar and click Request indexing.
+6. Find template problems
+Uses: File 5
+Group my crawl by page type (from the URL pattern). Find problems shared by many pages of one type: missing or duplicate titles, missing H1s, thin word counts, wrong canonicals. Tell me which are template fixes I can make once.
+Stop your pages fighting each other
+7. Find pages competing for one search
+Uses: File 2
+Find searches where 2+ of my pages get impressions and the second page gets 30%+ of them, both in the top 50. Rank by impressions. For each, which page should win (the one already ranking higher, especially if top 3)?
+Real example: two pages on one client site split a search almost 50/50: #9 and #11. Neither made page one.
+8. Merge, redirect or retarget
+Uses: File 1, File 2, File 6
+For each conflict, tell me what to do with the losing page: retarget it to a different search, or merge it into the winner with a 301. Merge only if it has under 10 clicks a year and the winner has 5x more. Never merge a page with conversions without flagging it. Write the internal link I should add from the loser to the winner.
+Match what Google ranks
+9. Check format against the top 10
+Uses: web search (or pasted top 10s), notes
+For my 10 most valuable keywords, classify each ranking result: product or service page, guide, list, comparison, pricing page, tool, forum, video. If 5+ are one type and my page is a different type, tell me to change format. If the results are mixed, say format isn't the problem.
+Real example: for one client search, 6 of 9 results were directories. Building links to the service page would've been wasted. The fix was getting listed on those directories.
+10. Check price intent
+Uses: File 2, notes
+Find my searches containing price, cost, pricing, how much, cheap, quote, plans or vs. Does the ranking page show prices near the top? If not, draft a pricing section with what I can share.
+Rewrite and deepen (this moves rankings more than anything)
+11. Find thin pages
+Uses: File 5, web search
+For my 15 most valuable pages, compare my word count with the median of the top 3 results for the main keyword. Not the longest result, the median. Flag pages under half the median.
+Real example: a client homepage held their biggest search at position 17.8 with 696 words. The top 3 median was 1,409.
+12. Find missing subtopics
+Uses: web search, one URL at a time
+Read my page [URL] and the top 3 results for [keyword]. List subtopics at least 2 of the 3 cover that I don't. List terms most top pages use that I never mention. Then write the missing sections in my voice.
+13. Answer buyer questions on the page
+Uses: notes (customer questions), File 2
+Take my customer questions and every question-style search in my data (how, what, why, can, is, does, should, which). Match each to the page that should answer it. Where the page doesn't answer it directly, write a 2-4 sentence answer under a heading that matches the question.
+14. Rewrite the top of every money page
+Uses: notes, one URL at a time
+Rewrite the first screen of [URL]. Answer the searcher in the first paragraph. Add what most often goes missing on buying pages: price or "from" price, what's included, guarantee, proof (reviews, numbers, logos). No filler like "in today's world" or "comprehensive guide".
+15. Fix near-duplicate pages
+Uses: File 5
+Find groups of pages built from the same template (product, category, location or feature pages). Which share most of their text? For the top 50 by clicks, tell me what unique content each needs. For the rest, how to improve the template.
+Internal links (cheap, and underrated)
+16. Find under-linked pages
+Uses: File 4, File 5
+Work out my median internal links per page. List money pages and top-50 pages with under half the median. Also list pages with 0 internal links.
+Real example: a client service page had 0 internal links pointing at it. Position 16.7, clicks down from 211 to 48 in 90 days.
+17. Write the links for you
+Uses: File 2, File 5
+For each under-linked page, find 5 of my pages most related to its main keyword (by the searches they already get). For each, write the exact sentence to add and the link text. Link text describes the destination, never "click here", never inside a heading.
+18. Connect guides and money pages
+Uses: File 5, notes
+Map every guide or blog post to the money page it supports. Which guides don't link to a money page? Which money pages don't link back to their best 2-3 guides? Give me the links to add.
+Bring back lost traffic
+19. Find what fell, and why
+Uses: File 1, File 2
+Find pages that had 30+ clicks in the earlier period and dropped 40%+. Sort by clicks lost. Focus on pages that explain 80% of the loss, max 30. For each: did position drop by 1+ (lost rankings, refresh it) or did impressions drop at the same position (less demand, leave it)? Also tell me if the whole site dropped at once.
+Don't blame a Google update unless Google's Search Status Dashboard shows one on those dates.
+20. Push positions 11 to 20 onto page one
+Uses: File 2
+List searches where I'm at position 11 to 20, more than one word, sorted by impressions. Name the page for each. For the top 10, tell me if they need content, internal links or backlinks, using the order in your rules.
+Real example: one client page sat at 11.7. After 1 link it hit 6.2, and clicks went from 127 to 1,244 a month.
+21. Set refresh dates
+Uses: File 5
+Find pages with prices, plans, years, statistics, "best" or rankings in the title or content. Give me a yearly refresh list, oldest first.
+More clicks from rankings you have
+22. Rewrite titles only where the numbers say so
+Uses: File 1, File 2
+Find page-one searches with 2,000+ impressions where my CTR is under half my own site's median CTR at that same position. Rank by clicks missed. Write 2 new titles (under 60 characters) and a meta description (110-160) for the top 10. Skip pages beyond page one: titles won't move those.
+Watch out: some impressions are bots and rank trackers. We've seen position 3.6 with 689,000 impressions and a 0.02% click rate. That's not a title problem.
+23. Fix titles and H1s across the site
+Uses: File 5, move 2
+Check every page: main keyword in the title, at least half its words in the H1, and in the first paragraph. Titles 30-60 characters. Flag duplicates. Give me a fix list as a table I can hand to whoever edits the site.
+Links (only where the data says links)
+24. Decide which pages actually need links
+Uses: File 4, link tool export (optional), web search
+For my 15 most valuable keywords, compare my domain authority with the median of the ranking sites, leaving out directories, marketplaces and big brands. Below the median: needs links. Above it and still not ranking: it's not links, go back to content and internal links. Under 20 searches a month and no impressions: skip.
+Real example: one client's first link plan said 134 links. After checking format and content first: 29.
+25. Size the link plan
+Uses: move 24 results
+For pages that need links: 4+ competitors within reach of my authority = about 3 links. 2-3 = about 6. 0-1 = about 10. Max 15 per page. If I'm behind on most pages, plan links to the homepage and 1-2 hub pages instead. Anchor mix: about 50% brand or URL, 35% partial, 5% generic, 10% exact max.
+26. Find sites that link to competitors, not you
+Uses: backlink exports for you + 3 competitors
+Find sites linking to 2+ of my competitors but not to me. Group by type: roundups, directories, resource pages, news, partners. For each roundup, write a 2-sentence pitch saying exactly what to add and one fact they can check.
+27. Find link-worthy data you already have
+Uses: notes, File 6
+Based on my business, what original numbers could I publish that writers in my industry would cite? (Prices, averages, survey results, usage stats.) Pick the best 3, and write a short pitch for each.
+Honest number: we measured 27 link batches on one client. 17 beat the rest of the site. 10 didn't. Links work most of the time, not every time.
+New pages (only now)
+28. Find gaps competitors already proved
+Uses: keyword gap export (optional), File 2, web search
+Find searches where 2+ of my competitors rank top 20, or one ranks top 10 with 50+ searches a month, and I have no page. Group searches one competitor page ranks for into one topic: that's one page, not ten. Drop anything I don't sell or with no path to a sale. Rank by value.
+Clean up and measure
+29. Prune safely
+Uses: File 1, File 4, File 5, File 6
+Find pages with no clicks, no links and no conversions in 16 months. Split into: noindex (thank-you, test, filter, utility), delete with 410 (junk under 300 words), redirect to the closest live page (replaced content). Never touch about, contact, legal or pricing pages.
+30. Measure what worked
+Uses: fresh File 1 exports, your change log
+Here's what I changed and when. For each page, compare clicks in the 28 days before with days 30-60 and 60-90 after. Compare with the whole site over the same days. Win = +10% or better against the site, loss = -10% or worse. Under 10 clicks before? Use impressions.
+Rule: don't rewrite a page and build links to it in the same month. You'll never know which one worked.
+Another client: from about 50 to 1,700 clicks a day in 16 months.
+How to run it
+Week 1: moves 1 to 8. Most sites find their biggest problem here.
+Week 2: moves 9 to 18. Rewrites and internal links.
+Week 3: moves 19 to 23.
+Month 2: links and new pages, only where the data says so.
+Every month: export fresh files, run move 30, repeat what worked.
+And another: from almost zero to about 800 clicks a day.
+That's the whole playbook. It's the same order we use on client sites.
+Want us to run it for you?
+Comment "AUDIT", drop your URL, and I'll send you the first 5 fixes your site needs.

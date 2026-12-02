@@ -175,6 +175,7 @@ class SafeHttpClient:
         max_redirects: int = _DEFAULT_MAX_REDIRECTS,
         timeout: float = _DEFAULT_TIMEOUT,
         allowlist: set[str] | frozenset[str] | None = None,
+        max_body_bytes: int | None = None,
     ) -> None:
         self._resolver = resolver or default_resolve
         self._create_connection = create_connection or socket.create_connection
@@ -182,6 +183,7 @@ class SafeHttpClient:
         self._max_redirects = max_redirects
         self._timeout = timeout
         self._allowlist = frozenset(allowlist) if allowlist else None
+        self._max_body_bytes = max_body_bytes
 
     def request(
         self,
@@ -263,7 +265,12 @@ class SafeHttpClient:
 
             conn.request(method.upper(), target.path, body=content, headers=req_headers)
             raw = conn.getresponse()
-            body = raw.read()
+            # Read at most max_body_bytes + 1 so callers can detect oversize.
+            body = (
+                raw.read(self._max_body_bytes + 1)
+                if self._max_body_bytes is not None
+                else raw.read()
+            )
             status = raw.status
             reason = raw.reason
             resp_headers = httpx.Headers({k: v for k, v in raw.getheaders()})

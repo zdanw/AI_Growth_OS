@@ -47,6 +47,32 @@ def run_with_sync_lock(
     return result
 
 
+def _claim_or_acquire_job(
+    lock_db: Session,
+    *,
+    site_id: uuid.UUID,
+    source: str,
+    batch_id: uuid.UUID,
+    sync_job_id: uuid.UUID | None,
+) -> SyncJob:
+    """Use API-created pending job when present; otherwise acquire a new lock."""
+    if sync_job_id is not None:
+        job = lock_db.get(SyncJob, sync_job_id)
+        if (
+            job is not None
+            and job.site_id == site_id
+            and job.source == source
+            and job.status in {"pending", "running"}
+        ):
+            mark_sync_running(lock_db, job, sync_batch_id=batch_id)
+            return job
+    job = acquire_sync_lock(
+        lock_db, site_id=site_id, source=source, sync_batch_id=batch_id
+    )
+    mark_sync_running(lock_db, job, sync_batch_id=batch_id)
+    return job
+
+
 def sync_gsc_for_site(
     db: Session | None = None,
     *,
@@ -54,6 +80,7 @@ def sync_gsc_for_site(
     start_date: date,
     end_date: date,
     session_factory: Any | None = None,
+    sync_job_id: uuid.UUID | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Run GSC sync under site+gsc lock without holding the lock txn across HTTP.
@@ -75,11 +102,24 @@ def sync_gsc_for_site(
                         **deleted_site_noop(site_id),
                         "sync_batch_id": str(batch_id),
                     }
-                job = acquire_sync_lock(
-                    lock_db, site_id=site_id, source="gsc", sync_batch_id=batch_id
-                )
-                mark_sync_running(lock_db, job, sync_batch_id=batch_id)
+                try:
+                    job = _claim_or_acquire_job(
+                        lock_db,
+                        site_id=site_id,
+                        source="gsc",
+                        batch_id=batch_id,
+                        sync_job_id=sync_job_id,
+                    )
+                except SyncLockConflict as exc:
+                    # Scheduled runs skip while a user-triggered sync holds the lock.
+                    return {
+                        "status": "skipped",
+                        "reason": "sync_locked",
+                        "sync_batch_id": str(batch_id),
+                        "detail": str(exc),
+                    }
                 job_id = job.id
+                batch_id = job.sync_batch_id or batch_id
         try:
             result = sync_gsc_site(
                 session_factory=factory,
@@ -139,18 +179,30 @@ async def sync_gsc_job(
     site_id: str,
     start_date: str,
     end_date: str,
+    sync_job_id: str | None = None,
 ) -> dict[str, Any]:
     """ARQ entry: lock, HTTP fetch outside txn, short apply txn."""
+    from app.workers.enqueue import enqueue_value_recompute_kick
+
     factory = get_session_factory()
     sid = uuid.UUID(site_id)
+    existing = uuid.UUID(sync_job_id) if sync_job_id else None
     result = sync_gsc_for_site(
         session_factory=factory,
         site_id=sid,
         start_date=date.fromisoformat(start_date),
         end_date=date.fromisoformat(end_date),
+        sync_job_id=existing,
     )
     if result.get("reason") == "site_deleted":
         return result
+    if result.get("reason") == "sync_locked":
+        return result
+    try:
+        await enqueue_value_recompute_kick()
+    except Exception:
+        # Sync data is already committed; value kick is best-effort.
+        pass
     return {
         "sync_batch_id": str(result["sync_batch_id"]),
         "site_id": site_id,
@@ -165,6 +217,7 @@ def sync_ga4_for_site(
     start_date: date,
     end_date: date,
     session_factory: Any | None = None,
+    sync_job_id: uuid.UUID | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Run GA4 sync under site+ga4 lock without holding the lock txn across HTTP."""
@@ -179,11 +232,23 @@ def sync_ga4_for_site(
                         **deleted_site_noop(site_id),
                         "sync_batch_id": str(batch_id),
                     }
-                job = acquire_sync_lock(
-                    lock_db, site_id=site_id, source="ga4", sync_batch_id=batch_id
-                )
-                mark_sync_running(lock_db, job, sync_batch_id=batch_id)
+                try:
+                    job = _claim_or_acquire_job(
+                        lock_db,
+                        site_id=site_id,
+                        source="ga4",
+                        batch_id=batch_id,
+                        sync_job_id=sync_job_id,
+                    )
+                except SyncLockConflict as exc:
+                    return {
+                        "status": "skipped",
+                        "reason": "sync_locked",
+                        "sync_batch_id": str(batch_id),
+                        "detail": str(exc),
+                    }
                 job_id = job.id
+                batch_id = job.sync_batch_id or batch_id
         try:
             result = sync_ga4_site(
                 session_factory=factory,
@@ -243,18 +308,29 @@ async def sync_ga4_job(
     site_id: str,
     start_date: str,
     end_date: str,
+    sync_job_id: str | None = None,
 ) -> dict[str, Any]:
     """ARQ entry: GA4 lock, HTTP fetch outside txn, short apply txn."""
+    from app.workers.enqueue import enqueue_value_recompute_kick
+
     factory = get_session_factory()
     sid = uuid.UUID(site_id)
+    existing = uuid.UUID(sync_job_id) if sync_job_id else None
     result = sync_ga4_for_site(
         session_factory=factory,
         site_id=sid,
         start_date=date.fromisoformat(start_date),
         end_date=date.fromisoformat(end_date),
+        sync_job_id=existing,
     )
     if result.get("reason") == "site_deleted":
         return result
+    if result.get("reason") == "sync_locked":
+        return result
+    try:
+        await enqueue_value_recompute_kick()
+    except Exception:
+        pass
     return {
         "sync_batch_id": str(result["sync_batch_id"]),
         "site_id": site_id,

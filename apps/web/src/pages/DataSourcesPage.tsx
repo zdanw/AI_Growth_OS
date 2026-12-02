@@ -252,15 +252,6 @@ export function DataSourcesPage() {
               </label>
             ) : null}
 
-            <label className="stack">
-              <span>{t("dataSources.manualGsc")}</span>
-              <input
-                value={selectedGsc}
-                onChange={(e) => setSelectedGsc(e.target.value.trim())}
-                placeholder="sc-domain:bebcare.com 或 https://bebcare.com/"
-              />
-            </label>
-
             {(resources?.ga4_properties.length ?? 0) > 0 ? (
               <label className="stack">
                 <span>{t("dataSources.selectGa4")}</span>
@@ -280,15 +271,6 @@ export function DataSourcesPage() {
                 </select>
               </label>
             ) : null}
-
-            <label className="stack">
-              <span>{t("dataSources.manualGa4")}</span>
-              <input
-                value={selectedGa4}
-                onChange={(e) => setSelectedGa4(e.target.value.trim())}
-                placeholder="properties/123456789"
-              />
-            </label>
 
             {resourcesError ? <p className="error">{resourcesError}</p> : null}
 

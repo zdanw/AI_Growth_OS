@@ -95,6 +95,14 @@ export function DashboardPage() {
         rows={ranking.data?.rows ?? []}
         emptyLabel={t("dashboard.emptyRankable")}
       />
+      {dash.data && dash.data.rankable_page_count === 0 && !ranking.loading ? (
+        <p className="muted">
+          {t("dashboard.emptyHint")}{" "}
+          <Link to="/business-profile">{t("nav.businessProfile")}</Link>
+          {" · "}
+          <Link to="/data-sources">{t("nav.dataSources")}</Link>
+        </p>
+      ) : null}
     </div>
   );
 }

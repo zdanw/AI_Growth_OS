@@ -10,26 +10,33 @@ import { pageValuesCacheKey } from "../lib/cacheKeys";
 import { partitionByRealizedStatus } from "../lib/ranking";
 import { useSite } from "../site/SiteContext";
 
-const CHANNEL = "organic";
-const WINDOW_DAYS = 28;
+const CHANNELS = [
+  { value: "all", labelKey: "pages.channelAll" },
+  { value: "organic", labelKey: "pages.channelOrganic" },
+  { value: "google_organic", labelKey: "pages.channelGoogleOrganic" },
+] as const;
+
+const WINDOW_OPTIONS = [7, 14, 28, 90];
 
 export function PagesPage() {
   const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId } = useSite();
+  const [channel, setChannel] = useState<string>("organic");
+  const [windowDays, setWindowDays] = useState<number>(28);
   // Diagnostic board: request all rows (only_rankable=false). Main board stays server-side.
   const [onlyRankable, setOnlyRankable] = useState(false);
 
   const key = siteId
     ? pageValuesCacheKey({
         siteId,
-        channel: CHANNEL,
-        windowDays: WINDOW_DAYS,
+        channel,
+        windowDays,
         onlyRankable,
       })
     : null;
   const path = siteId
-    ? `/api/v1/sites/${siteId}/page-values?channel=${CHANNEL}&window_days=${WINDOW_DAYS}&only_rankable=${onlyRankable}`
+    ? `/api/v1/sites/${siteId}/page-values?channel=${channel}&window_days=${windowDays}&only_rankable=${onlyRankable}`
     : null;
   const query = useCachedQuery<PageValuesResponse>(key, path, token);
 
@@ -58,6 +65,29 @@ export function PagesPage() {
       </header>
 
       <div className="toolbar">
+        <label>
+          <span>{t("pages.channel")}</span>
+          <select value={channel} onChange={(e) => setChannel(e.target.value)}>
+            {CHANNELS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {t(option.labelKey)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>{t("pages.window")}</span>
+          <select
+            value={String(windowDays)}
+            onChange={(e) => setWindowDays(Number(e.target.value))}
+          >
+            {WINDOW_OPTIONS.map((days) => (
+              <option key={days} value={String(days)}>
+                {t("pages.windowOption", { days })}
+              </option>
+            ))}
+          </select>
+        </label>
         <label>
           <span>{t("pages.onlyRankable")}</span>
           <select

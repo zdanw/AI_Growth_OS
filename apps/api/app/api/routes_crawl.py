@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
@@ -11,6 +12,7 @@ from app.api.errors import api_error
 from app.db import get_db
 from app.models import CrawlJob, Site, User
 from app.schemas.sync import CrawlJobCreate, CrawlJobListResponse, CrawlJobOut
+from app.workers.enqueue import enqueue_crawl_job
 
 router = APIRouter(prefix="/sites/{site_id}/crawl/jobs", tags=["crawl"])
 
@@ -26,20 +28,43 @@ def _get_site_or_404(db: Session, site_id: uuid.UUID) -> Site:
 
 
 @router.post("", response_model=CrawlJobOut, status_code=201)
-def create_crawl_job(
+async def create_crawl_job(
     site_id: uuid.UUID,
     body: CrawlJobCreate,
     _current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> CrawlJobOut:
-    """Crawl trigger worker is incomplete — refuse fake success (OpenAPI gap)."""
+    """Create a pending crawl job and enqueue it on the worker."""
     _get_site_or_404(db, site_id)
-    _ = body
-    raise api_error(
-        "not_implemented",
-        "Crawl job trigger is not available yet (worker incomplete)",
-        501,
+    job = CrawlJob(
+        id=uuid.uuid4(),
+        site_id=site_id,
+        status="pending",
+        url_limit=body.url_limit,
+        robots_mode=body.robots_mode,
+        max_redirects=body.max_redirects,
+        stats_json={"queued_at": datetime.now(timezone.utc).isoformat()},
     )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    try:
+        await enqueue_crawl_job(job_id=str(job.id))
+    except Exception as exc:
+        job.status = "failed"
+        job.stats_json = {
+            **dict(job.stats_json or {}),
+            "enqueue_error": str(exc),
+        }
+        job.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        raise api_error(
+            "validation_error",
+            f"Crawl job created but enqueue failed (is Redis/worker up?): {exc}",
+            503,
+        ) from exc
+    return CrawlJobOut.model_validate(job)
 
 
 @router.get("", response_model=CrawlJobListResponse)

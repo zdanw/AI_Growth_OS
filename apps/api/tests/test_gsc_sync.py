@@ -263,8 +263,10 @@ def test_token_refresh_requires_google_client_settings(monkeypatch):
     from app.models import GoogleCredential
     from app.services.google_gsc import GscSyncError, _access_token
 
-    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
-    monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+    # Empty strings override repo .env values (env vars win in pydantic-settings),
+    # so this test is hermetic even on machines with real Google credentials.
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "")
     monkeypatch.setenv("CREDENTIAL_ENCRYPT_KEY", ENCRYPT_KEY)
     get_settings.cache_clear()
 

@@ -50,8 +50,8 @@
 
 以下项来自 M4 收尾（T16），手工验收时如实记录，勿假装通过：
 
-- [ ] **Crawl POST**：`POST /api/v1/sites/{site_id}/crawl/jobs` 当前返回 **501 `not_implemented`**（列表可读）
-- [ ] **Sync 触发仅为锁行**：`POST .../sync/jobs` 创建 pending 锁；HTTP 路径尚未启动完整 Worker 流水线时，任务可能长期 pending
+- [ ] **Crawl POST**：`POST /api/v1/sites/{site_id}/crawl/jobs` 创建 pending 任务并依赖 Redis/Worker 执行；核对 robots 跳过、`crawl_urls` 落库与终态（complete/partial/failed）
+- [ ] **Sync 触发**：`POST .../sync/jobs` 创建 pending 锁并立即入队；Worker 未启动时应返回 503 并将任务置 failed，而非长期 pending
 
 ## G. 通过条件
 

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db import get_session_factory
@@ -17,13 +18,18 @@ from app.services.page_value import (
     claim_manifest_on_head,
     recompute_page_values,
 )
+from app.services.site_time import site_yesterday
 from app.workers.site_guard import lock_site_or_none
 
 LEASE_SECONDS = 60
 BLOCKER_RETRY_SECONDS = 5
+# Drain up to N queued tasks per kick before yielding to the next cron tick.
+DRAIN_MAX = 25
 OUTBOX_TERMINAL = frozenset({"done", "superseded"})
 OUTBOX_FATAL = frozenset({"dead", "failed"})
 _LEASEABLE = frozenset({"pending", "leased", "processing"})
+
+log = logging.getLogger("app.workers.value")
 
 
 def _now() -> datetime:
@@ -43,6 +49,30 @@ def _lock_value_queue(
 
 def _backoff_seconds(attempt_count: int) -> int:
     return min(300, 2 ** max(attempt_count, 0))
+
+
+def queue_depth(db: Session, *, now: datetime | None = None) -> int:
+    """Count rows currently eligible for leasing (pending or expired lease)."""
+    ts = now or _now()
+    expired = (
+        ValueRecomputeQueue.status.in_(["leased", "processing"])
+        & ValueRecomputeQueue.lease_until.is_not(None)
+        & (ValueRecomputeQueue.lease_until < ts)
+    )
+    return int(
+        db.scalar(
+            select(func.count())
+            .select_from(ValueRecomputeQueue)
+            .where(
+                or_(ValueRecomputeQueue.status == "pending", expired),
+                or_(
+                    ValueRecomputeQueue.next_attempt_at.is_(None),
+                    ValueRecomputeQueue.next_attempt_at <= ts,
+                ),
+            )
+        )
+        or 0
+    )
 
 
 def blockers_state(
@@ -241,7 +271,7 @@ def process_value_recompute(
         return {"status": "failed", "reason": "missing_head"}
 
     observed_fp = head.expected_input_fingerprint
-    end = end_date or datetime.now(timezone.utc).date()
+    end = end_date or site_yesterday(site.timezone)
 
     try:
         manifest = build_input_manifest(
@@ -311,27 +341,56 @@ def process_value_recompute(
 
 
 async def process_value_recompute_job(ctx: dict[str, Any]) -> dict[str, Any]:
-    """ARQ entry: lease one task and process it."""
+    """ARQ entry: drain up to ``DRAIN_MAX`` leased tasks, then report depth."""
     owner = str(ctx.get("job_id") or f"worker:{uuid.uuid4()}")
     factory = get_session_factory()
-    with factory() as db:
-        with db.begin():
-            leased = lease_value_recompute(db, owner=owner)
-            if leased is None:
-                return {"status": "idle"}
-            queue_id = leased.id
-            token = str(leased.lease_token)
-        with db.begin():
-            return process_value_recompute(
-                db, queue_id=queue_id, lease_token=token, owner=owner
+    processed = 0
+
+    for _ in range(DRAIN_MAX):
+        with factory() as db:
+            with db.begin():
+                leased = lease_value_recompute(db, owner=owner)
+                if leased is None:
+                    depth = queue_depth(db)
+                    log.info(
+                        "value_recompute_idle processed=%d queue_depth=%d",
+                        processed,
+                        depth,
+                    )
+                    return {
+                        "status": "idle",
+                        "processed": processed,
+                        "queue_depth": depth,
+                    }
+                queue_id = leased.id
+                token = str(leased.lease_token)
+
+        with factory() as db:
+            with db.begin():
+                result = process_value_recompute(
+                    db, queue_id=queue_id, lease_token=token, owner=owner
+                )
+        processed += 1
+        if result.get("status") == "failed":
+            log.warning(
+                "value_recompute_failed queue_id=%s reason=%s",
+                queue_id,
+                result.get("reason") or result.get("error"),
             )
+
+    with factory() as db:
+        depth = queue_depth(db)
+    log.info("value_recompute_drained processed=%d queue_depth=%d", processed, depth)
+    return {"status": "drained", "processed": processed, "queue_depth": depth}
 
 
 __all__ = [
     "BLOCKER_RETRY_SECONDS",
+    "DRAIN_MAX",
     "LEASE_SECONDS",
     "blockers_state",
     "lease_value_recompute",
     "process_value_recompute",
     "process_value_recompute_job",
+    "queue_depth",
 ]

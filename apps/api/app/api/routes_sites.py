@@ -13,6 +13,7 @@ from app.db import get_db
 from app.models import Site, User
 from app.schemas.site import SiteCreate, SiteListResponse, SiteOut, SiteUpdate
 from app.services.site_delete import delete_site as delete_site_service
+from app.services.url_relations import ensure_relation_version
 
 router = APIRouter(prefix="/sites", tags=["sites"])
 
@@ -76,6 +77,9 @@ def create_site(
     )
     db.add(site)
     try:
+        # Relation v1 is created explicitly here so LPV manifests stay read-only.
+        db.flush()
+        ensure_relation_version(db, site_id=site.id)
         db.commit()
     except IntegrityError as exc:
         db.rollback()

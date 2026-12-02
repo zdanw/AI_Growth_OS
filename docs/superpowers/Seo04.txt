@@ -1,0 +1,207 @@
+Google's newest core update his done, and we're seeing some pretty big winners and losers across finance, healthcare, legal, ecommerce, travel and several other commercial categories.
+
+One financial services website gained 97% in search visibility while another lost almost 60%.
+
+A health-device manufacturer gained 92%, while an online pharmacy lost 75%.
+
+And just ONE HOUR after Google officially completed the November update, it preannounced another core update for December.
+
+There is a pretty interesting opportunity here for businesses investing in SEO and AI search, especially given what Google has already told us about the next update.
+
+By the way, you can see whether your business is appearing across Google AI, ChatGPT, Claude, Perplexity and Grok here (it's free):
+
+http://seo-stuff.com/free-audit
+
+Alright, let's go through it.
+
+Google officially launched the November 2026 core update on November 10 and it finished on November 24 after almost 14 days.
+
+SISTRIX published updated visibility figures on November 24, with a broader sector analysis covering more than 7,500 websites.
+
+The biggest takeaway?
+
+There wasn't one particular industry that consistently won or lost - instead we're actually seeing enormous differences between individual websites operating in the same broader markets.
+
+If you operate in finance, healthcare, SaaS, ecommerce or another competitive industry, looking at your industry's average performance tells you very little about what's happening to your actual competitors.
+
+You need to look at the specific websites and pages gaining visibility for the searches your potential customers make.
+
+Now, there are some interesting patterns among the winners.
+
+SISTRIX pointed out that several gaining websites were official sources for the products, services or entities people were searching for.
+
+That doesn't so much prove Google specifically rewarded first-party information during November, but it gives businesses something useful to investigate.
+
+Or, if you don't know how to investigate it, let the team at SEO Stuff do it for you:
+
+https://seo-stuff.com
+
+If someone searches for detailed information about a product, service, location, calculation or comparison, how much unique information does your website actually provide?
+
+And how much of it is available everywhere else?
+
+There's also an interesting pattern among some of the losers.
+
+On November 23, Lily Ray shared six examples of website sections losing visibility during the update.
+
+These included large collections of templated pages, such as dictionary entries for individual words, pages targeting area codes, and thousands of "X vs Y" comparisons.
+
+In several examples, the pages targeted topics only loosely connected to what the business actually offered.
+
+Ray observed that these informational sections were declining while the main product and brand pages remained comparatively strong.
+
+So what does that mean in layman's terms? 
+
+You could publish 5,000 informational articles and build a significant amount of Google traffic, but if most of that content has little relevance to your actual products, services or customers, what is the long-term commercial value?
+
+And how much are you really accomplishing by targeting thousands of searches unrelated to what you sell?
+
+There's an important distinction between building a genuinely useful resource section and mass-producing pages simply because thousands of keywords exist.
+
+Google hasn't confirmed that it specifically targeted these practices in November, and individual case studies don't prove why the rankings changed.
+
+And this is particularly relevant to AI-assisted content production because AI can help businesses create excellent content, conduct research, organize information and scale publishing.
+
+That said, publishing 1,000 articles that offer essentially the same information as thousands of existing pages doesn't automatically make a website more useful.
+
+Sometimes the better opportunity is improving 10 existing commercial pages rather than publishing another 100 generic articles.
+
+That is the framework behind SEO Stuff's done-for-you packages:
+
+https://seo-stuff.com/gold-plan-package
+
+Now, here's where this gets even more interesting.
+
+Google has ALREADY preannounced the December 2026 core update.
+
+The announcement appeared on Google's Search Status Dashboard on November 24, just one hour after November's update finished.
+
+Google says December's update will include multiple improvements to how its systems understand and rank relevant content, including for longer and more complex questions.
+
+It will also improve personalized results for people who have personalization enabled.
+
+Google hasn't announced the exact launch date, and the December update is NOT rolling out yet, but we already know considerably more about its intended focus than we usually do before a core update.
+
+And the longer, more complex questions part is particularly interesting for commercial SEO.
+
+Think about how someone actually researches a product or service before buying.
+
+They might start with something broad, like "CRM software."
+
+But as they get closer to making a decision, their questions often become considerably more specific.
+
+"What's the best CRM for a 20-person B2B sales team that uses HubSpot and needs Salesforce integration?"
+
+Or:
+
+"Which invoice factoring companies work with construction businesses that have customers paying on net-60 terms?"
+
+Or:
+
+"What's the difference between two enterprise software platforms when it comes to integrations, implementation costs and data migration?"
+
+These are the kinds of commercially valuable questions businesses should already be thinking about.
+
+And Google's announcement makes them particularly relevant to watch heading into December.
+
+Now, I'm not suggesting Google has announced that long-tail keywords or comparison articles will automatically receive a ranking boost because it literally hasn't. 
+
+But if Google is improving how it understands complex questions, businesses have another reason to make sure their websites clearly explain their products, services, pricing, capabilities, limitations and use cases.
+
+And this is where I would focus my attention.
+
+It's also what SEO Stuff's content bundles focus on:
+
+https://seo-stuff.com/premium-content-bundle-service
+
+For SaaS, look at your product pages, pricing, integrations, alternatives, implementation documentation and comparisons.
+
+For ecommerce, focus on product details, original images, specifications, buying guidance, availability, reviews and comparisons that help people choose between products.
+
+For local businesses, make sure your service pages explain what you actually do, the areas you serve and the specific problems you solve.
+
+And for finance, health and legal, pay particular attention to factual accuracy, credible sourcing, relevant expertise and detailed explanations of important decisions and risks.
+
+I would also make sure your business and its offerings are described consistently throughout the website, with useful information that search engines and AI systems can discover and understand.
+
+There's considerable overlap between good commercial SEO and preparing your business for AI search.
+
+Google has explicitly confirmed that its generative AI features rely on its core Search ranking and quality systems.
+
+So improving your website's relevance, usefulness and discoverability can support your visibility in traditional Google results and its AI experiences.
+
+And for other platforms like ChatGPT, Claude and Perplexity, having accessible, accurate, specific information about your business gives those systems useful material to find and reference when they retrieve web information.
+
+This is something SEO Stuff helps businesses with:
+
+http://seo-stuff.com/ai-seo
+
+Now, what should you actually do after the November update?
+
+I'd start by identifying 20–30 of your most commercially valuable searches.
+
+Pricing.
+
+Comparisons.
+
+Alternatives.
+
+Product and service searches.
+
+Implementation questions.
+
+Use cases.
+
+Problems your potential customers are actively trying to solve.
+
+Look at which pages gained rankings, which lost positions, and whether Google is favoring a different type of result.
+
+Are product pages replacing informational articles?
+
+Are official sources gaining against third-party summaries?
+
+Are comparison pages outperforming generic listicles?
+
+Does the search result now contain more product listings, videos, AI responses or other features that might influence clicks?
+
+Then compare those findings against your own pages.
+
+You may discover that your competitors have better comparison tables, more detailed pricing, stronger product information, original research, useful calculators or answers to questions your website barely addresses.
+
+Those are actionable opportunities regardless of whether November's update directly caused the ranking differences.
+
+And there is one important timing consideration.
+
+Although Google has officially completed the rollout, its guidance recommends waiting at least one full week before conducting a detailed post-update Search Console comparison.
+
+This is particularly important because the first post-update week includes Thanksgiving, Black Friday and Cyber Monday.
+
+Those events can dramatically change search demand, shopping behavior and conversion rates.
+
+So I wouldn't immediately attribute every movement in traffic or revenue to Google's algorithm.
+
+Compare important queries and landing pages, account for seasonality, and look at actual business outcomes.
+
+And I definitely wouldn't rush into large-scale content deletions, URL changes or website restructuring simply because a visibility chart moved.
+
+A website can lose 30% of its informational traffic and barely notice a difference in sales.
+
+Another can gain a relatively small amount of traffic from high-intent commercial searches and see a substantial increase in revenue.
+
+And that, ultimately, is what I'd be paying attention to.
+
+And again, if you want to see whether your business is already being cited, understood and recommended across Google AI, ChatGPT, Claude, Perplexity and Grok, check here (it's free):
+
+http://seo-stuff.com/free-audit
+Quote
+Alex Groberman
+@alexgroberman
+·
+Nov 28
+If you want ChatGPT to recommend your business when someone asks who they should buy from, there is a pretty straightforward opportunity hiding in plain sight.
+
+New data across 289,105 cited URLs across ChatGPT, Google AI Mode, AI Overviews and Perplexity offers a unique window  x.com/alexgroberman/…
+10:56 PM · Nov 28, 2026
+·
+21.9K
+ Views

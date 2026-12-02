@@ -137,5 +137,6 @@ def test_p0_console_api_surfaces_for_five_pages(
         headers=auth_headers,
         json={},
     )
-    assert crawl_post.status_code == 501
-    assert crawl_post.json()["error"]["code"] == "not_implemented"
+    # Crawl trigger is implemented; job stays pending until a worker picks it up.
+    assert crawl_post.status_code == 201, crawl_post.text
+    assert crawl_post.json()["status"] == "pending"

@@ -184,6 +184,11 @@ def save_site_config(
     pages = _validate_money_pages(money_pages)
     profile = dict(business_profile)
 
+    # Explicitly bootstrap relation v1 on first config save (read path never writes).
+    from app.services.url_relations import ensure_relation_version
+
+    ensure_relation_version(db, site_id=site_id)
+
     _upsert_business_profile(db, site_id=site_id, profile=profile)
     _replace_money_pages(db, site_id=site_id, pages=pages)
 
