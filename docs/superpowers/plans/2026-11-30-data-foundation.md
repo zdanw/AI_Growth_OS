@@ -71,12 +71,19 @@
 | README Worker / 业务流 | **已合入** | 本地 `arq` 与「绑定 → 业务资料 → 同步 → LPV」说明 |
 | bebcare 修复脚本 | **已合入（运维工具）** | `apps/api/scripts/repair_bebcare_pipeline.py` |
 
-**联调实况（bebcare，2026-12-02）：** OAuth + GSC/GA4 同步已跑通。空榜根因：时区不一致、unique/`schema_restriction`、以及 **`event_count` 未写入 `ga4_conversion_daily`**（已修复）。清单见 `docs/qa/manual-google-checklist.md`。
+**联调实况（bebcare，2026-12-02）：** OAuth + GSC/GA4 同步已跑通。空榜根因：时区不一致、unique/`schema_restriction`、以及 **`event_count` 未写入 `ga4_conversion_daily`**（已修复）。
+
+**复验（同日，commit `20ceb1a` 后）：**
+
+1. `python scripts/repair_bebcare_pipeline.py` → 时区对齐 + 物化 + 重算 → 曾得 29 可排名行  
+2. API 触发 GA4 sync **complete**（约 54s）→ 窗口含缺 GSC 的 11-03 → 整窗暂不可排名  
+3. API 触发 GSC sync **complete** 补齐 11-03 → Value Recompute → **Dashboard `rankable_page_count=30`，合计 `555 USD`；`page-values` 30 行 known**（首页 240 USD 等）
+
+清单见 `docs/qa/manual-google-checklist.md`（主榜相关已勾；Disconnect/Revoke/Crawl 等仍开放）。
 
 **仍开放：**
 
-- 合入后复跑 GA4 同步 / Value Recompute，确认 Dashboard / Pages 有可排名行后再勾清单。
-- 手工清单剩余项（Disconnect/Revoke、爬虫真机、DST/快照、签字归档）。
+- 手工清单剩余项（Disconnect/Revoke、爬虫真机、DST、无 Worker 503、签字归档）。
 - 二期：AI Chat / Agent / SEO 诊断建议（不在第一阶段范围）。
 
 ## M0 — 设计冻结包（实现前强制）
@@ -1181,5 +1188,5 @@ Property/timezone/currency 变更 → **新 binding 行（新 UUID）+ 新 SiteC
 
 **Plan:** `docs/superpowers/plans/2026-11-30-data-foundation.md`
 
-**状态（2026-12-02）：** M0–M4 / T1–T17 已合入；联调收尾（identity / event_count 物化）已合入。下一步：复跑同步/重算确认主榜 → 勾完手工清单或签字延期。  
+**状态（2026-12-02）：** M0–M4 / T1–T17 已合入；联调收尾已合入；bebcare Dashboard 主榜已复验通过（30 / 555 USD）。剩余手工项或延期签字。  
 **正式延期/签字：** 若仍缺签字归档，使用 `docs/qa/manual-deferral-template.md`（禁止伪造签字）。
