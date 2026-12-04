@@ -177,3 +177,23 @@ CHECK (
 | trg_runs_snapshot_write_once | diagnosis_runs | `OLD.evidence_snapshot_json IS NULL AND NEW IS NOT NULL` 才放行该列变更；其余 UPDATE 该列 → EXCEPTION（**任何状态下禁止覆盖/清空**） |
 | trg_agent_tasks_combo | agent_tasks | 强制 §7 组合与状态迁移合法性（服务层校验之外的第二道防线） |
 | trg_findings_immutable | diagnosis_findings | run 终态后 findings 禁止 UPDATE/DELETE（用户状态变更 acknowledged/dismissed 除外，按列白名单） |
+
+## 9. 审计事件契约（复用一期 `audit_events`）
+
+一期 `audit_events` 结构：`site_id_historical`（**无 FK、不随站点删除**）、`actor_user_id`、`action`（text）、`payload`（jsonb）、`created_at`。二期**不新建审计表**，只冻结 action 命名与 payload 必填字段：
+
+| action | 触发 | payload 必填字段 |
+| --- | --- | --- |
+| `diagnosis.run.created` / `.completed` / `.failed` | 诊断生命周期 | `run_id, ruleset_version, rule_config_version, data_through_date, finding_count` |
+| `diagnosis.finding.status_changed` | 用户改 finding 状态 | `finding_id, from, to, actor_user_id, reason?` |
+| `diagnosis.config.created` / `.published` | 规则配置 | `config_version_id, version, config_hash, superseded_config_version_id?` |
+| `agent.task.generated` | 建议生成成功 | `task_id, finding_id, generation_status, logical_request_id` |
+| `agent.task.approved` / `.dismissed` / `.completed` / `.blocked` / `.reopened` | 人工任务迁移 | `task_id, from, to, actor_user_id, reason?`（批量审批逐条一行） |
+| `chat.session.created` / `chat.message.persisted` | Chat | `session_id, message_id, verify_status, logical_request_id` |
+| `llm.degraded` / `llm.quota_rejected` / `llm.outbound_blocked` | LLM 治理 | `purpose, logical_request_id, reason, status` |
+
+规则：
+1. 所有状态迁移必须**同事务**写审计（审计失败 = 迁移失败回滚）；
+2. `site_id_historical` 写入当前 site_id，站点删除后审计行保留（一期语义）；
+3. 批量操作逐条留痕，不得合并为单行；
+4. action 命名新增须回 M0 评审（避免命名漂移）。

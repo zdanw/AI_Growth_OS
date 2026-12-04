@@ -1,10 +1,10 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.7（2026-12-04）——v1.1–v1.6 采纳前六轮评审；v1.7 采纳第七轮评审（Spec INSERT-only 残留清理、站点行锁替代 UUID advisory lock、LLM 幂等预留升级为原子状态机、矩阵 C 组扩至 10 场景、README 版本引用），见文末「第七轮评审采纳记录」。**当前状态：M0 未冻结（0/8 已评审），禁止启动 T1。**  
+> **Version:** v1.8（2026-12-04）——v1.1–v1.7 采纳前七轮外部评审；v1.8 采纳**项目记忆对照审计**（品牌词字段硬错误、T1 口径同步、3 份运维增量文档使冻结包 8→11、时区/语言/审计/资源/观测/限流/外发数据七项口径冻结），见文末「第八轮（记忆对照）采纳记录」。**当前状态：M0 未冻结（0/11 已评审），禁止启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
-> **流程硬门禁：** **M0 二期设计冻结包（8 份文档）**全部评审合并后，才允许开始 **任何实现**（含 T1）。本计划内表摘要 ≠ 字典完成。
+> **流程硬门禁：** **M0 二期设计冻结包（11 份文档：8 份设计冻结 + 3 份运维增量）**全部评审合并后，才允许开始 **任何实现**（含 T1）。本计划内表摘要 ≠ 字典完成。
 
 **Goal:** 在一期 Website Intelligence 数据基础层之上交付 AI Growth Engine：SEO 诊断引擎（因果链规则、不可变证据）→ AI Chat（结构化引用、有据问答）→ Agent 建议/审批编排（Human-in-the-loop，只建议不执行）。
 
@@ -67,7 +67,7 @@
 
 | M | Tasks | 验收 | 进度 |
 | --- | --- | --- | --- |
-| **M0** | T0 设计冻结包 | **8 份**二期冻结文档评审通过；一期冻结语义未被修改；可靠性矩阵已冻结（测试场景不得留到 T16 才设计） | 待开始 |
+| **M0** | T0 设计冻结包 | **11 份**二期冻结文档（8 设计 + 3 运维增量）评审通过；一期冻结语义未被修改；可靠性矩阵已冻结（测试场景不得留到 T16 才设计） | 待开始 |
 | M1 | T1–T4 | LLM Provider 可用且限额生效（fail-closed）；**诊断任务具备租约/fencing/恢复/幂等**；证据快照含完整版本钉住；迁移可空库升级 | 待开始 |
 | M2 | T5–T8 | **每条规则有可执行规格与夹具**（含 minimum_sample / data_quality_gate / 品牌词过滤 / 自身历史基线）；findings 证据可复算；重跑幂等 | 待开始 |
 | M3 | T9–T12 | Chat **结构化 claims 服务端校验**；Agent 状态机与审批语义冻结；AI 零站点写入 | 待开始 |
@@ -110,10 +110,13 @@ docs/qa/manual-ai-checklist.md
 | `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（唯一强制维度=调用次数；仅 chat/suggestion 两用途——诊断引擎不调用 LLM；Token/成本仅监控对账；北京时间重置）**、**计量与对账：`logical_request_id`（业务层一次调用，**显式入参**）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；**幂等预留（Lua 原子：检查+占额+建标记一次完成；状态机 reserved→dispatched→succeeded/failed；请求指纹防同 ID 异内容；重入按状态返回 in_progress/复用/拒绝）**；reserved 可退款、dispatched 永不退款；Redis 故障 fail-closed（丢计数一律拒绝）；按 (site_id,purpose,logical_request_id) 聚合回正计数**；密钥管理（**本期仅环境变量注入，不落库**）、`pricing_version` 成本追溯、失败降级 |
 | `DATA_DICTIONARY_PHASE2.md` | **7 张新表**字段级完整定义（一期字典零修改）：字段/类型/NULL/枚举、UK/部分唯一索引、**同站复合 FK（findings→runs、agent_tasks→findings、runs/findings→rule_config、superseded_by_run_id 全部同站；SET NULL 用列列表语法）**、chat_messages seq 唯一 + **幂等键 (site_id, session_id, client_request_id) 复合唯一**、规则配置**内容不可变+状态迁移列白名单+并发发布协议**、状态迁移约束、**generation_status × 任务状态组合 CHECK**、**证据快照 write-once 触发器**、租约并发谓词 |
 | `OPENAPI_PHASE2.md` | 全部新端点契约（请求/响应/错误码/SSE 事件；路径前缀 `/api/sites/{site_id}`；一期契约零修改） |
-| `AI_GROWTH_RELIABILITY_MATRIX.md` | 每个异常场景必须**冻结预期结果**（实现验收直接对照，不得在 T16 才决定故障行为）。必覆盖场景及其冻结预期：双 worker 领取同一 run → 仅一个获得有效 lease；租约过期旧 worker 恢复 → 旧 worker 写入被 fencing 拒绝；PG 提交成功但 Redis 入队失败 → 任务可恢复不丢失；Redis 丢失额度预留 → fail-closed 拒绝无额度调用；两人同时审批同一任务 → 仅一个合法状态迁移；Chat 引用他站证据 → 服务端拒绝或标记不可信；历史证据版本无法恢复 → 历史报告明确失败，不得以当前数据代替；建议生成失败重试 → 不产生重复任务或错误终态；LLM 超时但 Provider 已收到 → 按 unknown 计量可对账；另有任务崩溃恢复、重复入队幂等、证据失效、审批竞态、限额超限等场景 |
+| `AI_GROWTH_RELIABILITY_MATRIX.md` | 每个异常场景必须**冻结预期结果**（实现验收直接对照，不得在 T16 才决定故障行为）。必覆盖场景及其冻结预期：双 worker 领取同一 run → 仅一个获得有效 lease；租约过期旧 worker 恢复 → 旧 worker 写入被 fencing 拒绝；PG 提交成功但 Redis 入队失败 → 任务可恢复不丢失；Redis 丢失额度预留 → fail-closed 拒绝无额度调用；两人同时审批同一任务 → 仅一个合法状态迁移；Chat 引用他站证据 → 服务端拒绝或标记不可信；历史证据版本无法恢复 → 历史报告明确失败，不得以当前数据代替；建议生成失败重试 → 不产生重复任务或错误终态；LLM 超时但 Provider 已收到 → 按 unknown 计量可对账；**同一 logical_request_id 并发重入 → 仅一次占额**；**LLM 出口解析到私有地址 / base_url 被改 → 拒绝且不发请求**；**站点删除时在途 run 与 Redis 键处置**；另有任务崩溃恢复、重复入队幂等、证据失效、审批竞态、限额超限等场景。**总数 40（A7/B5/C10/D6/E5/F7）** |
+| `docs/ops/egress-firewall-phase2.md` | DeepSeek 出站策略：独立 LLM 通道（不经 SafeHttp）、base_url 仅来自环境变量、DNS 钉住 + 公网地址校验、TLS 强制、禁跨主机重定向、部署放行清单、`llm.egress_blocked` 审计与告警 |
+| `docs/ops/QUEUE_CONTRACTS_PHASE2.md` | `diagnosis_queue`（租约领取/入队失败释放/退避/死信）、`suggestion_generation`（幂等键、每站并发 1、与诊断解耦）、4 个 cron（租约清扫、额度对账、inflight GC、保留清理）、资源与并发上限、观测告警 |
+| `docs/ops/retention-and-site-delete-phase2.md` | 7 张新表保留期（usage 365d / chat 180d / runs+tasks 365d / 规则配置永久 / 审计永久）、**被引用一期版本行豁免 TTL**（否则历史报告显式失败）、站点删除时在途 run/任务/会话/Redis 键处置与审计 payload、恢复后 Redis 状态失效按 fail-closed |
 
 **冻结声明条件：**
-1. 8 份文档全部真实存在并提交到 `SEO_Growth` 分支。
+1. **11 份**文档（8 份设计冻结 + 3 份运维增量）全部真实存在并提交到 `SEO_Growth` 分支。
 2. 每份文档有明确版本号、状态（草案/已评审/已冻结）与评审记录。
 3. 字典、OpenAPI、规则字典、任务状态机、可靠性矩阵之间交叉一致，无冲突。
 4. 无「待定 / 同理 / 后续实现时再决定」类关键设计空白。
@@ -125,18 +128,18 @@ docs/qa/manual-ai-checklist.md
 
 ### Task 0: 二期设计冻结包
 
-**目标：** 产出并评审上表 8 份文档；确认一期冻结包零改动。  
+**目标：** 产出并评审上表 11 份文档（8 设计 + 3 运维增量）；确认一期冻结包零改动。  
 **建议撰写顺序（依赖根优先）：** ① 主 Spec（模块职责/数据流/边界）→ ② `AI_DIAGNOSIS_RULES.md`（R1–R3 可执行规格）→ ③ Agent / Chat / LLM 三份独立契约 → ④ 字典 7 表增量 → ⑤ OpenAPI 增量 → ⑥ 可靠性矩阵 → ⑦ README 二期索引 + 逐份交叉评审 → 冻结。  
 **不做：** 任何代码。
 
-- [ ] 撰写 8 份文档 → 人工评审 → 合入 `docs/superpowers/design-freeze/`（spec 落 `specs/`）并同步实现期副本
+- [ ] 撰写 11 份文档（8 设计 + 3 运维增量） → 人工评审 → 合入 `docs/superpowers/design-freeze/`（spec 落 `specs/`、运维增量落 `docs/ops/`）并同步实现期副本
 - [ ] 验收：评审清单全勾；`git diff` 确认一期冻结文档未变更
 
 ---
 
 ### Task 1: DeepSeek LLM Provider 层
 
-**目标：** 统一 LLM 入口：客户端（超时/指数退避/限流识别）、每站点每日限额（**调用次数维度**：logical_request_id 幂等预留（SET NX）、重试不重复占用、Redis 故障 fail-closed）、用量采集接口（落 `llm_usage_events` 的字段契约：**logical_request_id/provider_attempt_id 双 ID**、tokens/cost/pricing_version/prompt_version/duration_ms/status）、密钥经**环境变量注入（本期不落库）**。  
+**目标：** 统一 LLM 入口：客户端（超时/指数退避/限流识别）、每站点每日限额（**调用次数维度**：logical_request_id **Lua 原子幂等预留状态机**（检查+占额+建标记一次完成；reserved/dispatched/终态；请求指纹；reserved 可退、dispatched 永不退）、物理重试不重复占用、Redis 故障 fail-closed、每站并发 ≤2）、用量采集接口（落 `llm_usage_events` 的字段契约：**logical_request_id/provider_attempt_id 双 ID**、tokens/cost/pricing_version/prompt_version/duration_ms/status）、外发数据白名单裁剪、密钥经**环境变量注入（本期不落库）**。  
 **不做：** Chat/诊断业务逻辑；多供应商抽象。  
 **依赖顺序说明：** 本任务交付 Provider、限额与用量采集**接口**；`llm_usage_events` 表由 T3 迁移创建，**持久化适配器的集成验收在 T3 完成后进行**（不新增 Task）。
 
@@ -397,9 +400,14 @@ docs/qa/manual-ai-checklist.md
 | 18 | logical_request_id 幂等预留：Provider 接口显式入参 + Lua 原子状态机 + 释放/恢复规则 + 矩阵 C6–C10 | LLM 契约 §2.1 ↔ 计划 T1 接口 ↔ 矩阵 | ✅ 已统一 |
 | 19 | Spec 与字典配置版本语义一致（无 INSERT-only 残留） | Spec §5/§6 ↔ 字典 §2 | ✅ 已统一 |
 | 20 | 规则发布锁类型与 PG 类型匹配（站点行锁 SELECT...FOR UPDATE，非 UUID advisory lock） | 字典 §2 ↔ OpenAPI publish | ✅ 已统一 |
-| 21 | 场景计数 37（A7/B5/C10/D6/E5/F4）：矩阵 ↔ README | 矩阵 ↔ README | ✅ 已统一 |
+| 21 | 场景计数：矩阵 ↔ README（初版 32 → 第七轮 37 → 第八轮 **40**，以矩阵头部为准） | 矩阵 ↔ README | ✅ 已统一 |
+| 22 | 品牌词来源：`business_profiles.profile_json.brand_name`（一期无独立列），缺失时 R2 `blocked` | 规则 §1.2 ↔ 一期字典 | ✅ 已修正 |
+| 23 | 出站策略：DeepSeek 独立通道、base_url 仅环境变量、DNS 钉住、禁跨主机重定向 | `egress-firewall-phase2.md` ↔ LLM 契约 ↔ 矩阵 F5/F6 | ✅ 已统一 |
+| 24 | 队列与 cron：租约领取、退避/死信、4 个 cron、并发上限 | `QUEUE_CONTRACTS_PHASE2.md` ↔ 字典租约字段 ↔ 矩阵 A/C | ✅ 已统一 |
+| 25 | 保留与站点删除：7 表保留期、被引用版本豁免 TTL、Redis 键显式清理 | `retention-and-site-delete-phase2.md` ↔ 一期 site_delete/backup-retention ↔ 矩阵 F7 | ✅ 已统一 |
+| 26 | 口径七项：时区（站点时区日）、生成内容语言、审计事件契约、资源并发上限、观测告警、端点限流、外发数据清单 | 规则/Chat/字典 §9/LLM §3·§4.1·§6/OpenAPI §6/队列契约 | ✅ 已统一 |
 
-> 未解决问题清单：**无未决 P0/P1**——历轮评审项已全部关闭；最终冻结仍待人工评审（README 保持 0/8 已评审状态，文档修订完成不等于冻结通过，更不代表可开始 T1）。
+> 未解决问题清单：**无未决 P0/P1**——历轮评审项与记忆对照审计项已全部关闭；最终冻结仍待人工评审（README 保持 0/11 已评审状态，文档修订完成不等于冻结通过，更不代表可开始 T1）。
 
 ## 评审采纳记录（第六轮，2026-12-04 → v1.6）
 
@@ -418,6 +426,28 @@ docs/qa/manual-ai-checklist.md
 | P0-1 Spec INSERT-only 残留 + 锁类型错误 | **采纳** | Spec §5/§6「INSERT-only」→「内容不可变+状态受控迁移」；字典/OpenAPI `pg_advisory_xact_lock(site_id)` → **站点行锁 `SELECT id FROM sites WHERE id=:site_id FOR UPDATE`** | UUID 不适用 bigint advisory lock；行锁简单可执行 |
 | P0-2 SET NX 非完整幂等协议 | **采纳** | SET NX 两步操作 → **Lua 单次 EVAL 原子「检查+占额+建标记」**；预留状态机 reserved→dispatched→succeeded/failed；请求指纹（sha256 purpose+messages）防同 ID 异内容（409 `llm_request_conflict`）；重入按状态返回 in_progress/复用结果；reserved 可退款/dispatched 永不退款；崩溃恢复与 TTL 过期语义冻结；矩阵新增 C6–C10 五个并发/故障场景（总数 32→37） | 幂等从标记升级为可执行、可测试的状态机契约 |
 | P1 README 版本引用 | **采纳** | v1.5 → v1.7 | 当前上游引用一致 |
+
+## 评审采纳记录（第八轮 · 项目记忆对照审计，2026-12-04 → v1.8）
+
+> 本轮不是外部评审，而是对照**项目记忆中的一期事实与运维契约**（`project_memory.md`、`DATA_DICTIONARY.md`、`docs/ops/*`、`site_delete.py`、`business_profiles` 实际结构）做的遗漏审计。
+
+| 审计项 | 判断 | 修改前 → 修改后 | 修改原因 |
+| --- | --- | --- | --- |
+| **A1 品牌词字段不存在** | **硬错误，已修** | 规则 §1.2「`business_profiles.brand_name`」→ **`profile_json.brand_name` 键契约**（一期 `business_profiles` 仅 id/site_id/profile_json/updated_at）；键缺失且无 `brand_terms_extra` → R2 `blocked`（不得当作无品牌词） | 原写法无法实现 |
+| **A2 T1 口径未同步** | **已修** | 计划 T1「SET NX」→ Lua 原子幂等预留状态机（与 LLM 契约 v1.7 一致） | 交叉一致 |
+| **B1 DeepSeek 出站未定义** | **新增文档** | 无 → `docs/ops/egress-firewall-phase2.md`：独立通道（不经 SafeHttp）、base_url 仅环境变量、DNS 钉住 + 公网校验、TLS 强制、禁跨主机重定向、放行清单、`llm.egress_blocked` 审计告警；矩阵 F5/F6 | 一期防火墙仅允许站点白名单钉住 IP，DeepSeek 为部署阻塞项 |
+| **B2 队列契约未增量** | **新增文档** | 无 → `docs/ops/QUEUE_CONTRACTS_PHASE2.md`：diagnosis_queue（租约/退避/死信/入队失败释放）、suggestion_generation（幂等键、每站 1、与诊断解耦）、4 个 cron（租约清扫、额度对账、inflight GC、保留清理）、资源并发上限、观测告警 | 一期 QUEUE_CONTRACTS 仅覆盖 value_recompute + GA4 outbox |
+| **B3 保留策略未定义** | **新增文档** | 无 → `docs/ops/retention-and-site-delete-phase2.md`：7 表保留期、**被引用一期版本行豁免 TTL**（否则历史报告显式失败）、恢复后 Redis 状态失效按 fail-closed | 一期有明确保留口径，二期 7 表无策略 |
+| **B4 站点删除语义未定义** | **新增文档** | 无 → 同上文档 §4：在途 run 置 `failed(site_deleted)`、任务/会话 CASCADE、Redis 键显式 SCAN+UNLINK（不依赖 TTL）、审计 payload、Redis 清理失败不回滚事务；矩阵 F7 | 一期 site_delete 有 `allow_site_cascade_delete` + 在途行标记的既有模式 |
+| **C1 时区口径** | **已冻结** | 规则窗口未声明 → **按站点时区日**（`sites.timezone` IANA，跨 DST 沿一期映射），run 记录 `data_through_date` | 一期有站点时区语义 |
+| **C2 生成内容语言** | **已冻结** | 未定义 → findings/模板**中文权威**（不做模板自动翻译，避免新增翻译 LLM 用途）；Chat 回答跟随提问语言；`users.locale` 仅影响 UI | 一期双语 + locale |
+| **C3 审计事件契约** | **已冻结** | 只说「写 audit_events」→ 字典 §9：action 命名表 + payload 必填字段 + 同事务 + 批量逐条 + `site_id_historical` 语义 | 一期审计表结构固定，需冻结命名防漂移 |
+| **C4 资源与并发上限** | **已冻结** | 未定义 → 诊断 worker ≤2、每站 1 run、建议每站 1、LLM 每站 ≤2/全局 ≤8、快照 ≤2MB | 用户长期约束：限制资源消耗、放缓处理 |
+| **C5 观测与告警** | **已冻结** | 未定义 → LLM 契约 §6（7 项指标 + 告警条件，含预留泄漏与外发拦截）+ 队列契约 §5（run 时长/失败/队列深度/租约回收） | 无既有观测契约可继承 |
+| **C6 端点限流** | **已冻结** | 未定义 → OpenAPI §6：触发诊断 10/h/站、Chat 30/min/用户、审批 60/min/用户、配置 20/h/站，429 `rate_limited` | 一期有 login_throttle 先例 |
+| **C7 外发数据清单** | **已冻结** | 未声明 → LLM 契约 §4.1：允许/禁止外发清单 + Provider 层白名单裁剪 + 越界写 `llm.outbound_blocked` 并告警 | 站点数据将发往第三方，需 ops 级声明 |
+
+**范围影响：** 冻结包由 8 份扩为 **11 份**（8 设计 + 3 运维增量）；矩阵场景 37 → **40**（新增 F5/F6/F7）。
 
 ## 评审采纳记录（第五轮，2026-12-04 → v1.5）
 

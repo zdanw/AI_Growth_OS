@@ -38,6 +38,8 @@ Chat 是**站点数据解释器**：解释一期数据层与诊断 findings。**
 
 装配结果计算指纹（context_fingerprint）落 `chat_messages`。
 
+**回答语言（冻结）：** 回答语言**跟随用户当前提问语言**（系统指令中显式声明）；引用的 findings 文案为中文权威模板（见 `AI_DIAGNOSIS_RULES.md` 生成内容语言约定），引用时保留原文并可附简要说明，**不得由模型自行翻译数值与结论**。`users.locale` 仅影响前端 UI 文案，不作为回答语言判据。
+
 ## 3. 结构化 claims 输出（反编造核心）
 
 模型**必须**先输出 claims JSON 再输出 answer（JSON mode / 前缀标记，见 §5 Prompt 契约）：

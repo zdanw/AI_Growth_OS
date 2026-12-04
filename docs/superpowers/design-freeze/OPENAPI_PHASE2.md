@@ -76,7 +76,21 @@ event: heartbeat       data: {}                            （每 15s）
 | `POST /diagnosis/rule-configs` | `{config_json}` | 201 `{id,version,status:'draft'}` | 422 schema 校验失败 |
 | `POST /diagnosis/rule-configs/{id}/publish` | `{}` | 200 `{id,status:'published'}`（同事务将旧 `published` 置 `superseded`；**站点行锁 `SELECT ... FOR UPDATE` 串行化**） | 409 `config_publish_conflict`（并发发布冲突）；422 已发布/已废止 |
 
-## 6. 一致性要求
+## 6. 端点限流（冻结）
+
+LLM 额度之外的 API 层速率限制（沿一期 `login_throttle` 的 Redis 计数模式，fail-closed 语义同 LLM 限额）：
+
+| 端点组 | 限制 | 超限响应 |
+| --- | --- | --- |
+| `POST /diagnosis/runs`（触发诊断） | 每站点 10 次/小时（另有「一站一在途 run」409 约束） | 429 `rate_limited` + `retry_after_seconds` |
+| `POST /chat/sessions/*/messages` | 每用户 30 次/分钟 | 429 `rate_limited` |
+| 审批类（approve/dismiss/complete/block/reopen） | 每用户 60 次/分钟 | 429 `rate_limited` |
+| `POST /diagnosis/rule-configs`（新建/发布） | 每站点 20 次/小时 | 429 `rate_limited` |
+| 其余 GET | 沿一期默认（无额外限制） | —— |
+
+键名：`rate:{scope}:{id}:{window}`；窗口按服务器 UTC 分钟/小时桶（限流为保护性措施，不随站点时区）。
+
+## 7. 一致性要求
 
 - 所有响应体含 `site_id`；跨站访问一律 404（语义沿一期）。
 - 分页 cursor 语义沿一期约定；排序键：runs/tasks 按 created_at desc，messages 按 seq asc。

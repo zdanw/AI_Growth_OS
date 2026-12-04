@@ -70,12 +70,24 @@ EVAL（原子）：
 | 默认额度 | chat 50 / suggestion 20（次/站点/日，可配置） |
 | 重置时区 | Asia/Shanghai，自然日 00:00 重置 |
 | 键名 | `llm_quota:{site_id}:{purpose}:{yyyyMMdd 北京}` |
+| **并发上限** | **每站点同时在途 LLM 调用 ≤ 2**（reserved/dispatched 计数，超出 → 429 `llm_concurrency_exceeded`）；全局在途 ≤ 8。目的：限制资源消耗与 Provider 压力（用户长期约束：放缓处理、限制负载） |
 
 ## 4. 密钥与定价
 
 - 密钥（第六轮评审决策）：**本期仅支持 `DEEPSEEK_API_KEY` 环境变量注入，不新增 LLM 凭证数据库存储**；一期 `token_crypto` 仅用于既有 Google 凭证，与 LLM 密钥无关；未来若增加用户级 LLM 凭证，须单独评审加密存储设计后另行冻结。
 - `pricing_version`：人工维护版本记录（`{version, effective_date, model, input_price, output_price, currency}`）；价格变更=新增版本，历史行保留旧 pricing_version，成本可追溯。
 - `prompt_version`：system prompt 模板版本号；模板变更必须升版本。
+
+### 4.1 外发数据清单（合规声明，冻结）
+
+发往 DeepSeek 的**唯一**数据来源为 `CHAT_CONTEXT_CONTRACT.md` §2 数据白名单与 Agent 建议上下文，**明确禁止外发**：
+
+| 允许外发 | 禁止外发 |
+| --- | --- |
+| 站点业务画像摘要、LPV 榜单聚合行（页面 URL 规范化后、价值/点击/展示/转化聚合值）、findings 摘要、规则阈值、用户提问文本 | Google OAuth 令牌与任何凭证、`crawl_urls` 原始 HTML/正文、GA4 用户级数据、用户邮箱与账号信息、其他站点数据、`evidence_snapshot_json` 原文 |
+
+- 外发前由 Provider 层做**白名单字段裁剪**（不是「整行透传」）；越界字段 → 拒绝调用并写审计 `llm.outbound_blocked`。
+- 该清单为 ops 级声明，后续新增外发字段必须回 M0 评审。
 
 ## 5. 失败降级矩阵
 
@@ -86,3 +98,17 @@ EVAL（原子）：
 | Redis 故障 | 照常（限额检查 fail-closed 仅拦 LLM 调用） | 拒绝（fail-closed） | 拒绝（fail-closed） |
 
 所有降级事件写 `audit_events`。
+
+## 6. 观测与告警（冻结）
+
+| 指标 | 口径 | 告警条件 |
+| --- | --- | --- |
+| `llm_calls_total{site,purpose,status}` | 每次物理请求计数 | —— |
+| `llm_latency_ms` | 单次物理请求耗时 | p95 > 20s 持续 15 分钟 |
+| `llm_quota_rejected_total{site,purpose}` | 限额/并发拒绝 | 单站单日 > 20 次 |
+| `llm_reservation_leak` | inflight=reserved 且无 usage 行超过 10 分钟 | **> 0 即告警**（预留泄漏） |
+| `llm_inflight_conflict_total` | 重入（in_progress/conflict） | 单站单日 > 10 次（提示客户端异常重试） |
+| `llm_outbound_blocked_total` | 外发白名单拦截 | **> 0 即告警**（越界外发尝试） |
+| `llm_cost_daily{site,pricing_version}` | 按用量表聚合成本 | 超预算阈值（可配置，默认无） |
+
+指标暴露方式沿用一期 worker/API 日志与健康检查通道；本表只冻结**指标口径与告警条件**，具体 exporter 选型在实现期确定（不得省略任一指标）。

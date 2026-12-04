@@ -33,7 +33,7 @@
 }
 ```
 
-品牌词来源 = `business_profiles.brand_name` + 配置 `brand_terms_extra` + 每规则 `brand_terms`（三者并集，小写匹配）。
+品牌词来源 = **`business_profiles.profile_json` 的 `brand_name` 键**（一期 `business_profiles` 无独立列，profile_json 为自由 JSONB，二期在此冻结该键契约）+ 配置 `brand_terms_extra` + 每规则 `brand_terms`（三者并集，小写匹配）。**降级：** `brand_name` 键缺失且未配置 `brand_terms_extra` → 品牌过滤标记 `insufficient_data`（R2 规则输出 `rule_status=blocked`，不得当作「无品牌词」放行）。
 
 ## 2. 规则通用规格（15 字段）
 
@@ -58,6 +58,10 @@
 | limitations | 无法判断的情况（必须非空） |
 
 **结论措辞（全局）：** 所有 finding 的 title/detail 必须使用「风险信号 / 可能存在的问题」措辞；禁止确定性因果表述。
+
+**时区口径（全局，冻结）：** 所有 `time_window` / `baseline_window` 的日边界**按站点时区日**计算（`sites.timezone` IANA；写入时刻沿用一期 `timezone_at_write` 语义），不得按服务器时区或 UTC 切日；跨 DST 沿用一期时区映射。窗口右端为「诊断数据截止日」（run 记录 `data_through_date`），左端为闭区间起点。
+
+**生成内容语言（全局，冻结）：** finding `title`/`detail` 与 `suggestion_template` **以中文为权威模板**；前端按 `users.locale` 展示时，若 locale≠zh 则在 UI 层显示「机器生成内容为中文」提示，**二期不做模板自动翻译**（避免引入翻译 LLM 用途与成本）。Chat 回答语言跟随用户提问语言（见 `CHAT_CONTEXT_CONTRACT.md`）。
 
 ## 3. 因果链层与数据门禁
 

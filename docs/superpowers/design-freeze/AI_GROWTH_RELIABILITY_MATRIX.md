@@ -3,7 +3,7 @@
 **日期：** 2026-12-04  
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
 **性质：** 测试场景与预期结果在 M0 **冻结**；实现阶段（T4–T16）只按本表编写测试，T16 验收仅执行本表。修改场景预期 = 回 M0 评审。  
-**场景总数：** **37**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 10 / D Chat 6 / E Agent 审批 5 / F 数据门禁与隔离 4）——各文档引用计数以此为准。
+**场景总数：** **40**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 10 / D Chat 6 / E Agent 审批 5 / F 数据门禁与隔离 7）——各文档引用计数以此为准。
 
 ## A. 诊断任务可靠性
 
@@ -71,6 +71,9 @@
 | F2 | GSC coverage 缺日 > 容忍值 | GSC 规则 blocked；R1-TECH-003 输出 coverage_gap finding | test_rules_*.py |
 | F3 | 历史证据版本无法恢复 | 历史报告明确失败（不拿当前数据代替） | test_evidence_builder.py |
 | F4 | 跨站访问（A 站 token 读 B 站 run/task/session） | 一律 404；复合 FK 使跨站引用在数据库层不成立 | test_agent_api.py / test_chat_api.py |
+| F5 | LLM 出口 DNS 解析到私有/元数据地址 | 调用被拒绝（fail-closed），写 `llm.egress_blocked` 审计并告警 | test_llm_provider.py |
+| F6 | base_url 被改为非白名单主机 / 出现跨主机重定向 | 不发出任何请求，拒绝并审计留痕 | test_llm_provider.py |
+| F7 | 站点删除时存在在途 run / LLM inflight / Redis 限额键 | run 置 `failed(site_deleted)`；任务与会话 CASCADE 删除；Redis 键显式清理；审计 payload 完整；Redis 清理失败不回滚事务但告警 | test_site_delete_phase2.py |
 
 ## 执行口径
 

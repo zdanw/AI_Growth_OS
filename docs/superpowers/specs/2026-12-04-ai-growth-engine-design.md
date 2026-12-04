@@ -1,13 +1,14 @@
 # AI Growth OS — AI Growth Engine（第二期）设计规格
 
 **日期：** 2026-12-04  
-**状态：** 草案 v0.2（M0 评审中，**未冻结**）  
+**状态：** 草案 v0.3（M0 评审中，**未冻结**）  
 **范围：** 子项目 B — AI Growth Engine（SEO 诊断 + AI Chat + Agent 建议编排）  
-**上游依据：** 实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.6）；一期冻结包 `design-freeze/`（v1.0，已冻结，本文不得修改其语义）  
-**配套冻结文档（M0 一并评审）：** `AI_DIAGNOSIS_RULES.md` · `CHAT_CONTEXT_CONTRACT.md` · `AGENT_TASK_CONTRACT.md` · `LLM_PROVIDER_CONTRACT.md` · `DATA_DICTIONARY_PHASE2.md` · `OPENAPI_PHASE2.md` · `AI_GROWTH_RELIABILITY_MATRIX.md`  
+**上游依据：** 实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.8）；一期冻结包 `design-freeze/`（v1.0，已冻结，本文不得修改其语义）  
+**配套冻结文档（M0 一并评审，共 11 份）：** `AI_DIAGNOSIS_RULES.md` · `CHAT_CONTEXT_CONTRACT.md` · `AGENT_TASK_CONTRACT.md` · `LLM_PROVIDER_CONTRACT.md` · `DATA_DICTIONARY_PHASE2.md` · `OPENAPI_PHASE2.md` · `AI_GROWTH_RELIABILITY_MATRIX.md` · 运维增量 `docs/ops/egress-firewall-phase2.md` · `docs/ops/QUEUE_CONTRACTS_PHASE2.md` · `docs/ops/retention-and-site-delete-phase2.md`  
 **修订说明（历史记录）：**  
 - v0.1：首版。基于**当时**上游计划 v1.3 确立产品范围、模块职责三分、核心数据流、业务规则与验收边界（上游计划现已演进至 v1.6，后续修订以 v1.6 为准）。  
-- v0.2：第六轮评审同步——移除 diagnosis LLM purpose（诊断引擎保持纯规则引擎）、限额默认值更新、上游版本引用更新。
+- v0.2：第六轮评审同步——移除 diagnosis LLM purpose（诊断引擎保持纯规则引擎）、限额默认值更新、上游版本引用更新。  
+- v0.3：第八轮（项目记忆对照审计）同步——品牌词字段改为 `profile_json.brand_name`、时区/生成内容语言/审计事件/资源并发/观测告警/端点限流/外发数据七项口径冻结、配套文档扩为 11 份（新增 3 份运维增量）。
 
 ## 1. 背景与目标
 
@@ -37,7 +38,7 @@
 
 ### 1.4 优先级
 
-**P0：** 本文全部必须项 + 8 份冻结文档。  
+**P0：** 本文全部必须项 + **11 份**冻结文档（8 设计 + 3 运维增量）。  
 **P1（不阻塞冻结，进计划）：** 定时自动诊断、诊断报告导出、Suggestion 批量生成 UI 优化、诊断结果订阅通知。  
 **P2：** 外链诊断（因果链层 6）、GEO 监测、自动执行。
 
@@ -144,6 +145,10 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 | 8 | 状态机：生成/任务二分 + 组合合法性数据库强制；reopen/block 合法迁移在 M0 冻结 | `AGENT_TASK_CONTRACT.md` + 字典增量 |
 | 9 | 成本治理：限额维度冻结为**调用次数**（Token/成本为监控对账指标，不设强制限额）；logical/provider_attempt 双 ID；一次调用只占一次额度、重试不重复占用；unknown 已消耗额度；未发请求失败释放额度；Redis 丢计数 fail-closed | `LLM_PROVIDER_CONTRACT.md` |
 | 10 | 限额默认值（可配置，最终以 `LLM_PROVIDER_CONTRACT.md` 冻结为准）：**chat 50 messages / suggestion 20 briefs，每站点每日**，按北京时间重置，两类独立计数；**无 diagnosis 用途**（诊断引擎不调用 LLM，方案 A） | `LLM_PROVIDER_CONTRACT.md` |
+| 11 | **时区与语言：** 规则窗口按**站点时区日**（`sites.timezone`，跨 DST 沿一期映射）；findings 文案与建议模板为**中文权威模板**（不做模板自动翻译）；Chat 回答跟随提问语言 | `AI_DIAGNOSIS_RULES.md` §2 · `CHAT_CONTEXT_CONTRACT.md` §2 |
+| 12 | **审计事件契约：** 复用一期 `audit_events`，冻结 action 命名与 payload 必填字段；状态迁移同事务写审计；批量操作逐条留痕；`site_id_historical` 不随站点删除 | `DATA_DICTIONARY_PHASE2.md` §9 |
+| 13 | **资源与并发上限：** 诊断 worker ≤2、每站 1 在途 run、建议生成每站 1、LLM 在途每站 ≤2 / 全局 ≤8、快照 ≤2MB（限制资源消耗、放缓处理） | `QUEUE_CONTRACTS_PHASE2.md` §4 · `LLM_PROVIDER_CONTRACT.md` §3 |
+| 14 | **观测、限流与外发数据：** LLM 与队列指标及告警条件冻结；新端点 API 限流（429 `rate_limited`）；外发 DeepSeek 数据白名单与裁剪（越界写 `llm.outbound_blocked` 并告警） | `LLM_PROVIDER_CONTRACT.md` §4.1/§6 · `OPENAPI_PHASE2.md` §6 |
 | 11 | 安全：crawl 内容不可信注入；跨站引用数据库级阻断（复合 FK）；沿用一期 SafeHttp/egress 语义 | `CHAT_CONTEXT_CONTRACT.md` + 字典增量 |
 | 12 | LLM 降级：DeepSeek 故障仅影响建议生成与 Chat；诊断规则照常出报告；全部降级写审计 | `LLM_PROVIDER_CONTRACT.md` |
 
