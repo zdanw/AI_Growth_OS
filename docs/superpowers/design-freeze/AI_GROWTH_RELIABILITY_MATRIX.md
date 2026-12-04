@@ -3,7 +3,7 @@
 **日期：** 2026-12-04  
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
 **性质：** 测试场景与预期结果在 M0 **冻结**；实现阶段（T4–T16）只按本表编写测试，T16 验收仅执行本表。修改场景预期 = 回 M0 评审。  
-**场景总数：** **46**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 14 / D Chat 7 / E Agent 审批 5 / F 数据门禁与隔离 8）——各文档引用计数以此为准。
+**场景总数：** **47**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 15 / D Chat 7 / E Agent 审批 5 / F 数据门禁与隔离 8）——各文档引用计数以此为准。
 
 ## A. 诊断任务可靠性
 
@@ -45,6 +45,7 @@
 | C12 | 终态后同 ID 再次提交（failed/unknown/succeeded） | 返回原状态/原结果引用，**不重新占额、不重调 Provider**；业务重试须用新 ID | test_llm_provider.py |
 | C13 | 两并发请求同时预留同一新 ID（账本 UK 竞争） | **先 PG 后 Redis**：仅胜者执行额度判定与 Redis 计数；**败者从未触碰 Redis 计数**（无「败者已加一」） | test_llm_provider.py |
 | C14 | 账本行归档为墓碑后同 ID 再次提交 | 墓碑命中：返回原终态；`succeeded` 且 `result_ref` 不可用 → **409 `llm_result_expired`**；**永不成为新调用、不重新占额** | test_llm_provider.py |
+| C15 | **多个不同 logical ID 并发争抢额度最后一个名额** | 预留提交后执行 PG COUNT 判定（后提交者可见先提交者的 `reserved`）：**最终成功预留数 ≤ 当日上限**；超限者账本置 `failed`（未发出）、不占额、不发 Provider 请求；Redis 计数最终 = `COUNT(OCCUPIED)` | test_llm_provider.py |
 
 ## D. Chat
 

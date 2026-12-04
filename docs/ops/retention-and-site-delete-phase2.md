@@ -57,7 +57,7 @@
 ## 5. 备份与恢复
 
 - **9 张新表**纳入既有 `pg_dump`（同库），无需单独备份策略。
-- **恢复后 Redis 状态视为丢失**：限额计数与 inflight 预留均失效 → 按 fail-closed 语义拒绝调用，直至 `llm_quota_reconcile` 依 usage 表回正；不得因恢复而放行无额度调用。
+- **恢复后 Redis 状态视为丢失**：限额计数与 inflight 预留均失效 → 按 fail-closed 语义拒绝调用，直至 `llm_quota_reconcile` **依 `llm_reservations`（+墓碑）账本**回正（Redis 计数 = `COUNT(OCCUPIED)`，含 reserved）；`llm_usage_events` 不用于额度恢复；不得因恢复而放行无额度调用。
 
 ## 6. 验收场景（并入可靠性矩阵 F 组）
 

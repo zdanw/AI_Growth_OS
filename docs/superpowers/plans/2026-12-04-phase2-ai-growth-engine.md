@@ -1,6 +1,6 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.10（2026-12-04）——v1.1–v1.9 采纳前八轮外部评审与记忆对照审计；v1.10 采纳第十轮评审（**新增 `llm_reservation_tombstones` 永久幂等墓碑（第 9 张表）解决账本保留期与永久唯一冲突**、**先 PG 后 Redis 的并发线性化协议 + 额度判定权威=PG COUNT**、T3 补账本/墓碑、Chat 单一权威 `logical_request_id`、历史引用统一 v1.10/46 场景），见文末「第十轮评审采纳记录」。**当前状态：M0 未冻结（0/11 已评审），禁止启动 T1。**  
+> **Version:** v1.11（2026-12-04）——v1.1–v1.10 采纳前九轮外部评审与记忆对照审计；v1.11 采纳第十一轮评审（**统一 OCCUPIED / CONSUMED / REFUNDABLE 三口径**、所有恢复对账以账本为权威、运维文档传播 47 场景与 C11–C15、README 9 表、**新增 C15 异 ID 争抢额度上限**），见文末「第十一轮评审采纳记录」。**当前状态：M0 未冻结（0/11 已评审），禁止启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
@@ -36,7 +36,7 @@
 6. **分级数据门禁（非一刀切阻断）：** 使用 LPV 的规则必须满足 `site_value_head` fresh；仅用 GSC 的规则按 GSC coverage 判断；仅用 crawl 的规则按 crawl 数据有效性判断；不满足数据条件的规则输出 `blocked` / `insufficient_data` 状态，**不因单一数据源 stale 阻断全部诊断**；Chat 查询 LPV 数据时必须通过 LPV freshness 检查。
 7. **AI 是研究/执行工具，不是第一手经验替代者：** 建议模板要求「证据字段必填 + 用户补充真实经验字段」。
 8. **反编造（结构化）：** Chat 模型先输出结构化 claims JSON（断言+数值+evidence_refs）再渲染 answer；服务端逐条校验（引用存在/归属本站/归属当前快照/数值可由证据复算/币种一致/数据完整/证据未失效），校验通过才作为可信回答展示。
-9. **成本治理口径明确：** 限额维度冻结为**调用次数**（第四轮评审决策：Token/成本为监控对账指标，不设强制限额；如需上限须回 M0 补策略）；一次 logical_request 只占一次额度，物理重试不重复占用；unknown（已发请求）消耗额度、未发请求失败释放额度；Redis 故障 **fail-closed**（拒绝调用而非放行）；每日按 `llm_usage_events` 回正计数；`pricing_version` 保证价格变更后历史成本可追溯。
+9. **成本治理口径明确：** 限额维度冻结为**调用次数**（Token/成本为监控对账指标，不设强制限额；如需上限须回 M0 补策略）；一次 logical_request 只占一次额度，物理重试不重复占用；unknown（已发请求）消耗额度、未发请求失败释放额度；Redis 故障 **fail-closed**（拒绝调用而非放行）；**额度判定与 Redis 缓存重建统一使用 `OCCUPIED`（含 reserved，防超卖），报表消耗用 `CONSUMED`，退款仅 `REFUNDABLE`；所有恢复/对账以 `llm_reservations`（+墓碑）为权威，`llm_usage_events` 不参与额度恢复**；`pricing_version` 保证价格变更后历史成本可追溯。
 10. **LLM 失败降级：** DeepSeek 超时/限流/宕机时，诊断规则部分照常出报告（**诊断引擎不调用 LLM——方案 A**），仅「建议生成/Chat」降级为不可用，并写审计；**诊断完成不依赖建议生成成功，Manager 编排独立异步触发。**
 
 ## 二期新增数据模型（**9 张**；仅分层摘要；权威字段级定义以 M0 冻结字典增量为准）
@@ -109,10 +109,10 @@ docs/qa/manual-ai-checklist.md
 | `AI_DIAGNOSIS_RULES.md` | R1/R2/R3 全部规则按 15 字段规格逐条定义（含公式、阈值默认值、**minimum_sample、data_quality_gate、finding_identity、limitations**）；**ruleset_version 与 rule_config_version 双版本定义**（代码语义版本 vs 站点阈值版本、配置显式发布生效、版本不可覆盖修改、禁用规则后旧 open findings 处置策略）；R1 必须区分五种爬取状态（未爬取/任务失败/页面不可达/robots 禁止/SSRF 拦截），不得混为一谈；R2 必须含**品牌词过滤**（取自 business_profiles 品牌名+配置）、**自身历史 CTR 基线**（禁止行业均值）、query→URL 归并口径、最低展示量；R3 内容薄弱必须结合字数+标题结构+页面类型+自身页面群体表现，内链入度按 `url_relation_versions` 钉版本计算；LPV partial 数据不参与判断 |
 | `CHAT_CONTEXT_CONTRACT.md` | 上下文装配清单与 token 预算、**支持的问题类型与数据范围**（明确 Chat 不是任意 SQL 查询工具）、**claims JSON Schema**、SSE 事件协议（事件类型/持久化/断连恢复/错误/结束）、反编造约束、**Prompt Injection 防护**（crawl 页面内容只作不可信数据，不得成为系统指令） |
 | `AGENT_TASK_CONTRACT.md` | 任务类型枚举、**完整状态机迁移表（含 reopen 合法路径）**、`completed`=人工完成确认语义、审批/拒绝原因/完成确认审计字段、「禁止自动执行」边界（产品描述不得暗示自主执行能力）、批量审批逐条留痕 |
-| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（唯一强制维度=调用次数；仅 chat/suggestion 两用途——诊断引擎不调用 LLM；Token/成本仅监控对账；北京时间重置）**、**计量与对账：`logical_request_id`（业务层一次调用，**显式入参**）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；**幂等预留（权威=`llm_reservations` 账本 + `llm_reservation_tombstones` 永久墓碑：**先 PG 后 Redis 线性化**——账本/墓碑查重 → T1 仅 INSERT 账本行由 UK 定唯一胜者（败者不触碰 Redis）→ 胜者提交后做 **PG COUNT 额度判定（权威）** + Redis 计数（缓存）；写前提交 dispatched；终态 succeeded/failed/unknown 幂等且账本行不删除、到期归档为墓碑（唯一性依据永久保留）；请求指纹防同 ID 异内容；重入按状态返回 in_progress/复用结果/原失败/result_expired）**；仅 reserved 且 attempt_count=0 可退款且回原桶；Redis 故障 fail-closed（丢计数一律拒绝）；对账以账本为权威按 (site_id,purpose,logical_request_id) 聚合回正计数**；密钥管理（**本期仅环境变量注入，不落库**）、`pricing_version` 成本追溯、失败降级 |
+| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（唯一强制维度=调用次数；仅 chat/suggestion 两用途——诊断引擎不调用 LLM；Token/成本仅监控对账；北京时间重置）**、**计量与对账：`logical_request_id`（业务层一次调用，**显式入参**）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；**幂等预留（权威=`llm_reservations` 账本 + `llm_reservation_tombstones` 永久墓碑：**先 PG 后 Redis 线性化**——账本/墓碑查重 → T1 仅 INSERT 账本行由 UK 定唯一胜者（败者不触碰 Redis）→ 胜者提交后做 **PG COUNT 额度判定（权威）** + Redis 计数（缓存）；写前提交 dispatched；终态 succeeded/failed/unknown 幂等且账本行不删除、到期归档为墓碑（唯一性依据永久保留）；请求指纹防同 ID 异内容；重入按状态返回 in_progress/复用结果/原失败/result_expired）**；仅 reserved 且 attempt_count=0 可退款且回原桶；Redis 故障 fail-closed（丢计数一律拒绝）；对账以账本为权威按 (site_id,purpose,logical_request_id) 聚合回正计数；**三口径：Redis 重建=OCCUPIED（含 reserved，防超卖）、报表=CONSUMED、退款=REFUNDABLE；`llm_usage_events` 不参与额度恢复**；密钥管理（**本期仅环境变量注入，不落库**）、`pricing_version` 成本追溯、失败降级 |
 | `DATA_DICTIONARY_PHASE2.md` | **9 张新表**字段级完整定义（一期字典零修改；含 `llm_reservations` 权威预留账本与 `llm_reservation_tombstones` 永久幂等墓碑）：字段/类型/NULL/枚举、UK/部分唯一索引、**同站复合 FK（findings→runs、agent_tasks→findings、runs/findings→rule_config、superseded_by_run_id 全部同站；SET NULL 用列列表语法）**、chat_messages seq 唯一 + **幂等键 (site_id, session_id, client_request_id) 复合唯一**、规则配置**内容不可变+状态迁移列白名单+并发发布协议**、状态迁移约束、**generation_status × 任务状态组合 CHECK**、**证据快照 write-once 触发器**、租约并发谓词 |
 | `OPENAPI_PHASE2.md` | 全部新端点契约（请求/响应/错误码/SSE 事件；路径前缀 `/api/sites/{site_id}`；一期契约零修改） |
-| `AI_GROWTH_RELIABILITY_MATRIX.md` | 每个异常场景必须**冻结预期结果**（实现验收直接对照，不得在 T16 才决定故障行为）。必覆盖场景及其冻结预期：双 worker 领取同一 run → 仅一个获得有效 lease；租约过期旧 worker 恢复 → 旧 worker 写入被 fencing 拒绝；PG 提交成功但 Redis 入队失败 → 任务可恢复不丢失；Redis 丢失额度预留 → fail-closed 拒绝无额度调用；两人同时审批同一任务 → 仅一个合法状态迁移；Chat 引用他站证据 → 服务端拒绝或标记不可信；历史证据版本无法恢复 → 历史报告明确失败，不得以当前数据代替；建议生成失败重试 → 不产生重复任务或错误终态；LLM 超时但 Provider 已收到 → 按 unknown 计量可对账；**同一 logical_request_id 并发重入 → 仅一次占额**；**LLM 出口解析到私有地址 / base_url 被改 → 拒绝且不发请求**；**站点删除时在途 run 与 Redis 键处置**；另有任务崩溃恢复、重复入队幂等、证据失效、审批竞态、限额超限等场景。**总数 46（A7/B5/C14/D7/E5/F8）** |
+| `AI_GROWTH_RELIABILITY_MATRIX.md` | 每个异常场景必须**冻结预期结果**（实现验收直接对照，不得在 T16 才决定故障行为）。必覆盖场景及其冻结预期：双 worker 领取同一 run → 仅一个获得有效 lease；租约过期旧 worker 恢复 → 旧 worker 写入被 fencing 拒绝；PG 提交成功但 Redis 入队失败 → 任务可恢复不丢失；Redis 丢失额度预留 → fail-closed 拒绝无额度调用；两人同时审批同一任务 → 仅一个合法状态迁移；Chat 引用他站证据 → 服务端拒绝或标记不可信；历史证据版本无法恢复 → 历史报告明确失败，不得以当前数据代替；建议生成失败重试 → 不产生重复任务或错误终态；LLM 超时但 Provider 已收到 → 按 unknown 计量可对账；**同一 logical_request_id 并发重入 → 仅一次占额**；**LLM 出口解析到私有地址 / base_url 被改 → 拒绝且不发请求**；**站点删除时在途 run 与 Redis 键处置**；另有任务崩溃恢复、重复入队幂等、证据失效、审批竞态、限额超限等场景。**总数 47（A7/B5/C15/D7/E5/F8）** |
 | `docs/ops/egress-firewall-phase2.md` | DeepSeek 出站策略：独立 LLM 通道（不经 SafeHttp）、base_url 仅来自环境变量、DNS 钉住 + 公网地址校验、TLS 强制、禁跨主机重定向、部署放行清单、`llm.egress_blocked` 审计与告警 |
 | `docs/ops/QUEUE_CONTRACTS_PHASE2.md` | `diagnosis_queue`（租约领取/入队失败释放/退避/死信）、`suggestion_generation`（幂等键、每站并发 1、与诊断解耦）、4 个 cron（租约清扫、额度对账、inflight GC、保留清理）、资源与并发上限、观测告警 |
 | `docs/ops/retention-and-site-delete-phase2.md` | **9 张新表**保留期（usage 365d / 账本 ≥365d 后归档为墓碑 / 墓碑永久 / chat 180d / runs+tasks 365d / 规则配置永久 / 审计永久）、**被引用一期版本行豁免 TTL**（否则历史报告显式失败）、站点删除时在途 run/任务/会话/Redis 键处置与审计 payload、恢复后 Redis 状态失效按 fail-closed |
@@ -403,7 +403,10 @@ docs/qa/manual-ai-checklist.md
 | 18 | logical_request_id 幂等预留：Provider 接口显式入参 + **账本权威预留状态机**（写前提交 dispatched、终态不删行、原桶退款）+ 释放/恢复规则 + 矩阵 C6–C12 | 字典 §10 ↔ LLM 契约 §2.1 ↔ 计划 T1 ↔ 矩阵 | ✅ 已统一 |
 | 19 | Spec 与字典配置版本语义一致（无 INSERT-only 残留） | Spec §5/§6 ↔ 字典 §2 | ✅ 已统一 |
 | 20 | 规则发布锁类型与 PG 类型匹配（站点行锁 SELECT...FOR UPDATE，非 UUID advisory lock） | 字典 §2 ↔ OpenAPI publish | ✅ 已统一 |
-| 21 | 场景计数：矩阵 ↔ README（初版 32 → 第七轮 37 → 第八轮 40 → 第九轮 44 → 第十轮 **46**，以矩阵头部为准） | 矩阵 ↔ README | ✅ 已统一 |
+| 21 | 场景计数：矩阵 ↔ README ↔ ops 文档（初版 32 → 37 → 40 → 44 → 46 → 第十一轮 **47**，以矩阵头部为准） | 矩阵 ↔ README ↔ ops | ✅ 已统一 |
+| 36 | 三口径统一：`OCCUPIED`（额度判定 + Redis 重建，含 reserved）/ `CONSUMED`（报表）/ `REFUNDABLE`（退款） | LLM §2.1 ↔ 字典 §10 ↔ 队列 cron ↔ 保留 §5 ↔ 计划原则 9 ↔ Spec 规则 9 | ✅ 已统一 |
+| 37 | 恢复与对账权威 = 账本（+墓碑）；`llm_usage_events` 不参与额度恢复/退款判定 | LLM ↔ 字典 ↔ 队列 ↔ 保留 ↔ 计划 | ✅ 已统一 |
+| 38 | 运维文档覆盖新场景：队列验收 C1–C15、出站文档计数 47、README 9 表 | ops 三文档 ↔ 矩阵 ↔ README | ✅ 已统一 |
 | 31 | 永久幂等：账本 UK + **墓碑 UK（INSERT-only、永久）**；归档流程校验行数一致；墓碑命中语义（result_expired） | 字典 §10/§11 ↔ LLM §2.1 ↔ 保留文档 ↔ 矩阵 C14 | ✅ 已统一 |
 | 32 | 并发线性化：**先 PG 后 Redis**（T1 仅 INSERT 账本，败者不触碰 Redis）；额度判定权威=**PG COUNT**，Redis 仅缓存 | 字典 §10 ↔ LLM §2.1 ↔ 计划 T1 ↔ 矩阵 C13 | ✅ 已统一 |
 | 33 | T3 迁移覆盖 **9 张表**（含账本与墓碑）及其触发器/UK/归档 DELETE 条件 | 计划 T3 ↔ 字典 ↔ DoD 33+9 | ✅ 已统一 |
@@ -488,6 +491,16 @@ docs/qa/manual-ai-checklist.md
 | **P1-3 历史引用残留** | **采纳** | ops 三文档上游 v1.8、计划 M0 行「总数 40」→ 统一 **v1.10** 与 **46**（历史演进链显式标注为历史记录） | 冻结包跨文档一致 |
 
 **范围影响：** 新增第 9 张表 `llm_reservation_tombstones`（33+8 → **33+9**）；矩阵 44 → **46**（新增 C13/C14）。
+
+## 评审采纳记录（第十一轮，2026-12-04 → v1.11）
+
+| 评审项 | 判断 | 修改前 → 修改后 | 修改原因 |
+| --- | --- | --- | --- |
+| **P1-1 额度对账权威口径不统一** | **采纳** | 三种表述并存（字典/契约含 reserved；队列 cron 不含 reserved；计划与保留章节仍以 usage 表为权威）→ **冻结三口径**：`OCCUPIED`（额度判定 + **Redis 缓存重建**，含 reserved 防超卖）/ `CONSUMED`（报表与成本，不用于额度判定）/ `REFUNDABLE`（`reserved AND attempt_count=0`，退款唯一判据）；**所有恢复与对账以 `llm_reservations`（+墓碑）为权威，`llm_usage_events` 不参与额度恢复或退款判定**；同步 LLM 契约 §2.1、字典 §10、队列 cron、保留 §5、计划原则 9、Spec 规则 9 | reserved 在退款前是有效预留，口径必须唯一 |
+| **P1-2 46 场景未传播到运维文档** | **采纳** | 出站文档「37→44」、队列验收 C1–C10、README 索引「7 表」、保留 §5 以 usage 表恢复 → 统一 **47 场景**（A7/B5/C15/D7/E5/F8）、队列验收 **C1–C15**（含 C11–C14）、README **9 表**、保留 §5 改账本权威 | 运维文档是实现期验收依据，必须覆盖新故障场景 |
+| **新增边界测试（异 ID 争抢额度）** | **采纳** | 仅有 C13（同 ID 竞争）→ 新增 **C15**：多个不同 logical ID 并发争抢最后一个名额，**成功预留数 ≤ 上限**，超限者账本置 `failed`（未发出）、不占额、不发请求 | 同 ID 竞态测试不能替代额度边界测试 |
+
+**范围影响：** 矩阵 46 → **47**（新增 C15）；无新增表、无架构变更。
 
 ## 评审采纳记录（第五轮，2026-12-04 → v1.5）
 

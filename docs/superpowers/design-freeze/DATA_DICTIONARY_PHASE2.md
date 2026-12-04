@@ -223,7 +223,17 @@ CHECK (
 **UK:** `(site_id, purpose, logical_request_id)`；**永久唯一性由「账本 + 墓碑」共同保证**（账本行归档删除前必须先写墓碑，见 §11）——**一个 logical_request_id 永久代表一次业务调用**，同 ID 重提永不成为新调用。  
 **Idx:** (site_id, purpose, state)、(state, updated_at)（对账/清扫用）。
 
-**额度判定权威（冻结，第十轮评审 P0-2）：** 当日消耗数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ (reserved, dispatched, succeeded, failed[attempt_count>0], unknown)` 的行数（**PG COUNT 为权威**）；Redis `llm_quota:*` 计数仅为**快速拒绝缓存**，允许短暂偏差，由对账任务回正。**额度上限判定必须以 PG COUNT 为准**（Redis 仅在 COUNT 之前做快速拒绝）。
+**额度判定权威（冻结）：** 当日占用数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ OCCUPIED` 的行数（**PG COUNT 为权威**）；Redis `llm_quota:*` 仅为**快速拒绝缓存**。
+
+**状态分类（与 `LLM_PROVIDER_CONTRACT.md` §2.1 完全一致，禁止各文档自行定义）：**
+
+| 集合 | 定义 | 用途 |
+| --- | --- | --- |
+| **OCCUPIED** | `reserved / dispatched / succeeded / failed[attempt_count>0] / unknown` | 额度判定 + **Redis 缓存重建**（含 reserved，防超卖） |
+| **CONSUMED** | `OCCUPIED \ {reserved}` | 报表与成本统计（不用于额度判定） |
+| **REFUNDABLE** | `reserved AND attempt_count = 0` | 退款唯一判据（置 `failed`，回原 `quota_bucket`） |
+
+`llm_usage_events` **不得**用于额度恢复或退款判定（仅成本与物理请求统计）。
 
 **并发预留线性化协议（冻结，消除「败者已加 Redis 计数」竞态）：**
 1. **先 PG 后 Redis**：事务 T1 仅执行 `INSERT llm_reservations(state='reserved', quota_bucket, fingerprint)`，**不执行任何 Redis 操作**；UK 竞争确定**唯一胜者**。

@@ -50,4 +50,4 @@
 
 审计事件名统一为 **`llm.egress_blocked`**（与 `LLM_PROVIDER_CONTRACT.md` §4.1、`DATA_DICTIONARY_PHASE2.md` §9、矩阵 F5/F6/F8 一致）。
 
-（矩阵总数由 37 增至 **44**，F 组 4→8。）
+（矩阵总数由 37 增至 **47**，F 组 4→8。）

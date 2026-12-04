@@ -42,7 +42,19 @@ Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_
 5. 终态：UPDATE state ∈ (succeeded|failed|unknown) + result_ref/error_code
 ```
 
-**额度判定权威（冻结）：** 当日消耗数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ (reserved, dispatched, succeeded, failed[attempt_count>0], unknown)` 的行数（**PG COUNT 为权威**）；Redis `llm_quota:*` 仅为**快速拒绝缓存**，允许短暂偏差并由对账回正；**上限判定必须以 PG COUNT 为准**。
+**状态分类与三种口径（冻结，第十一轮评审 P1-1——所有文档必须使用同一分类）：**
+
+| 集合 | 定义 | 用途 |
+| --- | --- | --- |
+| **OCCUPIED（占用额度）** | `state ∈ {reserved, dispatched, succeeded, failed[attempt_count>0], unknown}` | **额度判定**（PG COUNT 是否 ≥ 上限）与 **Redis 缓存重建**（Redis 计数 = `COUNT(OCCUPIED)`） |
+| **CONSUMED（已消耗）** | `OCCUPIED \ {reserved}` | 报表/成本与「已真实发出请求」统计（**不用于额度判定**） |
+| **REFUNDABLE（可退款）** | `state = reserved AND attempt_count = 0` | **退款**唯一判据（置 `failed` 后移出 OCCUPIED，回原 `quota_bucket`） |
+
+- `reserved` 在退款前**始终占用额度**（防并发超卖）；退款是唯一把它移出 OCCUPIED 的操作。
+- **Redis 缓存重建必须使用 OCCUPIED（含 reserved）**，不得使用 CONSUMED——否则缓存低于真实占用，导致超卖。
+- **所有恢复与对账路径以 `llm_reservations`（+墓碑）为权威**；`llm_usage_events` 仅用于成本与物理请求统计，**不得用于额度恢复或退款判定**。
+
+**额度判定权威（冻结）：** 当日占用数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ OCCUPIED` 的行数（**PG COUNT 为权威**）；Redis `llm_quota:*` 仅为**快速拒绝缓存**，允许短暂偏差并由对账回正；**上限判定必须以 PG COUNT 为准**。
 
 Redis 侧保留 `llm_inflight:{site_id}:{purpose}:{logical_request_id}` 作为**缓存**（HASH {state, fingerprint}，TTL 24h），仅用于降低查库开销；**任何一致性判断以账本/墓碑为准**，缓存缺失/过期一律回源。
 
@@ -63,7 +75,7 @@ Redis 侧保留 `llm_inflight:{site_id}:{purpose}:{logical_request_id}` 作为**
 **释放与恢复（冻结）：**
 - 退款 = 单事务「校验账本 state==reserved 且 attempt_count==0 → 置 failed + Redis INCRBY -1（**原 `quota_bucket`**，best-effort）+ 写审计 `llm.reservation.refunded`」；并发/重复退款由状态校验保证只生效一次；Redis 计数偏差由对账修正（权威为账本）。
 - 崩溃恢复：`dispatched` 已写前提交 → **永不退款**（即使无 usage 行）；`reserved` 且 `attempt_count=0` 超 10 分钟 → 对账任务退款。
-- **对账权威 = 账本**（不是 usage 行）：按 `(site_id, purpose, logical_request_id)` 聚合，同 ID 多 attempt 计 1 次；每日回正 Redis 计数与 inflight 缓存。
+- **对账权威 = 账本**（不是 usage 行）：Redis 计数重建 = `COUNT(OCCUPIED)`（**含 reserved**）；报表消耗 = `CONSUMED`；按 `(site_id, purpose, logical_request_id)` 聚合，同 ID 多 attempt 计 1 次；每日回正 Redis 计数与 inflight 缓存。
 - Redis 全部丢失 → 由账本/墓碑重建；重建完成前 **fail-closed**。
 
 **其余冻结行为（不变）：** 429/5xx 重试同 ID 不重复占额、每次物理请求各写一行（429 行 token=0）；Token/成本仅记录对账；Redis 不可用 **fail-closed**（429，绝不无额度放行）。
