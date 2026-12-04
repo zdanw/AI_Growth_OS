@@ -1,0 +1,80 @@
+# OPENAPI_PHASE2（M0 权威 · 二期增量）
+
+**日期：** 2026-12-04  
+**状态：** 草案 v0.1（M0 评审中，**未冻结**）  
+**性质：** 一期 `openapi-frozen.md` **零修改**；本文为增量契约。认证/依赖/错误封装沿用一期（JWT；site 归属校验 404）。路径前缀 `/api/sites/{site_id}`。
+
+## 通用错误语义
+
+| 错误 | 码 | 场景 |
+| --- | --- | --- |
+| `head_stale` | 409 | 仅 LPV 依赖路径（诊断触发、Chat LPV 断言） |
+| `llm_quota_exceeded` | 429 | 限额超限/Redis fail-closed；body 含 `reset_at` |
+| `llm_unavailable` | 503 | DeepSeek 不可用（Chat SSE error 事件 / 建议生成 503） |
+| `invalid_state_transition` | 422 | 状态机非法迁移 |
+| `diagnosis_running` | 409 | 同站已有未终态 run |
+| `insufficient_data` | —— | 非 API 错误：findings 级状态 |
+
+## 1. Diagnosis
+
+| 端点 | 请求 | 响应 | 错误 |
+| --- | --- | --- | --- |
+| `POST /diagnosis/runs` | `{}` | 201 `{run_id, status:'queued'}` | 409 head_stale / diagnosis_running；503 入队失败 |
+| `GET /diagnosis/runs?limit&cursor` | —— | 200 `{items:[{id,status,created_at,completed_at,ruleset_version,config_version,finding_counts}],next_cursor}` | |
+| `GET /diagnosis/runs/{run_id}` | —— | 200 `{...run, evidence_readonly:{fingerprint,versions[]}, findings:[FindingOut]}`（**证据只读视图，不回原始 snapshot_json**） | 404 |
+| `POST /diagnosis/findings/{id}/acknowledge` / `dismiss` | `{}` | 200 `{id,status}` | 409 run 非终态 |
+
+`FindingOut`: `{id, rule_id, causal_layer, severity, title, detail, evidence, status, blocked_reason, rule_disabled}`。
+
+## 2. Suggestions / Agent
+
+| 端点 | 请求 | 响应 | 错误 |
+| --- | --- | --- | --- |
+| `POST /diagnosis/findings/{id}/suggestion` | `{task_type}` | 202 `{task_id, generation_status:'pending'}` | 409 已有有效同类型任务；429 llm_quota_exceeded |
+| `GET /agent/tasks?status&task_type&causal_layer&cursor` | —— | 200 `{items:[AgentTaskOut], next_cursor}` | |
+| `GET /agent/tasks/{id}` | —— | 200 `AgentTaskOut`（含来源 finding 与证据展开） | 404 |
+| `POST /agent/tasks/{id}/approve` | `{}` | 200 `{id,status:'approved'}` | 422 invalid_state_transition |
+| `POST /agent/tasks/{id}/dismiss` | `{reason}` | 200 `{id,status:'dismissed'}` | 422 |
+| `POST /agent/tasks/{id}/complete` | `{}` | 200 `{id,status:'completed'}` | 422（仅 approved/blocked 可达） |
+| `POST /agent/tasks/{id}/block` | `{reason}` | 200 `{id,status:'blocked'}` | 422 |
+| `POST /agent/tasks/{id}/reopen` | `{}` | 200 `{id,status:'proposed'}` | 422（仅 dismissed 可达） |
+
+`AgentTaskOut`: `{id, task_type, status, generation_status, title, brief, finding:{id,rule_id,causal_layer,severity}, audit:{approved_by,approved_at,dismissed_reason,completed_at,reopened_at}, created_at}`。批量操作：`POST /agent/tasks/batch-approve` `{ids[]}`——逐条迁移，逐条审计，返回 per-item 结果。
+
+## 3. Chat
+
+| 端点 | 请求 | 响应 | 错误 |
+| --- | --- | --- | --- |
+| `POST /chat/sessions` | `{title?}` | 201 `{session_id}` | |
+| `GET /chat/sessions?cursor` | —— | 200 会话列表 | |
+| `GET /chat/sessions/{id}/messages?after_seq` | —— | 200 `{items:[MessageOut]}` | 404 |
+| `POST /chat/sessions/{id}/messages` | `{content, client_request_id}`（**SSE 响应**） | SSE 事件流（§4） | 429 / 503 / 409 head_stale |
+
+`MessageOut`: `{seq, role, content, claims, citations, verify_status, created_at}`。
+幂等：同 `client_request_id` 重发 → 返回已持久化消息（SSE 立即 done，不重复调 LLM）。
+
+## 4. SSE 事件（流式响应体）
+
+```
+event: message_start   data: {"message_id","session_id"}
+event: delta           data: {"text"}                     （0..n 次）
+event: claims          data: {"claims":[...],"verify_status"}
+event: done            data: {"seq","verify_status"}
+event: error           data: {"code","message"}            （终止流）
+event: heartbeat       data: {}                            （每 15s）
+```
+
+## 5. 规则配置
+
+| 端点 | 请求 | 响应 | 错误 |
+| --- | --- | --- | --- |
+| `GET /diagnosis/rule-configs` | —— | 200 `{items:[{id,version,status,config_hash,published_at,created_at}], published_version}` | |
+| `GET /diagnosis/rule-configs/{id}` | —— | 200 `{...meta, config_json}` | 404 |
+| `POST /diagnosis/rule-configs` | `{config_json}` | 201 `{id,version,status:'draft'}` | 422 schema 校验失败 |
+| `POST /diagnosis/rule-configs/{id}/publish` | `{}` | 200 `{id,status:'published'}` | 422 已发布/他版已发布（先取消发布由新发布自动顶替：旧 published 保留为历史） |
+
+## 6. 一致性要求
+
+- 所有响应体含 `site_id`；跨站访问一律 404（语义沿一期）。
+- 分页 cursor 语义沿一期约定；排序键：runs/tasks 按 created_at desc，messages 按 seq asc。
+- 本契约与 `DATA_DICTIONARY_PHASE2.md`、`AGENT_TASK_CONTRACT.md`、`CHAT_CONTEXT_CONTRACT.md`、`LLM_PROVIDER_CONTRACT.md` 交叉评审一致后方可冻结。

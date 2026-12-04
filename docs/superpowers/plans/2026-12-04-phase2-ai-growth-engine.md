@@ -92,6 +92,8 @@ apps/api/app/workers/tasks_diagnosis.py
 apps/web/src/pages/{DiagnosisPage,AssistantPage}.tsx
 docs/superpowers/specs/2026-12-xx-ai-growth-engine-design.md
 docs/superpowers/design-freeze/{AI_DIAGNOSIS_RULES,CHAT_CONTEXT_CONTRACT,AGENT_TASK_CONTRACT,LLM_PROVIDER_CONTRACT,AI_GROWTH_RELIABILITY_MATRIX}.md
+docs/superpowers/design-freeze/{DATA_DICTIONARY_PHASE2,OPENAPI_PHASE2}.md   # 二期增量（一期字典/契约零修改）
+docs/superpowers/specs/2026-12-04-ai-growth-engine-design.md
 docs/qa/manual-ai-checklist.md
 ```
 
