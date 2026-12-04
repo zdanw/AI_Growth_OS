@@ -193,7 +193,7 @@ CHECK (
 | `agent.task.approved` / `.dismissed` / `.completed` / `.blocked` / `.reopened` | 人工任务迁移 | `task_id, from, to, actor_user_id, reason?`（批量审批逐条一行） |
 | `chat.session.created` / `chat.message.persisted` | Chat | `session_id, message_id, verify_status, logical_request_id` |
 | `llm.degraded` / `llm.quota_rejected` / `llm.egress_blocked` | LLM 治理 | `purpose, logical_request_id, reason, status` |
-| `llm.reservation.refunded` | 预留退款（仅未发出请求） | `logical_request_id, quota_bucket, reason` |
+| `llm.reservation.refunded` | 预留退款（仅未发出请求） | `logical_request_id, quota_bucket, cache_state, reason` |
 
 规则：
 1. 所有状态迁移必须**同事务**写审计（审计失败 = 迁移失败回滚）；
@@ -219,6 +219,7 @@ CHECK (
 | error_code | text | yes | null | 终态失败/未知原因 |
 | created_at / updated_at | timestamptz | no | now() | |
 | terminal_at | timestamptz | yes | null | 终态时间 |
+| cache_state | text | no | 'not_applied' | CHECK in (not_applied, applied, unknown)：**Redis 计数是否已加一**（`not_applied`=从未加一 / `applied`=已成功加一 / `unknown`=结果不确定）；退款时决定是否执行 Redis 减一（第十三轮评审 P0-2） |
 
 **UK:** `(site_id, purpose, logical_request_id)`；**永久唯一性由「账本 + 墓碑」共同保证**（账本行归档删除前必须先写墓碑，见 §11）——**一个 logical_request_id 永久代表一次业务调用**，同 ID 重提永不成为新调用。  
 **Idx:** (site_id, purpose, state)、(state, updated_at)（对账/清扫用）。
@@ -231,22 +232,37 @@ CHECK (
 | --- | --- | --- |
 | **OCCUPIED** | `reserved / dispatched / succeeded / failed[attempt_count>0] / unknown` | 额度判定 + **Redis 缓存重建**（含 reserved，防超卖） |
 | **CONSUMED** | `OCCUPIED \ {reserved}` | 报表与成本统计（不用于额度判定） |
-| **REFUNDABLE** | `reserved AND attempt_count = 0` | 退款唯一判据（置 `failed`，回原 `quota_bucket`） |
+| **REFUNDABLE** | `reserved AND attempt_count = 0` | 退款判据；**是否执行 Redis 减一由 `cache_state` 决定**（见下表） |
 
 `llm_usage_events` **不得**用于额度恢复或退款判定（仅成本与物理请求统计）。
 
-**并发预留线性化协议（冻结，消除「败者已加 Redis 计数」竞态）：**
-1. **先 PG 后 Redis**：事务 T1 仅执行 `INSERT llm_reservations(state='reserved', quota_bucket, fingerprint)`，**不执行任何 Redis 操作**；UK 竞争确定**唯一胜者**。
-2. 败者（UK 冲突）→ 读取胜者行（`SELECT ...`，必要时等待/重试）→ 按「同 ID 再次提交」表处理；**败者从未触碰 Redis 计数**。
-3. 胜者提交 T1 后再执行：PG 侧额度判定（COUNT ≥ 上限 → 账本置 `failed`（未发出）+ 审计，**不占额**）→ 通过则执行 Redis `INCRBY +1`（缓存）。
-4. Redis 失败/不可用 → **fail-closed 拒绝调用**；账本行保持 `reserved`（`quota_bucket` 已记录），由对账任务按账本重建 Redis 计数。
+**退款与 Redis 计数语义（冻结，第十三轮评审 P0-2——禁止「未加一却减一」）：**
+
+| 场景 | `cache_state` | Redis 动作 |
+| --- | --- | --- |
+| PG 额度判定**拒绝**（从未加一） | `not_applied` | 置 `failed`，**不执行 Redis 减一** |
+| 判定通过且 `INCRBY +1` **成功**后因未发出请求退款 | `applied` | 退款一次，**原 `quota_bucket` 减一** |
+| `INCRBY` 失败/超时/**结果不确定** | `unknown` | **不得盲目减一**；置 `failed`（或保持 `reserved` 待清扫），Redis 计数由对账按账本**重建**（权威覆盖，非增量修正） |
+
+`cache_state` 迁移：预留时 `not_applied` → Redis 加一成功后置 `applied`；加一失败/超时置 `unknown`（**未知不得当作已加一**）。
+
+**额度准入协议（冻结，第十三轮评审 P0-1：修正 off-by-one + 额度桶串行化）：**
+1. **T1（无锁）**：仅 `INSERT llm_reservations(state='reserved', quota_bucket, fingerprint, cache_state='not_applied')`；UK 竞争确定**唯一胜者**；**不执行任何 Redis 操作**。败者按「同 ID 再次提交」处理，**从未触碰 Redis**。
+2. **T2（额度判定，串行化）**：
+   - `BEGIN` → `pg_advisory_xact_lock(hashtextextended(site_id::text || '|' || purpose || '|' || quota_bucket, 0))`（**64 位确定性映射**；哈希冲突只会导致额外串行化，**不影响准入正确性**）；
+   - 锁内统计 `COUNT(OCCUPIED)`（**包含自身刚插入的 `reserved` 行**）；
+   - **允许条件：`COUNT(OCCUPIED) <= limit`**（因此上限 50、已有 49 时新请求**必须成功**；已有 50 时拒绝）—— 判定运算符**不得**写成 `>= limit`（off-by-one）；
+   - 拒绝 → `UPDATE state='failed', cache_state='not_applied'`（attempt_count=0）+ 审计 `llm.quota_rejected` → `COMMIT`；**不执行 Redis 减一**；
+   - 允许 → `COMMIT`（释放锁）。
+3. **锁外**执行 Redis `INCRBY quota:{site_id}:{purpose}:{quota_bucket} +1`（缓存）：成功 → `cache_state='applied'`；失败/超时 → `cache_state='unknown'` + **fail-closed 拒绝调用**（账本行转 `failed`，attempt_count=0；Redis 计数由对账重建）。
+4. 成功预留后进入 `dispatched` 写前提交（不变）。
+5. 因 Redis 计数非权威，PG 与 Redis 的任何不一致都由对账修正，**不产生不可恢复的额度错误**。
 
 **Redis 重建 → 超时退款 → 再次对账（三阶段顺序，冻结）：**
 1. **重建**：Redis 计数 = `COUNT(OCCUPIED)`（**含 `reserved`**，不得用 CONSUMED，否则缓存低于真实占用导致超卖）；
-2. **超时退款**：`reserved` 且 `attempt_count=0` 且超过 10 分钟 → 满足 `REFUNDABLE` → **执行一次退款**（置 `failed`、回原 `quota_bucket`、写审计 `llm.reservation.refunded`）；
-3. **再次对账**：退款完成后**重新按 `OCCUPIED` 计算** Redis 计数，此时该行已移出 OCCUPIED。
+2. **超时退款**：`reserved` 且 `attempt_count=0` 且超过 10 分钟 → 置 `failed`；**仅当 `cache_state='applied'` 时执行一次原桶 Redis 减一**（`not_applied`/`unknown` 不减）；
+3. **再次对账**：退款完成后**重新按 `OCCUPIED` 计算** Redis 计数（权威覆盖）。
 （退款与缓存重建是**两个独立操作**，不得合并表述为「退款/不计入消耗」。）
-5. 因 Redis 计数非权威，PG 与 Redis 之间的任何不一致都可由对账修正，**不产生不可恢复的额度错误**。
 
 **状态机与退款（冻结）：**
 
@@ -257,7 +273,7 @@ CHECK (
 | `dispatched → succeeded` | 调用成功 | 不退款 |
 | `dispatched → failed` | 已发出请求但最终失败 | **不退款**（额度已消耗） |
 | `dispatched → unknown` | 超时/中断/结果未落库 | **不退款** |
-| `reserved → failed` | 全部 attempt 未发出（校验失败/额度超限/Redis fail-closed） | **退款一次，回 `quota_bucket` 原桶** |
+| `reserved → failed` | 全部 attempt 未发出（校验失败 / **额度判定拒绝** / Redis fail-closed / 超时清扫） | 移出 OCCUPIED；**Redis 动作按 `cache_state`**：仅 `applied` 执行一次原桶减一，`not_applied`/`unknown` 不减 |
 
 **同 ID 再次提交（幂等，冻结）：**
 

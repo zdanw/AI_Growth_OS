@@ -40,9 +40,9 @@
 | 5 | [LLM_PROVIDER_CONTRACT.md](./LLM_PROVIDER_CONTRACT.md) | DeepSeek 双 ID 计量、fail-closed 限额、密钥、降级 | 草案 |
 | 6 | [DATA_DICTIONARY_PHASE2.md](./DATA_DICTIONARY_PHASE2.md) | **9 张新表**字段级定义（含 `llm_reservations` 权威预留账本 + `llm_reservation_tombstones` 永久幂等墓碑）+ 触发器契约（一期字典零修改） | 草案 |
 | 7 | [OPENAPI_PHASE2.md](./OPENAPI_PHASE2.md) | 二期端点/错误码/SSE 契约（一期契约零修改） | 草案 |
-| 8 | [AI_GROWTH_RELIABILITY_MATRIX.md](./AI_GROWTH_RELIABILITY_MATRIX.md) | **47 个**可靠性场景（A7/B5/C15/D7/E5/F8）的冻结预期结果 | 草案 |
+| 8 | [AI_GROWTH_RELIABILITY_MATRIX.md](./AI_GROWTH_RELIABILITY_MATRIX.md) | **48 个**可靠性场景（A7/B5/C16/D7/E5/F8）的冻结预期结果 | 草案 |
 | 9 | [../../ops/egress-firewall-phase2.md](../../ops/egress-firewall-phase2.md) | DeepSeek 出站策略：独立通道、base_url 仅环境变量、DNS 钉住、禁跨主机重定向、放行清单 | 草案 |
 | 10 | [../../ops/QUEUE_CONTRACTS_PHASE2.md](../../ops/QUEUE_CONTRACTS_PHASE2.md) | 诊断/建议队列、4 个 cron、资源并发上限、观测告警（一期队列契约零修改） | 草案 |
 | 11 | [../../ops/retention-and-site-delete-phase2.md](../../ops/retention-and-site-delete-phase2.md) | **9 表**保留期（账本归档→永久墓碑）、被引用版本豁免 TTL、站点删除时在途 run 与 Redis 键处置（一期保留策略零修改） | 草案 |
 
-**冻结进度：** 0/11 已评审。冻结判定标准见实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.12）「冻结声明条件」与「跨文档一致性检查清单」。
+**冻结进度：** 0/11 已评审。冻结判定标准见实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.13）「冻结声明条件」与「跨文档一致性检查清单」。
