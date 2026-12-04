@@ -12,7 +12,7 @@
 | 版本 | 归属 | 演进方式 | 语义 |
 | --- | --- | --- | --- |
 | `ruleset_version` | 规则**代码**语义 | 随规则引擎代码发布演进（semver：规则公式/判定逻辑变更必须升位） | 历史 run 按 run 记录的 ruleset_version 语义呈现，代码升级不改写历史语义 |
-| `diagnosis_rule_config_version` | **站点可配置**阈值 | `diagnosis_rule_config_versions` 表：INSERT-only，站点内 version 递增；修改=新增版本；**显式 publish** 后才对后续 run 生效（不静默覆盖） | 每次 run 记录所用 config_version_id |
+| `diagnosis_rule_config_version` | **站点可配置**阈值 | **配置内容不可变**（修改=新增版本，站点内 version 递增）；`status` 仅允许 `draft → published → superseded`；**显式 publish** 后才对后续 run 生效（不静默覆盖） | 每次 run 记录所用 config_version_id |
 
 **禁用规则处置：** 配置中 `enabled=false` 的规则不执行；其历史 open findings 保留原值并打标 `rule_disabled`（不入 superseded 流转），报告中置灰显示。
 

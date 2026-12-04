@@ -12,6 +12,7 @@
 | `llm_quota_exceeded` | 429 | 限额超限/Redis fail-closed；body 含 `reset_at` |
 | `llm_unavailable` | 503 | DeepSeek 不可用（Chat SSE error 事件 / 建议生成 503） |
 | `invalid_state_transition` | 422 | 状态机非法迁移 |
+| `config_publish_conflict` | 409 | 同站并发发布规则配置版本冲突（数据库部分唯一索引冲突的服务层映射） |
 | `diagnosis_running` | 409 | 同站已有未终态 run |
 | `insufficient_data` | —— | 非 API 错误：findings 级状态 |
 
@@ -71,7 +72,7 @@ event: heartbeat       data: {}                            （每 15s）
 | `GET /diagnosis/rule-configs` | —— | 200 `{items:[{id,version,status,config_hash,published_at,created_at}], published_version}` | |
 | `GET /diagnosis/rule-configs/{id}` | —— | 200 `{...meta, config_json}` | 404 |
 | `POST /diagnosis/rule-configs` | `{config_json}` | 201 `{id,version,status:'draft'}` | 422 schema 校验失败 |
-| `POST /diagnosis/rule-configs/{id}/publish` | `{}` | 200 `{id,status:'published'}`（同事务将旧 `published` 置 `superseded`） | 422 已发布/已废止 |
+| `POST /diagnosis/rule-configs/{id}/publish` | `{}` | 200 `{id,status:'published'}`（同事务将旧 `published` 置 `superseded`；advisory lock 串行化同站并发发布） | 409 `config_publish_conflict`（并发发布冲突）；422 已发布/已废止 |
 
 ## 6. 一致性要求
 

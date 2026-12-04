@@ -1,6 +1,6 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.5（2026-12-04）——v1.1–v1.4 采纳前四轮评审；v1.5 采纳第五轮评审（复合 FK SET NULL 列列表语法、规则配置发布切换闭环 superseded、限额计数口径统一、交叉引用残留清理），见文末「第五轮评审采纳记录」。**当前状态：M0 未冻结（0/8 已评审），禁止启动 T1。**  
+> **Version:** v1.6（2026-12-04）——v1.1–v1.5 采纳前五轮评审；v1.6 采纳第六轮评审（规则配置内容不可变/状态迁移二分+并发发布协议、logical_request_id 幂等预留、**移除 diagnosis LLM purpose（方案 A）**、密钥仅环境变量、交叉引用清理），见文末「第六轮评审采纳记录」。**当前状态：M0 未冻结（0/8 已评审），禁止启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
@@ -37,13 +37,13 @@
 7. **AI 是研究/执行工具，不是第一手经验替代者：** 建议模板要求「证据字段必填 + 用户补充真实经验字段」。
 8. **反编造（结构化）：** Chat 模型先输出结构化 claims JSON（断言+数值+evidence_refs）再渲染 answer；服务端逐条校验（引用存在/归属本站/归属当前快照/数值可由证据复算/币种一致/数据完整/证据未失效），校验通过才作为可信回答展示。
 9. **成本治理口径明确：** 限额维度冻结为**调用次数**（第四轮评审决策：Token/成本为监控对账指标，不设强制限额；如需上限须回 M0 补策略）；一次 logical_request 只占一次额度，物理重试不重复占用；unknown（已发请求）消耗额度、未发请求失败释放额度；Redis 故障 **fail-closed**（拒绝调用而非放行）；每日按 `llm_usage_events` 回正计数；`pricing_version` 保证价格变更后历史成本可追溯。
-10. **LLM 失败降级：** DeepSeek 超时/限流/宕机时，诊断规则部分照常出报告（规则不依赖 LLM），仅「建议生成/Chat」降级为不可用，并写审计；**诊断完成不依赖建议生成成功，Manager 编排独立异步触发。**
+10. **LLM 失败降级：** DeepSeek 超时/限流/宕机时，诊断规则部分照常出报告（**诊断引擎不调用 LLM——方案 A**），仅「建议生成/Chat」降级为不可用，并写审计；**诊断完成不依赖建议生成成功，Manager 编排独立异步触发。**
 
 ## 二期新增数据模型（**7 张**；仅分层摘要；权威字段级定义以 M0 冻结字典增量为准）
 
 | 表 | 层 | 说明 |
 | --- | --- | --- |
-| `llm_usage_events` | 治理 | 每次实际发往 Provider 的请求一行：site、purpose（diagnosis/chat/suggestion）、model、prompt/completion/total tokens、cost、currency、**pricing_version**、**prompt_version**、**`logical_request_id`（一次业务层调用）+ `provider_attempt_id`（一次物理请求）+ attempt_no**、duration_ms、status（ok/failed/unknown）；按 logical_request_id 聚合可得业务成功率，按行对账可得真实费用；append-only |
+| `llm_usage_events` | 治理 | 每次实际发往 Provider 的请求一行：site、purpose（**仅 chat/suggestion——诊断引擎不调用 LLM，方案 A**）、model、prompt/completion/total tokens、cost、currency、**pricing_version**、**prompt_version**、**`logical_request_id`（一次业务层调用）+ `provider_attempt_id`（一次物理请求）+ attempt_no**、duration_ms、status（ok/failed/unknown）；按 (site_id,purpose,logical_request_id) 聚合可得业务成功率，按行对账可得真实费用；append-only |
 | `diagnosis_rule_config_versions` | 诊断配置 | **不可变规则配置版本**：每规则阈值、启用开关、适用页面类型、品牌词过滤、统计窗口、config hash、创建人/时间；每次诊断 run 必须记录所用版本 |
 | `diagnosis_runs` | 诊断 | 一次诊断 run：状态机（queued/running/complete/failed）、**`evidence_snapshot_json`（不可变，含版本钉住清单；不可变性由数据库契约强制，见下）**、ruleset_version、**rule_config_version 双引用**（见双版本管理）、**任务可靠性字段**（lease_owner / lease_token / lease_until / attempt_count / max_attempts / next_attempt_at / last_error / payload_version / completed_at） |
 
@@ -107,8 +107,8 @@ docs/qa/manual-ai-checklist.md
 | `AI_DIAGNOSIS_RULES.md` | R1/R2/R3 全部规则按 15 字段规格逐条定义（含公式、阈值默认值、**minimum_sample、data_quality_gate、finding_identity、limitations**）；**ruleset_version 与 rule_config_version 双版本定义**（代码语义版本 vs 站点阈值版本、配置显式发布生效、版本不可覆盖修改、禁用规则后旧 open findings 处置策略）；R1 必须区分五种爬取状态（未爬取/任务失败/页面不可达/robots 禁止/SSRF 拦截），不得混为一谈；R2 必须含**品牌词过滤**（取自 business_profiles 品牌名+配置）、**自身历史 CTR 基线**（禁止行业均值）、query→URL 归并口径、最低展示量；R3 内容薄弱必须结合字数+标题结构+页面类型+自身页面群体表现，内链入度按 `url_relation_versions` 钉版本计算；LPV partial 数据不参与判断 |
 | `CHAT_CONTEXT_CONTRACT.md` | 上下文装配清单与 token 预算、**支持的问题类型与数据范围**（明确 Chat 不是任意 SQL 查询工具）、**claims JSON Schema**、SSE 事件协议（事件类型/持久化/断连恢复/错误/结束）、反编造约束、**Prompt Injection 防护**（crawl 页面内容只作不可信数据，不得成为系统指令） |
 | `AGENT_TASK_CONTRACT.md` | 任务类型枚举、**完整状态机迁移表（含 reopen 合法路径）**、`completed`=人工完成确认语义、审批/拒绝原因/完成确认审计字段、「禁止自动执行」边界（产品描述不得暗示自主执行能力）、批量审批逐条留痕 |
-| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（唯一强制维度=调用次数；Token/成本仅监控对账；diagnosis/chat/suggestion 独立计数；北京时间重置）**、**计量与对账：`logical_request_id`（业务层一次调用）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；一次调用占一次额度，重试（429/5xx/超时）不重复占用；unknown（已发请求）消耗额度、未发请求失败释放额度；Redis 故障 fail-closed（丢计数一律拒绝）；每日按 `llm_usage_events` 回正计数**；密钥管理（复用 `token_crypto` 加密）、`pricing_version` 成本追溯、失败降级 |
-| `DATA_DICTIONARY_PHASE2.md` | **7 张新表**字段级完整定义（一期字典零修改）：字段/类型/NULL/枚举、UK/部分唯一索引、**同站复合 FK（findings→runs、agent_tasks→findings、runs/findings→rule_config、superseded_by_run_id 全部同站）**、chat_messages seq 唯一 + **幂等键 (site_id, session_id, client_request_id) 复合唯一**、规则配置版本 INSERT-only+发布指针、状态迁移约束、**generation_status × 任务状态组合 CHECK**、**证据快照 write-once 触发器**、租约并发谓词 |
+| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（唯一强制维度=调用次数；仅 chat/suggestion 两用途——诊断引擎不调用 LLM；Token/成本仅监控对账；北京时间重置）**、**计量与对账：`logical_request_id`（业务层一次调用，**显式入参**）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；**幂等预留（SET NX）**：同 logical_request_id 重发不重复占额，物理重试不重复占用；unknown（已发请求）永不释放额度、未发请求失败释放额度；Redis 故障 fail-closed（丢计数一律拒绝）；按 (site_id,purpose,logical_request_id) 聚合回正计数**；密钥管理（**本期仅环境变量注入，不落库**）、`pricing_version` 成本追溯、失败降级 |
+| `DATA_DICTIONARY_PHASE2.md` | **7 张新表**字段级完整定义（一期字典零修改）：字段/类型/NULL/枚举、UK/部分唯一索引、**同站复合 FK（findings→runs、agent_tasks→findings、runs/findings→rule_config、superseded_by_run_id 全部同站；SET NULL 用列列表语法）**、chat_messages seq 唯一 + **幂等键 (site_id, session_id, client_request_id) 复合唯一**、规则配置**内容不可变+状态迁移列白名单+并发发布协议**、状态迁移约束、**generation_status × 任务状态组合 CHECK**、**证据快照 write-once 触发器**、租约并发谓词 |
 | `OPENAPI_PHASE2.md` | 全部新端点契约（请求/响应/错误码/SSE 事件；路径前缀 `/api/sites/{site_id}`；一期契约零修改） |
 | `AI_GROWTH_RELIABILITY_MATRIX.md` | 每个异常场景必须**冻结预期结果**（实现验收直接对照，不得在 T16 才决定故障行为）。必覆盖场景及其冻结预期：双 worker 领取同一 run → 仅一个获得有效 lease；租约过期旧 worker 恢复 → 旧 worker 写入被 fencing 拒绝；PG 提交成功但 Redis 入队失败 → 任务可恢复不丢失；Redis 丢失额度预留 → fail-closed 拒绝无额度调用；两人同时审批同一任务 → 仅一个合法状态迁移；Chat 引用他站证据 → 服务端拒绝或标记不可信；历史证据版本无法恢复 → 历史报告明确失败，不得以当前数据代替；建议生成失败重试 → 不产生重复任务或错误终态；LLM 超时但 Provider 已收到 → 按 unknown 计量可对账；另有任务崩溃恢复、重复入队幂等、证据失效、审批竞态、限额超限等场景 |
 
@@ -136,14 +136,14 @@ docs/qa/manual-ai-checklist.md
 
 ### Task 1: DeepSeek LLM Provider 层
 
-**目标：** 统一 LLM 入口：客户端（超时/指数退避/限流识别）、每站点每日限额（**调用次数维度**：INCRBY 计数，重试不重复占用，Redis 故障 fail-closed）、用量采集接口（落 `llm_usage_events` 的字段契约：**logical_request_id/provider_attempt_id 双 ID**、tokens/cost/pricing_version/prompt_version/duration_ms/status）、密钥加密存储。  
+**目标：** 统一 LLM 入口：客户端（超时/指数退避/限流识别）、每站点每日限额（**调用次数维度**：logical_request_id 幂等预留（SET NX）、重试不重复占用、Redis 故障 fail-closed）、用量采集接口（落 `llm_usage_events` 的字段契约：**logical_request_id/provider_attempt_id 双 ID**、tokens/cost/pricing_version/prompt_version/duration_ms/status）、密钥经**环境变量注入（本期不落库）**。  
 **不做：** Chat/诊断业务逻辑；多供应商抽象。  
 **依赖顺序说明：** 本任务交付 Provider、限额与用量采集**接口**；`llm_usage_events` 表由 T3 迁移创建，**持久化适配器的集成验收在 T3 完成后进行**（不新增 Task）。
 
 **Files:** `apps/api/app/llm/{deepseek_client,usage_limits}.py`, `apps/api/app/config.py` 增量, `apps/api/tests/test_llm_provider.py`
 
 **依赖：** M0（字典增量）
-**接口：** `complete(site_id, purpose, messages, ...) -> LLMResult`；限额超限 → `LLMQuotaExceeded`
+**接口：** `complete(site_id, purpose, logical_request_id, messages, ...) -> LLMResult`（**logical_request_id 显式入参**，幂等预留见 `LLM_PROVIDER_CONTRACT.md` §2.1）；限额超限 → `LLMQuotaExceeded`
 - [ ] 写失败测试 → 实现 → 绿（限额计数原子性/unknown 消耗与未发请求释放/重试不重复占用/429 降级/Redis 宕机 fail-closed）
 - [ ] 验收：断网/错 key 时调用失败且不产生脏用量行；限额次日按冻结时区自动恢复
 
@@ -391,8 +391,22 @@ docs/qa/manual-ai-checklist.md
 | 12 | 规则配置发布闭环：字典状态机（draft→published→superseded）↔ 触发器 §8 ↔ OpenAPI publish ↔ 规则字典 §1.1 | 字典 ↔ OpenAPI ↔ 规则 | ✅ 已统一 |
 | 13 | 限额计数口径：计划原则 9 ↔ LLM 契约 §2.1/§3 ↔ 矩阵 C 组 ↔ Spec 规则 9 | 计划 ↔ LLM ↔ 矩阵 ↔ Spec | ✅ 已统一 |
 | 14 | 版本号与文件名交叉引用：计划/Spec/README 无 `12-xx` 占位、上游版本号一致 | 全部 | ✅ 已统一 |
+| 15 | 规则配置「内容不可变 vs 状态迁移」二分 + 并发发布协议 | 字典 §2/§8 ↔ 规则 §1.1 ↔ OpenAPI §5 | ✅ 已统一 |
+| 16 | LLM purpose 仅 chat/suggestion（方案 A）：字典 CHECK ↔ LLM 契约 §3 ↔ Spec 规则 10 ↔ 矩阵 C4 ↔ 模块职责矩阵 | 全部 | ✅ 已统一 |
+| 17 | 密钥口径：本期仅环境变量，不落库 | LLM 契约 §4 ↔ 计划 T1/M0 行 | ✅ 已统一 |
+| 18 | logical_request_id 幂等预留：Provider 接口显式入参 + SET NX + 释放/消耗规则 | LLM 契约 §2.1 ↔ 计划 T1 接口 | ✅ 已统一 |
 
 > 未解决问题清单：**无未决 P0/P1**——历轮评审项已全部关闭；最终冻结仍待人工评审（README 保持 0/8 已评审状态，文档修订完成不等于冻结通过，更不代表可开始 T1）。
+
+## 评审采纳记录（第六轮，2026-12-04 → v1.6）
+
+| 评审项 | 判断 | 修改前 → 修改后 | 修改原因 |
+| --- | --- | --- | --- |
+| P0-1 规则配置 INSERT-only 与状态迁移矛盾 | **采纳** | 「INSERT-only」→ 二分定义：①配置内容不可变（config_json/hash/version 等列禁改）②status 仅 draft→published→superseded；触发器列白名单；新增并发发布协议（advisory lock 串行化、部分唯一索引冲突→409 `config_publish_conflict`、发布失败事务回滚旧 published 保持有效） | 四项条件同时成立且可执行 |
+| P0-2 logical_request_id 缺幂等预留 | **采纳** | INCRBY +1 → **SET NX inflight 键幂等预留**；`logical_request_id` 成为 Provider 接口显式入参（计划 T1 接口同步）；重发/重试不重复占额；全部未发出才释放；任一已发出（含 unknown）永不释放；对账按 (site_id,purpose,logical_request_id) 聚合 | 每业务请求恰占一次额度 |
+| P1-1 diagnosis purpose 与模块职责冲突 | **采纳方案 A** | 删除 diagnosis LLM purpose：字典 CHECK、LLM 契约 §3（chat 50 / suggestion 20）、Spec 规则 10、矩阵 C4、计划原则 10/数据模型 全部同步 | 诊断引擎保持纯规则引擎，避免诊断能力依赖 LLM |
+| P1-2 密钥口径不一致 | **采纳** | 「密钥加密存储 / 复用 token_crypto」→ **本期仅 DEEPSEEK_API_KEY 环境变量注入，不新增 LLM 凭证库存储**；token_crypto 仅属一期 Google 凭证 | 实现无歧义 |
+| P1-3 交叉引用残留 | **采纳** | Spec §9 v1.3→v1.6；Spec 修订说明标注为历史记录；上游依据→v1.6 | 交叉引用完全一致 |
 
 ## 评审采纳记录（第五轮，2026-12-04 → v1.5）
 

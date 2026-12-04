@@ -21,34 +21,39 @@
 
 ### 2.1 额度计数与用量记录流程（口径=调用次数；Token/成本仅记录不参与限额）
 
+Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_id, messages, ...) -> LLMResult`——**`logical_request_id` 是显式入参**，由业务层生成（一次业务调用=一个 ID）。
+
 ```
-调用前：Redis INCRBY quota 键 +1（占用 1 次调用额度，原子）
-物理请求 → 写 llm_usage_events 行（status=ok/failed/unknown）
+幂等预留：Redis SET NX（TTL 24h）键 llm_inflight:{logical_request_id}
+  ├─ NX 成功（首次进入）→ INCRBY quota 键 +1，占用 1 次额度
+  └─ NX 失败（同 logical_request_id 重入，如客户端超时重发）→ 不重复占额，续用本次调用上下文
+物理请求（attempt_no 1..3，同一 logical_request_id）→ 每次写 llm_usage_events 行（status=ok/failed/unknown）
 ```
 
 | 场景 | 冻结行为 |
 | --- | --- |
-| 未真正发出 Provider 请求（参数校验失败/预留失败） | 不写用量行、**释放本次调用额度**（INCRBY -1） |
-| Provider 已收到但客户端超时/连接中断 | 写 status=unknown 行；**已消耗 1 次调用额度，不释放** |
-| 429/5xx 重试 | 同一 logical_request_id 的重试**不重复占用额度**；每次物理请求各写一行（429 行 token=0、不计新调用） |
+| 同一业务请求因 API 超时被客户端重发 | 同 logical_request_id 命中 inflight 键 → **不重复占额**，复用同一调用上下文 |
+| 未真正发出 Provider 请求（参数校验失败/全部 attempt 未达 Provider） | 不写用量行、**释放本次调用额度**（INCRBY -1，清除 inflight 键） |
+| 任一物理请求已发出（即使结果 unknown） | **永不释放额度**；unknown 行保留（已消耗 1 次调用） |
+| 物理重试（429/5xx/超时） | 同 logical_request_id 重试**不重复占额**；每次物理请求各写一行（429 行 token=0、不计新调用） |
 | Token / 成本 | 仅写入 `llm_usage_events` 供监控与对账（pricing_version），**不参与限额计数与回冲** |
 | Redis 丢失计数 / Redis 不可用 | **fail-closed**：拒绝调用（429 `llm_quota_exceeded`），绝不无额度放行 |
-| 对账 | 每日汇总任务以 `llm_usage_events` 为权威回正 Redis 计数（同一 logical_request_id 多 attempt 只计 1 次调用） |
+| 对账 | 以 `llm_usage_events` 为权威：**按 (site_id, purpose, logical_request_id) 聚合**（同 ID 多 attempt 只计 1 次调用）每日回正 Redis 计数 |
 
 ## 3. 限额口径
 
 | 维度 | 冻结值 |
 | --- | --- |
-| 计数维度 | 调用**次数**（每次 logical_request 计 1）——**唯一强制限额维度** |
+| 计数维度 | 调用**次数**（每个 logical_request_id 计 1，幂等预留见 §2.1）——**唯一强制限额维度** |
 | Token / 成本 | **不设强制限额**，作为监控与对账指标（`llm_usage_events` 聚合 + `pricing_version`）；若未来需要 Token/成本上限，须回 M0 补预留/结算/超限策略 |
-| 用途共享 | diagnosis / chat / suggestion **独立计数** |
-| 默认额度 | diagnosis 5 / chat 50 / suggestion 20（次/站点/日，可配置） |
+| 用途 | **仅 chat / suggestion 两类**（方案 A，第六轮评审决策：诊断引擎为纯规则引擎，不调用 LLM，故无 diagnosis 用途） |
+| 默认额度 | chat 50 / suggestion 20（次/站点/日，可配置） |
 | 重置时区 | Asia/Shanghai，自然日 00:00 重置 |
 | 键名 | `llm_quota:{site_id}:{purpose}:{yyyyMMdd 北京}` |
 
 ## 4. 密钥与定价
 
-- 密钥：`DEEPSEEK_API_KEY` 环境变量（系统级单管理员共享；不落库）；生产配置校验拒绝弱/占位值。落库凭证（若有）必须经一期 `token_crypto` 加密。
+- 密钥（第六轮评审决策）：**本期仅支持 `DEEPSEEK_API_KEY` 环境变量注入，不新增 LLM 凭证数据库存储**；一期 `token_crypto` 仅用于既有 Google 凭证，与 LLM 密钥无关；未来若增加用户级 LLM 凭证，须单独评审加密存储设计后另行冻结。
 - `pricing_version`：人工维护版本记录（`{version, effective_date, model, input_price, output_price, currency}`）；价格变更=新增版本，历史行保留旧 pricing_version，成本可追溯。
 - `prompt_version`：system prompt 模板版本号；模板变更必须升版本。
 

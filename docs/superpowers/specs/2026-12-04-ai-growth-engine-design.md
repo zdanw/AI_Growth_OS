@@ -1,12 +1,13 @@
 # AI Growth OS — AI Growth Engine（第二期）设计规格
 
 **日期：** 2026-12-04  
-**状态：** 草案 v0.1（M0 评审中，**未冻结**）  
+**状态：** 草案 v0.2（M0 评审中，**未冻结**）  
 **范围：** 子项目 B — AI Growth Engine（SEO 诊断 + AI Chat + Agent 建议编排）  
-**上游依据：** 实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.5）；一期冻结包 `design-freeze/`（v1.0，已冻结，本文不得修改其语义）  
+**上游依据：** 实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.6）；一期冻结包 `design-freeze/`（v1.0，已冻结，本文不得修改其语义）  
 **配套冻结文档（M0 一并评审）：** `AI_DIAGNOSIS_RULES.md` · `CHAT_CONTEXT_CONTRACT.md` · `AGENT_TASK_CONTRACT.md` · `LLM_PROVIDER_CONTRACT.md` · `DATA_DICTIONARY_PHASE2.md` · `OPENAPI_PHASE2.md` · `AI_GROWTH_RELIABILITY_MATRIX.md`  
-**修订说明：**  
-- v0.1：首版。按 v1.3 计划确立产品范围、模块职责三分、核心数据流、业务规则与验收边界。
+**修订说明（历史记录）：**  
+- v0.1：首版。基于**当时**上游计划 v1.3 确立产品范围、模块职责三分、核心数据流、业务规则与验收边界（上游计划现已演进至 v1.6，后续修订以 v1.6 为准）。  
+- v0.2：第六轮评审同步——移除 diagnosis LLM purpose（诊断引擎保持纯规则引擎）、限额默认值更新、上游版本引用更新。
 
 ## 1. 背景与目标
 
@@ -142,7 +143,7 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 | 7 | 反编造：claims 必须可由冻结证据复算；未通过 → `unverified`；「数据不足」为受支持回答格式 | `CHAT_CONTEXT_CONTRACT.md` |
 | 8 | 状态机：生成/任务二分 + 组合合法性数据库强制；reopen/block 合法迁移在 M0 冻结 | `AGENT_TASK_CONTRACT.md` + 字典增量 |
 | 9 | 成本治理：限额维度冻结为**调用次数**（Token/成本为监控对账指标，不设强制限额）；logical/provider_attempt 双 ID；一次调用只占一次额度、重试不重复占用；unknown 已消耗额度；未发请求失败释放额度；Redis 丢计数 fail-closed | `LLM_PROVIDER_CONTRACT.md` |
-| 10 | 限额默认值（可配置，最终以 `LLM_PROVIDER_CONTRACT.md` 冻结为准）：diagnosis 5 runs/site/日、chat 50 messages/site/日、suggestion 20/site/日，按北京时间重置，三用途独立计数 | `LLM_PROVIDER_CONTRACT.md` |
+| 10 | 限额默认值（可配置，最终以 `LLM_PROVIDER_CONTRACT.md` 冻结为准）：**chat 50 messages / suggestion 20 briefs，每站点每日**，按北京时间重置，两类独立计数；**无 diagnosis 用途**（诊断引擎不调用 LLM，方案 A） | `LLM_PROVIDER_CONTRACT.md` |
 | 11 | 安全：crawl 内容不可信注入；跨站引用数据库级阻断（复合 FK）；沿用一期 SafeHttp/egress 语义 | `CHAT_CONTEXT_CONTRACT.md` + 字典增量 |
 | 12 | LLM 降级：DeepSeek 故障仅影响建议生成与 Chat；诊断规则照常出报告；全部降级写审计 | `LLM_PROVIDER_CONTRACT.md` |
 
@@ -177,7 +178,7 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 
 - 测试场景与预期在 M0 由 `AI_GROWTH_RELIABILITY_MATRIX.md` **冻结**（双 worker 领取、租约过期 fencing、PG/Redis 不一致恢复、审批竞态、跨站证据拒绝、历史证据失效、LLM unknown 计量等）；T16 仅执行冻结场景。
 - 验收两阶段分开计：①规则逻辑夹具验收（不依赖真实网络）；②真实站点数据验收（依赖一期遗留项解决，见 §10）。
-- Definition of Done 见实施计划 v1.3「里程碑验收标准」。
+- Definition of Done 见实施计划 v1.6「里程碑验收标准」。
 
 ## 10. 与一期遗留项的衔接
 

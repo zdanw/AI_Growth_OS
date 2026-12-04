@@ -14,7 +14,7 @@ append-only：触发器禁止 UPDATE/DELETE。
 | --- | --- | --- | --- | --- |
 | id | uuid | no | gen | PK |
 | site_id | uuid | no | | FK sites ON DELETE CASCADE；idx |
-| purpose | text | no | | CHECK in (diagnosis, chat, suggestion) |
+| purpose | text | no | | CHECK in (chat, suggestion)——诊断引擎不调用 LLM（第六轮评审方案 A） |
 | logical_request_id | uuid | no | | 一次业务层调用；idx |
 | provider_attempt_id | uuid | no | | UK：一次物理请求 |
 | attempt_no | int | no | 1 | 1..3 |
@@ -33,7 +33,7 @@ append-only：触发器禁止 UPDATE/DELETE。
 
 ## 2. `diagnosis_rule_config_versions`
 
-INSERT-only：触发器禁止 UPDATE/DELETE；状态仅允许 draft→published 单向。
+**不可变语义（区分两个概念）：** ①**配置内容不可变**——`site_id/version/config_json/config_hash/created_by/created_at` 创建后禁止修改（UPDATE 一律拒绝）；②**发布状态可迁移**——仅 `status` 列允许迁移，且只允许 `draft → published → superseded`。触发器按**列白名单**强制（见 §8）。
 
 | 字段 | 类型 | null | 默认 | 业务 |
 | --- | --- | --- | --- | --- |
@@ -48,7 +48,12 @@ INSERT-only：触发器禁止 UPDATE/DELETE；状态仅允许 draft→published 
 
 **UK:** (site_id, version)；**部分唯一索引:** (site_id) WHERE status='published'（每站点至多一个 published）；**UK (site_id, id)**（支撑 runs/findings 的同站复合 FK）。
 
-**发布切换机制（闭环）：** 新版本 publish 时**在同一事务中**：旧 `published` 版本置为 `superseded`（不可再切回）→ 新版本 draft→published。触发器放行的状态迁移仅 `draft→published` 与 `published→superseded`；`superseded` 为不可变历史版本。
+**发布切换机制（闭环）：** 新版本 publish 时**在同一事务中**：`SELECT ... FOR UPDATE` 或 `pg_advisory_xact_lock(site_id)` 串行化同站并发发布 → 旧 `published` 置 `superseded`（不可再切回）→ 新版本 draft→published → 提交。**发布失败整体回滚，旧 published 保持有效**（不变量由事务原子性保证，非事后修复）。
+
+**并发发布协议（冻结）：**
+1. 同站两个 draft 并发 publish：advisory lock 串行化，后到者在前者提交后执行，将前者置 superseded（合法）；
+2. 部分唯一索引冲突（理论上被锁避免）→ 服务层捕获映射为 **409 `config_publish_conflict`**，不得暴露原始数据库异常；
+3. publish 与新建 draft 互不阻塞（仅 publish 之间互斥）。
 
 ## 3. `diagnosis_runs`
 
@@ -168,7 +173,7 @@ CHECK (
 | 触发器 | 表 | 规则 |
 | --- | --- | --- |
 | trg_llm_usage_append_only | llm_usage_events | UPDATE/DELETE → RAISE EXCEPTION |
-| trg_rule_config_publish_switch | diagnosis_rule_config_versions | 仅放行 `draft→published` 与 `published→superseded`；publish 事务内旧 published 必须先置 superseded（部分唯一索引兜底）；DELETE 禁止 |
+| trg_rule_config_publish_switch | diagnosis_rule_config_versions | **列白名单**：仅允许 UPDATE `status`（+published_at），且仅放行 `draft→published` 与 `published→superseded`；任何其他列的 UPDATE 或其他迁移 → EXCEPTION；DELETE 禁止 |
 | trg_runs_snapshot_write_once | diagnosis_runs | `OLD.evidence_snapshot_json IS NULL AND NEW IS NOT NULL` 才放行该列变更；其余 UPDATE 该列 → EXCEPTION（**任何状态下禁止覆盖/清空**） |
 | trg_agent_tasks_combo | agent_tasks | 强制 §7 组合与状态迁移合法性（服务层校验之外的第二道防线） |
 | trg_findings_immutable | diagnosis_findings | run 终态后 findings 禁止 UPDATE/DELETE（用户状态变更 acknowledged/dismissed 除外，按列白名单） |
