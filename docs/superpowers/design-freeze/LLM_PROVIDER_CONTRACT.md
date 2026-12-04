@@ -34,12 +34,17 @@ Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_
    a) 事务 T1：INSERT 账本行 {state='reserved', quota_bucket=预留时刻北京日, fingerprint}
       —— 依赖 UK 竞争确定唯一胜者；T1 内**不执行任何 Redis 操作**
    b) 败者（UK 冲突）→ 读胜者行（必要时等待/重试）→ 按同 ID 语义返回；**败者从未触碰 Redis 计数**
-   c) **T2 额度判定（串行化）**：`BEGIN` → `pg_advisory_xact_lock(hashtextextended(site_id::text||'|'||purpose||'|'||quota_bucket, 0))` → 锁内 `COUNT(OCCUPIED)`（**含自身 reserved 行**）
+   c) **T2 额度判定（串行化 · READ COMMITTED）**：`BEGIN ISOLATION LEVEL READ COMMITTED`
+      → **命令 1**：`pg_advisory_xact_lock(hashtextextended(site_id::text||'|'||purpose||'|'||quota_bucket, 0))`
+      → **命令 2（锁获取返回后另起一条语句）**：锁内 `COUNT(OCCUPIED)`（**含自身 reserved 行**）
       → **允许条件 `COUNT(OCCUPIED) <= limit`**（已有 49/上限 50 时新请求必须成功；已有 50 时拒绝；**禁止写成 `>= limit`**）
       → 拒绝：`UPDATE state='failed', cache_state='not_applied'` + 审计 `llm.quota_rejected` → `COMMIT`（**不执行 Redis 减一**）
       → 允许：`COMMIT`（释放锁）
-   d) **锁外** Redis `INCRBY quota:{site_id}:{purpose}:{quota_bucket} +1`（缓存）：
-      成功 → `cache_state='applied'`；失败/超时/结果不确定 → `cache_state='unknown'` + **fail-closed 拒绝调用**（账本行转 `failed`，attempt_count=0；Redis 计数由对账重建，**不得盲目减一**）
+      —— **禁止 REPEATABLE READ / SERIALIZABLE**（事务内复用快照会把「已被判定拒绝并提交的 reserved 行」仍计入 OCCUPIED，导致 49+2 双双被拒）；**禁止把加锁与 COUNT 合并为单条语句/函数**（语句级快照在语句开始时取得，锁等待期间不刷新）
+   d) **锁外** Redis 计数（缓存，键名唯一模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`）：
+      ① **写前未知**：先 `UPDATE cache_state='unknown'` 并**提交**（标记「即将执行加一」）
+      ② `INCRBY llm_quota:{site_id}:{purpose}:{quota_bucket} +1`
+      ③ 成功 → `UPDATE cache_state='applied'`；失败/超时 → **保持 `unknown`** + **fail-closed 拒绝调用**（账本行转 `failed`，attempt_count=0）；**进程中断**（含加一已成功但 `applied` 未落账）→ 账本**保持 `unknown`**，由超时清扫（`reserved` 且 `attempt_count=0` 超 10 分钟）置 `failed`；两种情况都**不得盲目减一**，Redis 计数由对账重建
 3. 写前提交：发出首个 Provider 请求**之前** UPDATE state='dispatched' 并**提交**（attempt_count+1）
 4. 物理请求（attempt_no 1..3）→ 每次写 llm_usage_events 行（status=ok/failed/unknown）
 5. 终态：UPDATE state ∈ (succeeded|failed|unknown) + result_ref/error_code
@@ -47,13 +52,23 @@ Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_
 
 **额度准入串行化（冻结）：** 额度桶 `(site_id, purpose, quota_bucket)` 的判定在**事务级 advisory lock** 保护下执行（`hashtextextended` 64 位确定性映射；哈希冲突只导致额外串行化，**不影响准入正确性**）；锁在 T2 提交时释放，**Redis 缓存更新在锁外执行**。保证：每个成功预留恰好占 1 个额度，成功数 ≤ 上限，且不会因并发而错误拒绝本应成功的预留。
 
+**T2 事务隔离级别（冻结）：** 额度判定事务**必须使用 `READ COMMITTED`**（PostgreSQL 默认；实现须显式声明 `BEGIN ISOLATION LEVEL READ COMMITTED`，不得依赖「恰好是默认值」）。理由：READ COMMITTED 下**每条语句取得新快照**，锁等待结束后执行的 `COUNT(OCCUPIED)` 能看到前一个事务刚提交的拒绝结果；`REPEATABLE READ` / `SERIALIZABLE` 在事务内复用快照，会把已被拒绝并提交的 `reserved` 行仍计为 OCCUPIED，使 49+2 边界出现「两个都被拒绝」。**加锁与 COUNT 必须是两条顺序执行的独立命令**（不得合并为单条 SQL 或函数），否则语句级快照在语句开始时取得，锁等待期间不刷新。测试须断言 `SHOW transaction_isolation` = `read committed` 且与生产配置一致。
+
+**Redis 额度键（冻结，唯一模板）：** `llm_quota:{site_id}:{purpose}:{quota_bucket}`
+- `quota_bucket` = 账本 `llm_reservations.quota_bucket` 列值，格式固定为 **8 位 `yyyyMMdd`**，取值 = **预留时刻 Asia/Shanghai（北京时间）自然日**（与 §3 重置时区一致）；
+- 拼接规则：**实现只允许存在一个 Key 构造函数**，预留加一、退款减一、对账重建、运维清理全部调用它；**禁止在读写侧用「当前日期」重新计算 Key**（跨日退款必须回原桶）；
+- 运维清理模式：`llm_quota:{site_id}:*`（站点删除）与 `llm_quota:*`（全量重建），与该模板一致；
+- `llm_inflight:{site_id}:{purpose}:{logical_request_id}` 为另一独立键（inflight 缓存），不参与额度计数。
+
 **退款与 Redis 计数语义（冻结，禁止「未加一却减一」）：**
 
 | 场景 | `cache_state` | Redis 动作 |
 | --- | --- | --- |
-| PG 额度判定拒绝（从未加一） | `not_applied` | 置 `failed`，**不减一** |
-| 加一成功后因未发出请求退款 | `applied` | 退款一次，**原桶减一** |
-| 加一失败/结果不确定 | `unknown` | **不得盲目减一**；由对账按账本重建 |
+| PG 额度判定拒绝（**从未尝试加一**） | `not_applied` | 置 `failed`，**不减一** |
+| 加一成功**并落账 `applied`** 后因未发出请求退款 | `applied` | 退款一次，**原桶减一** |
+| 加一失败/超时/结果不确定，**或加一已成功但 `applied` 未落账即崩溃** | `unknown` | **不得盲目减一**；由对账按账本重建 |
+
+- **`not_applied` 的唯一含义 = 从未尝试 Redis 加一**（仅 PG 判定拒绝路径）；只要准备执行加一，就必须先落 `unknown`（写前未知），因此**不存在「Redis 已加一但账本仍为 `not_applied`」的窗口**。
 
 **状态分类与三种口径（冻结，第十一轮评审 P1-1——所有文档必须使用同一分类）：**
 
@@ -67,7 +82,7 @@ Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_
 - **Redis 缓存重建必须使用 OCCUPIED（含 reserved）**，不得使用 CONSUMED——否则缓存低于真实占用，导致超卖。
 - **所有恢复与对账路径以 `llm_reservations`（+墓碑）为权威**；`llm_usage_events` 仅用于成本与物理请求统计，**不得用于额度恢复或退款判定**。
 
-**额度判定权威（冻结）：** 当日占用数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ OCCUPIED` 的行数（**PG COUNT 为唯一权威**）；Redis `llm_quota:*` 仅为**非权威的加速/提示缓存**，允许短暂偏差并由对账回正。**Redis 缓存不得独立作出最终准入或拒绝决定**：
+**额度判定权威（冻结）：** 当日占用数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ OCCUPIED` 的行数（**PG COUNT 为唯一权威**）；Redis 额度键 `llm_quota:{site_id}:{purpose}:{quota_bucket}` 仅为**非权威的加速/提示缓存**，允许短暂偏差并由对账回正。**Redis 缓存不得独立作出最终准入或拒绝决定**：
 
 - **不得因 Redis 计数偏高而拒绝**：Redis 显示已满但锁内 PG `COUNT(OCCUPIED) <= limit` 时**必须放行**——拒绝前必须回源 PG 在额度桶 advisory lock 内复核，缓存偏差**不得造成错误拒绝**；
 - **不得因 Redis 计数偏低而放行**：Redis 未满不构成准入依据，最终准入仍须 PG 锁内判定（防超卖）；
@@ -93,7 +108,7 @@ Redis 侧保留 `llm_inflight:{site_id}:{purpose}:{logical_request_id}` 作为**
 - **无 TTL 复用**：一个 `logical_request_id` 永久代表一次业务调用（账本 UK + 墓碑 UK 共同保证）；新业务调用必须使用新 ID。
 
 **释放与恢复（冻结）：**
-- 退款 = 单事务「校验账本 state==reserved 且 attempt_count==0 → 置 failed；**仅当 `cache_state='applied'` 时执行一次 Redis INCRBY -1（原 `quota_bucket`）**；写审计 `llm.reservation.refunded`（含 `cache_state`）」；并发/重复退款由状态校验保证只生效一次；`not_applied`/`unknown` **不减一**，Redis 偏差由对账**重建**（权威覆盖）。
+- 退款 = 单事务「校验账本 state==reserved 且 attempt_count==0 → 置 failed；**仅当 `cache_state='applied'` 时执行一次 Redis `INCRBY llm_quota:{site_id}:{purpose}:{quota_bucket} -1`（原 `quota_bucket` 桶）**；写审计 `llm.reservation.refunded`（含 `cache_state`）」；并发/重复退款由状态校验保证只生效一次；`not_applied`/`unknown` **不减一**，Redis 偏差由对账**重建**（权威覆盖）。
 - 崩溃恢复：`dispatched` 已写前提交 → **永不退款**（即使无 usage 行）；`reserved` 且 `attempt_count=0` 超 10 分钟 → 对账任务退款。
 - **对账权威 = 账本**（不是 usage 行）：Redis 计数重建 = `COUNT(OCCUPIED)`（**含 reserved**）；报表消耗 = `CONSUMED`；按 `(site_id, purpose, logical_request_id)` 聚合，同 ID 多 attempt 计 1 次；每日回正 Redis 计数与 inflight 缓存。
 - Redis 全部丢失 → 由账本/墓碑重建；重建完成前 **fail-closed**。
@@ -109,7 +124,7 @@ Redis 侧保留 `llm_inflight:{site_id}:{purpose}:{logical_request_id}` 作为**
 | 用途 | **仅 chat / suggestion 两类**（方案 A，第六轮评审决策：诊断引擎为纯规则引擎，不调用 LLM，故无 diagnosis 用途） |
 | 默认额度 | chat 50 / suggestion 20（次/站点/日，可配置） |
 | 重置时区 | Asia/Shanghai，自然日 00:00 重置 |
-| 键名 | `llm_quota:{site_id}:{purpose}:{yyyyMMdd 北京}` |
+| 键名 | **`llm_quota:{site_id}:{purpose}:{quota_bucket}`**（唯一模板，见 §2.1「Redis 额度键」；`quota_bucket` = 8 位 `yyyyMMdd` 北京日） |
 | **并发上限** | **每站点同时在途 LLM 调用 ≤ 2**（reserved/dispatched 计数，超出 → 429 `llm_concurrency_exceeded`）；全局在途 ≤ 8。目的：限制资源消耗与 Provider 压力（用户长期约束：放缓处理、限制负载） |
 
 ## 4. 密钥与定价

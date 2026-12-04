@@ -1,7 +1,7 @@
 # 保留策略与站点删除语义 — 二期增量
 
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
-**上游依据：** 实施计划 v1.14、`DATA_DICTIONARY_PHASE2.md`  
+**上游依据：** 实施计划 v1.15、`DATA_DICTIONARY_PHASE2.md`  
 **一期关系：** 一期 `docs/ops/backup-retention.md` **零修改**；本文件定义二期 **9 张新表**的保留策略与站点删除时的处置。
 
 ## 1. 一期既有语义（继承）
@@ -46,7 +46,7 @@
 | `llm_usage_events` | 随站点 CASCADE 删除；成本汇总已在删除前落审计/报表 |
 | `llm_reservations`（账本） | 随站点 CASCADE 删除；**在途 `dispatched` 不退款**（额度随站点消失，对账以账本为准） |
 | `llm_reservation_tombstones`（墓碑） | 随站点 CASCADE 删除（**唯一例外**：站点已不存在，该站点 ID 复用无意义） |
-| **Redis 键** | 删除流程**显式 SCAN + UNLINK**：`llm_quota:{site_id}:*`、`llm_inflight:{site_id}:*`、`rate:*:{site_id}:*`；**不依赖 TTL 自然过期** |
+| **Redis 键** | 删除流程**显式 SCAN + UNLINK**：`llm_quota:{site_id}:*`（覆盖唯一额度键模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`）、`llm_inflight:{site_id}:*`、`rate:*:{site_id}:*`；**不依赖 TTL 自然过期** |
 | 审计 | 沿一期写 `site.delete`，二期追加 payload：`{runs_aborted, tasks_deleted, sessions_deleted, redis_keys_removed, usage_rows_deleted}` |
 
 规则：
@@ -57,7 +57,7 @@
 ## 5. 备份与恢复
 
 - **9 张新表**纳入既有 `pg_dump`（同库），无需单独备份策略。
-- **恢复后 Redis 状态视为丢失**：限额计数与 inflight 预留均失效 → 按 fail-closed 语义拒绝调用，直至 `llm_quota_reconcile` **依 `llm_reservations`（+墓碑）账本**回正（Redis 计数 = `COUNT(OCCUPIED)`，含 reserved）；`llm_usage_events` 不用于额度恢复；不得因恢复而放行无额度调用。
+- **恢复后 Redis 状态视为丢失**：限额计数与 inflight 预留均失效 → 按 fail-closed 语义拒绝调用，直至 `llm_quota_reconcile` **依 `llm_reservations`（+墓碑）账本**回正（Redis 计数 = `COUNT(OCCUPIED)`，含 reserved，写入唯一键模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`）；`llm_usage_events` 不用于额度恢复；不得因恢复而放行无额度调用。
 
 ## 6. 验收场景（并入可靠性矩阵 F 组）
 

@@ -1,12 +1,12 @@
 # AI Growth OS — AI Growth Engine（第二期）设计规格
 
 **日期：** 2026-12-04  
-**状态：** 草案 v0.9（M0 评审中，**未冻结**）  
+**状态：** 草案 v0.10（M0 评审中，**未冻结**）  
 **范围：** 子项目 B — AI Growth Engine（SEO 诊断 + AI Chat + Agent 建议编排）  
-**上游依据：** 实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.14）；一期冻结包 `design-freeze/`（v1.0，已冻结，本文不得修改其语义）  
+**上游依据：** 实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.15）；一期冻结包 `design-freeze/`（v1.0，已冻结，本文不得修改其语义）  
 **配套冻结文档（M0 一并评审，共 11 份）：** `AI_DIAGNOSIS_RULES.md` · `CHAT_CONTEXT_CONTRACT.md` · `AGENT_TASK_CONTRACT.md` · `LLM_PROVIDER_CONTRACT.md` · `DATA_DICTIONARY_PHASE2.md` · `OPENAPI_PHASE2.md` · `AI_GROWTH_RELIABILITY_MATRIX.md` · 运维增量 `docs/ops/egress-firewall-phase2.md` · `docs/ops/QUEUE_CONTRACTS_PHASE2.md` · `docs/ops/retention-and-site-delete-phase2.md`  
 **修订说明（历史记录）：**  
-- v0.1：首版。基于**当时**上游计划 v1.3 确立产品范围、模块职责三分、核心数据流、业务规则与验收边界（上游计划现已演进至 v1.14，后续修订以 v1.14 为准）。  
+- v0.1：首版。基于**当时**上游计划 v1.3 确立产品范围、模块职责三分、核心数据流、业务规则与验收边界（上游计划现已演进至 v1.15，后续修订以 v1.15 为准）。  
 - v0.2：第六轮评审同步——移除 diagnosis LLM purpose（诊断引擎保持纯规则引擎）、限额默认值更新、上游版本引用更新。  
 - v0.3：第八轮（项目记忆对照审计）同步——品牌词字段改为 `profile_json.brand_name`、时区/生成内容语言/审计事件/资源并发/观测告警/端点限流/外发数据七项口径冻结、配套文档扩为 11 份（新增 3 份运维增量）。
 - v0.4：第九轮评审同步——新增 `llm_reservations` 权威预留账本（第 8 张表）、LLM 终态幂等与退款语义、审计事件统一为 `llm.egress_blocked`、Chat `client_request_id → logical_request_id` 映射冻结、矩阵 40→44。
@@ -15,6 +15,7 @@
 - v0.7：第十二轮收尾核验——额度判定流程统一 `COUNT(OCCUPIED)`、Redis 重建/超时退款/再次对账三阶段顺序、C15 真实 PG 并发测试条件、跨文档旧引用清理。
 - v0.8：第十三轮评审同步——额度准入 off-by-one 修正（允许条件 `<= limit`）+ 额度桶 advisory lock 串行化、`cache_state` 区分退款与 Redis 减一、矩阵 47→48（新增 C16）。
 - v0.9：第十四轮评审同步——OCCUPIED 阈值表述统一为「仅 `> limit` 才拒绝」（禁 `>= limit`）、**Redis 计数非权威：不得独立作出最终准入/拒绝决定**（偏高不得拒绝、偏低不得放行，唯一拒绝依据 = PG 锁内 `COUNT(OCCUPIED) > limit`）、C15 49+2 改为「恰好 1 个成功」；无新增表/场景。
+- v0.10：第十五轮评审同步——**T2 额度判定必须 `READ COMMITTED`（禁 RR/SERIALIZABLE）且加锁与 COUNT 为两条顺序命令**、**Redis 额度键统一唯一模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`**（`quota_bucket` = 8 位 `yyyyMMdd` Asia/Shanghai 预留日，单一 Key 构造函数）、**`cache_state` 写前未知（加一前先落 `unknown`）**；无新增表/场景。
 
 ## 1. 背景与目标
 
@@ -149,7 +150,7 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 | 6 | 分级数据门禁：head stale 仅阻断 LPV 依赖路径；GSC 规则按 coverage、crawl 规则按有效性判断；不满足者输出 `blocked/insufficient_data` | `AI_DIAGNOSIS_RULES.md` |
 | 7 | 反编造：claims 必须可由冻结证据复算；未通过 → `unverified`；「数据不足」为受支持回答格式 | `CHAT_CONTEXT_CONTRACT.md` |
 | 8 | 状态机：生成/任务二分 + 组合合法性数据库强制；reopen/block 合法迁移在 M0 冻结 | `AGENT_TASK_CONTRACT.md` + 字典增量 |
-| 9 | 成本治理：限额维度冻结为**调用次数**（Token/成本为监控对账指标，不设强制限额）；logical/provider_attempt 双 ID；**三口径统一：`OCCUPIED`（额度判定 + Redis 缓存重建，含 reserved 防超卖）/ `CONSUMED`（报表成本）/ `REFUNDABLE`（退款判据）**；**额度准入在额度桶 advisory lock 内判定，允许条件 `COUNT(OCCUPIED) <= limit`、仅 `> limit` 才拒绝（禁 `>= limit`），Redis 更新在锁外**；**Redis 计数非权威：不得独立作出最终准入/拒绝决定（偏高不得拒绝、偏低不得放行）**；**`cache_state` 决定是否执行 Redis 减一（禁止未加一却减一）**；所有恢复与对账以 `llm_reservations`（+墓碑）为权威，`llm_usage_events` 不参与额度恢复；Redis 丢计数 fail-closed | `LLM_PROVIDER_CONTRACT.md` |
+| 9 | 成本治理：限额维度冻结为**调用次数**（Token/成本为监控对账指标，不设强制限额）；logical/provider_attempt 双 ID；**三口径统一：`OCCUPIED`（额度判定 + Redis 缓存重建，含 reserved 防超卖）/ `CONSUMED`（报表成本）/ `REFUNDABLE`（退款判据）**；**额度准入在额度桶 advisory lock 内判定，T2 必须 `READ COMMITTED` 且加锁与 COUNT 为两条顺序命令，允许条件 `COUNT(OCCUPIED) <= limit`、仅 `> limit` 才拒绝（禁 `>= limit`），Redis 更新在锁外**；**Redis 计数非权威：不得独立作出最终准入/拒绝决定（偏高不得拒绝、偏低不得放行）**；**Redis 额度键唯一模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`**；**`cache_state` 写前未知（加一前先落 `unknown`，成功置 `applied`）并决定是否执行 Redis 减一（禁止未加一却减一）**；所有恢复与对账以 `llm_reservations`（+墓碑）为权威，`llm_usage_events` 不参与额度恢复；Redis 丢计数 fail-closed | `LLM_PROVIDER_CONTRACT.md` |
 | 10 | 限额默认值（可配置，最终以 `LLM_PROVIDER_CONTRACT.md` 冻结为准）：**chat 50 messages / suggestion 20 briefs，每站点每日**，按北京时间重置，两类独立计数；**无 diagnosis 用途**（诊断引擎不调用 LLM，方案 A） | `LLM_PROVIDER_CONTRACT.md` |
 | 11 | **时区与语言：** 规则窗口按**站点时区日**（`sites.timezone`，跨 DST 沿一期映射）；findings 文案与建议模板为**中文权威模板**（不做模板自动翻译）；Chat 回答跟随提问语言 | `AI_DIAGNOSIS_RULES.md` §2 · `CHAT_CONTEXT_CONTRACT.md` §2 |
 | 12 | **审计事件契约：** 复用一期 `audit_events`，冻结 action 命名与 payload 必填字段；状态迁移同事务写审计；批量操作逐条留痕；`site_id_historical` 不随站点删除 | `DATA_DICTIONARY_PHASE2.md` §9 |
@@ -189,7 +190,7 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 
 - 测试场景与预期在 M0 由 `AI_GROWTH_RELIABILITY_MATRIX.md` **冻结**（双 worker 领取、租约过期 fencing、PG/Redis 不一致恢复、审批竞态、跨站证据拒绝、历史证据失效、LLM unknown 计量等）；T16 仅执行冻结场景。
 - 验收两阶段分开计：①规则逻辑夹具验收（不依赖真实网络）；②真实站点数据验收（依赖一期遗留项解决，见 §10）。
-- Definition of Done 见实施计划 **v1.14**「里程碑验收标准」。
+- Definition of Done 见实施计划 **v1.15**「里程碑验收标准」。
 
 ## 10. 与一期遗留项的衔接
 

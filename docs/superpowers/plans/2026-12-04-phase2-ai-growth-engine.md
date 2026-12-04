@@ -1,6 +1,6 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.14（2026-12-04）——v1.1–v1.13 采纳前十三轮外部评审、记忆对照审计与收尾核验；v1.14 采纳第十四轮评审（**OCCUPIED 阈值表述统一为「仅 `> limit` 才拒绝」**、**Redis 缓存不得独立作出最终准入/拒绝决定**、C15 49+2 改为「恰好 1 个成功」），见文末「第十四轮评审采纳记录」。**当前状态：M0 未冻结（0/11 已评审），禁止启动 T1。**  
+> **Version:** v1.15（2026-12-04）——v1.1–v1.14 采纳前十四轮外部评审、记忆对照审计与收尾核验；v1.15 采纳第十五轮评审（**T2 额度判定必须 `READ COMMITTED` 且加锁与 COUNT 为两条顺序命令**、**Redis 额度键统一为唯一模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`**、**`cache_state` 改为写前未知（加一前先落 `unknown`）**），见文末「第十五轮评审采纳记录」。**当前状态：M0 未冻结（0/11 已评审），禁止启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
@@ -141,7 +141,7 @@ docs/qa/manual-ai-checklist.md
 
 ### Task 1: DeepSeek LLM Provider 层
 
-**目标：** 统一 LLM 入口：客户端（超时/指数退避/限流识别）、每站点每日限额（**调用次数维度**：**先 PG 后 Redis 线性化预留**——账本/墓碑查重 → T1 仅 INSERT 账本行由 UK 定胜者 → **T2 在额度桶 advisory lock 内做 `COUNT(OCCUPIED)` 判定（允许条件 `<= limit`，禁 `>= limit`）** → 锁外 Redis 计数（缓存，`cache_state` 记录是否已加一）；**写前提交 `dispatched`**；终态幂等且账本行不删除、到期归档为**永久墓碑**；退款仅 `REFUNDABLE` 且**仅 `cache_state='applied'` 执行原桶减一**；Redis 故障 fail-closed；每站并发 ≤2）、用量采集接口（落 `llm_usage_events` 的字段契约：**logical_request_id/provider_attempt_id 双 ID**、tokens/cost/pricing_version/prompt_version/duration_ms/status）、外发数据白名单裁剪、密钥经**环境变量注入（本期不落库）**。  
+**目标：** 统一 LLM 入口：客户端（超时/指数退避/限流识别）、每站点每日限额（**调用次数维度**：**先 PG 后 Redis 线性化预留**——账本/墓碑查重 → T1 仅 INSERT 账本行由 UK 定胜者 → **T2 在额度桶 advisory lock 内做 `COUNT(OCCUPIED)` 判定（`BEGIN ISOLATION LEVEL READ COMMITTED`；加锁与 COUNT 为两条顺序命令；允许条件 `<= limit`，禁 `>= limit`）** → 锁外 Redis 计数（缓存，**唯一键模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`**；`cache_state` **写前未知**：加一前先落 `unknown`，成功置 `applied`）；**写前提交 `dispatched`**；终态幂等且账本行不删除、到期归档为**永久墓碑**；退款仅 `REFUNDABLE` 且**仅 `cache_state='applied'` 执行原桶减一**；Redis 故障 fail-closed；每站并发 ≤2）、用量采集接口（落 `llm_usage_events` 的字段契约：**logical_request_id/provider_attempt_id 双 ID**、tokens/cost/pricing_version/prompt_version/duration_ms/status）、外发数据白名单裁剪、密钥经**环境变量注入（本期不落库）**。  
 **不做：** Chat/诊断业务逻辑；多供应商抽象。  
 **依赖顺序说明：** 本任务交付 Provider、限额与用量采集**接口**；`llm_usage_events` 表由 T3 迁移创建，**持久化适配器的集成验收在 T3 完成后进行**（不新增 Task）。
 
@@ -413,8 +413,11 @@ docs/qa/manual-ai-checklist.md
 | 32 | 并发线性化：**先 PG 后 Redis**（T1 仅 INSERT 账本，败者不触碰 Redis）；额度判定在**额度桶 advisory lock 内**以 PG COUNT 为权威（允许条件 `<= limit`），Redis 仅缓存 | 字典 §10 ↔ LLM §2.1 ↔ 计划 T1 ↔ 矩阵 C13/C15 | ✅ 已统一 |
 | 33 | T3 迁移覆盖 **9 张表**（含账本与墓碑）及其触发器/UK/归档 DELETE 条件 | 计划 T3 ↔ 字典 ↔ DoD 33+9 | ✅ 已统一 |
 | 34 | Chat 单一权威映射字段：`chat_messages.logical_request_id`（**移除第二个 logical ID 字段**） | 字典 §5 ↔ Chat §4 ↔ LLM §2.1 | ✅ 已统一 |
-| 35 | 版本与计数引用：ops 三文档上游 = **v1.14**；矩阵计数 = **48**；表数 = **9**（**只核对当前值**，历史演进链仅保留在各轮采纳记录中） | 全部 | ✅ 已统一 |
+| 35 | 版本与计数引用：ops 三文档上游 = **v1.15**；矩阵计数 = **48**；表数 = **9**（**只核对当前值**，历史演进链仅保留在各轮采纳记录中） | 全部 | ✅ 已统一 |
 | 41 | Redis 计数**非权威**：不得独立作出最终准入/拒绝决定（偏高不得拒绝、偏低不得放行），唯一拒绝依据 = PG 锁内 `COUNT(OCCUPIED) > limit`；阈值表述全库统一为「仅 `> limit` 才拒绝」 | LLM §2.1 ↔ 字典 §10 ↔ 矩阵 C15 | ✅ 已统一 |
+| 42 | **T2 隔离级别 = `READ COMMITTED`**（显式声明，禁 RR/SERIALIZABLE），且加锁与 `COUNT(OCCUPIED)` 为两条顺序命令（禁合并为单条语句/函数）；C15 断言 `SHOW transaction_isolation` 与生产一致 | LLM §2.1 ↔ 字典 §10 ↔ 矩阵 C15 | ✅ 已统一 |
+| 43 | **Redis 额度键唯一模板** `llm_quota:{site_id}:{purpose}:{quota_bucket}`（`quota_bucket` = 8 位 `yyyyMMdd` Asia/Shanghai 预留日；单一 Key 构造函数；禁在读写侧用当前日期重算）；预留/退款/重建/清理同一 Key | LLM §2.1·§3 ↔ 字典 §10 ↔ 队列 cron ↔ 保留 §4/§5 ↔ 矩阵 C8/C15 | ✅ 已统一 |
+| 44 | `cache_state` **写前未知**：加一前先落 `unknown` 并提交，成功置 `applied`，失败/超时/进程中断保持 `unknown`；`not_applied` 仅表示「从未尝试加一」；`unknown` 永不盲目减一 | LLM §2.1 ↔ 字典 §10 ↔ 队列 cron ↔ 矩阵 C8/C16 | ✅ 已统一 |
 | 27 | LLM 预留权威：账本 `llm_reservations`（UK/状态机/写前提交/quota_bucket/result_ref）↔ LLM 契约 §2.1 ↔ 队列对账 cron ↔ 保留期 | 字典 §10 ↔ LLM ↔ 队列 ↔ 保留 | ✅ 已统一 |
 | 28 | 审计事件命名统一为 `llm.egress_blocked`（LLM 契约 §4.1/§6 ↔ 字典 §9 ↔ 出站文档 §5 ↔ 矩阵 F5/F6/F8） | 四处一致 | ✅ 已统一 |
 | 29 | Chat 幂等映射：`client_request_id` → 持久化 `logical_request_id`（复用、并发占位、重试须新 ID） | Chat §4 ↔ 字典 §5 ↔ LLM §2.1 ↔ 矩阵 D7 | ✅ 已统一 |
@@ -537,6 +540,16 @@ docs/qa/manual-ai-checklist.md
 | **清单检查项 35 旧值残留** | **采纳** | 检查项 35 仍写「ops 上游 = v1.12；矩阵计数 = 47」→ 改为**当前值核对**（v1.14 / 48 / 9 表）；新增检查项 41（Redis 非权威 + 阈值表述统一） | 冻结清单不得把历史数字标为「已统一」 |
 
 **范围影响：** 无新增表、无新增场景（仍 48）；本轮仅封闭阈值表述与缓存拒绝权限，未扩展设计范围。**M0 仍不批准冻结：不启动 T1、不创建二期迁移、不开始业务实现。**
+
+## 评审采纳记录（第十五轮，2026-12-04 → v1.15）
+
+| 评审项 | 判断 | 修改前 → 修改后 | 修改原因 |
+| --- | --- | --- | --- |
+| **P1-1 T2 未明确事务隔离级别** | **采纳** | T2 只写 `BEGIN → advisory lock → COUNT → COMMIT`，未冻结隔离级别 → **T2 必须 `BEGIN ISOLATION LEVEL READ COMMITTED`（显式声明，禁 `REPEATABLE READ` / `SERIALIZABLE`）**，且**加锁与 `COUNT(OCCUPIED)` 必须是两条顺序执行的独立命令**（禁合并为单条语句/函数）；矩阵 C15 增加 `SHOW transaction_isolation` = `read committed` 与生产配置一致、加锁/COUNT 分离的断言 | RR 复用事务快照会把「已被拒绝并提交的 `reserved` 行」仍计入 OCCUPIED，使 49+2 出现「两个都被拒绝」；语句级快照在语句开始时取得，锁等待期间不刷新 |
+| **P1-2 Redis 额度键名不统一** | **采纳** | 契约/字典的 INCRBY 写 `quota:{site_id}:{purpose}:{quota_bucket}`，权威说明与 §3 键名写 `llm_quota:{site_id}:{purpose}:{yyyyMMdd}` → **统一唯一模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`**；`quota_bucket` 固定 8 位 `yyyyMMdd` = 预留时刻 Asia/Shanghai 自然日；**实现只允许一个 Key 构造函数**（预留加一/退款减一/对账重建/运维清理全部调用），**禁止在读写侧用当前日期重算 Key**；契约 §2.1/§3、字典 §10、队列 cron、保留 §4/§5、矩阵 C8/C15、计划 T1、Spec 规则 9 同步 | 键名不一致会让对账修复一个 Key 而流量读写另一个 Key |
+| **P1-3 `cache_state` 未覆盖「加一成功但 `applied` 未落账」崩溃窗口** | **采纳** | `not_applied → INCRBY 成功 → applied` 存在「Redis 已加一但账本仍 `not_applied`」窗口（退款据此不减一，缓存偏高）→ **写前未知**：加一前先 `UPDATE cache_state='unknown'` 并提交 → `INCRBY` → 成功置 `applied`；失败/超时保持 `unknown` + fail-closed；**进程中断保持 `unknown`，由超时清扫置 `failed`**；`not_applied` 语义收窄为「从未尝试加一」；`unknown` 永不盲目减一、靠对账重建；矩阵 C16 扩展覆盖该崩溃窗口并断言「不得出现已加一却 `not_applied`」 | 账本字段必须能反映 Redis 实际结果；不推翻本轮 PG 权威准入（Redis 偏高不得拒绝） |
+
+**范围影响：** 无新增表、无新增场景（仍 48，C16 扩展而非新增）；新增一致性检查项 42/43/44；未扩展设计范围。**M0 仍不批准冻结：不启动 T1、不创建二期迁移、不开始业务实现。**
 
 ## 评审采纳记录（第五轮，2026-12-04 → v1.5）
 

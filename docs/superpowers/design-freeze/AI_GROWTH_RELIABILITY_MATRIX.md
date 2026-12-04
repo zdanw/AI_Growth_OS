@@ -38,7 +38,7 @@
 | C5 | Redis 计数与账本漂移 | 每日汇总任务以**账本**为权威回正计数（按 site+purpose+logical_request_id 聚合，同 ID 多 attempt 计 1 次）；Token/成本不参与限额 | test_llm_provider.py |
 | C6 | 同一 logical_request_id 并发重入（两客户端同时提交） | 账本 UK + 预留事务：**仅一次占额**；后到者按账本状态返回 in_progress / 复用 succeeded 结果 / 原失败 | test_llm_provider.py |
 | C7 | 同 ID 不同请求指纹（messages/purpose 不同） | **409 `llm_request_conflict`** 拒绝，不占额不执行 | test_llm_provider.py |
-| C8 | 额度释放幂等（重复/并发退款） | 仅 `reserved` 且 `attempt_count=0` 可退款一次；**仅 `cache_state='applied'` 执行原桶 Redis 减一**；`not_applied`/`unknown` 不减一；不产生负数或额外额度 | test_llm_provider.py |
+| C8 | 额度释放幂等（重复/并发退款） | 仅 `reserved` 且 `attempt_count=0` 可退款一次；**仅 `cache_state='applied'` 执行原桶 Redis 减一**（键 = `llm_quota:{site_id}:{purpose}:{quota_bucket}`）；`not_applied`/`unknown` 不减一（`unknown` 含「加一已成功但 `applied` 未落账」）；不产生负数或额外额度 | test_llm_provider.py |
 | C9 | dispatch 后进程崩溃 | `dispatched` 已**写前提交** → 永不退款；恢复流程不得错误退款 | test_llm_provider.py |
 | C10 | Redis inflight 键/计数丢失 | 以**账本为权威**重建计数与缓存；重建完成前 fail-closed；账本无记录即视为未占额 | test_llm_provider.py |
 | C11 | 结果持久化失败（Provider 成功但结果未落库） | state 保持 `unknown`（不得标 succeeded）；同 ID 重提返回 unknown，不重新占额 | test_llm_provider.py |
@@ -46,22 +46,23 @@
 | C13 | 两并发请求同时预留同一新 ID（账本 UK 竞争） | **先 PG 后 Redis**：仅胜者执行额度判定与 Redis 计数；**败者从未触碰 Redis 计数**（无「败者已加一」） | test_llm_provider.py |
 | C14 | 账本行归档为墓碑后同 ID 再次提交 | 墓碑命中：返回原终态；`succeeded` 且 `result_ref` 不可用 → **409 `llm_result_expired`**；**永不成为新调用、不重新占额** | test_llm_provider.py |
 | C15 | **多个不同 logical ID 并发争抢额度最后一个名额** | 见下方「C15 执行条件与冻结预期」 | test_llm_provider.py |
-| C16 | Redis `INCRBY` **结果不确定**（超时/连接中断） | `cache_state='unknown'` → **不得盲目减一**；调用 fail-closed 拒绝；Redis 计数由对账按账本**重建**（权威覆盖），最终 = `COUNT(OCCUPIED)` | test_llm_provider.py |
+| C16 | Redis `INCRBY` **结果不确定**（超时/连接中断），或**加一已成功但 `cache_state='applied'` 未落账即进程崩溃** | 账本 `cache_state` 保持 `unknown`（写前未知：加一前已先落 `unknown`）→ **不得盲目减一**；调用 fail-closed 拒绝（崩溃场景由超时清扫置 `failed`）；Redis 计数由对账按账本**重建**（权威覆盖），最终 = `COUNT(OCCUPIED)`；**不得出现「Redis 已加一但账本仍为 `not_applied`」** | test_llm_provider.py |
 
 **C15 执行条件与冻结预期（必须真实并发，不得 mock/顺序模拟）：**
 1. 使用**真实 PostgreSQL 并发事务**（多连接/多线程同时 BEGIN），不得用 mock 或顺序调用模拟；
 2. 覆盖**事务提交与额度判定交错**的时序（部分请求先提交预留、部分后提交）；额度判定在额度桶 advisory lock 内执行；
-3. **边界用例（同时验证「不超卖」与「不少放行」）：**
+3. **事务隔离级别必须与生产配置一致**：T2 显式 `BEGIN ISOLATION LEVEL READ COMMITTED`，测试内断言 `SHOW transaction_isolation` = `read committed`，并断言生产连接配置未使用 `REPEATABLE READ` / `SERIALIZABLE`；**加锁与 `COUNT(OCCUPIED)` 必须是两条顺序执行的独立命令**（不得合并为单条语句/函数）；
+4. **边界用例（同时验证「不超卖」与「不少放行」）：**
    - 上限 50、已有 49 个 OCCUPIED、**1 个新请求** → **必须成功**（不得因 off-by-one 误拒）；
    - 上限 50、已有 49 个 OCCUPIED、**2 个不同 ID 并发争抢** → **恰好 1 个成功、另 1 个被拒绝**（前提：两请求均有效、无基础设施故障）；既不得「两个都成功」（超卖），也不得「两个都被拒绝」（浪费可用额度）；
    - 上限 50、已有 50 个 OCCUPIED、新请求 → **必须拒绝**；
-4. 冻结预期：
+5. 冻结预期：
    - 最终成功预留数 **≤ 当日上限**，且上述「必须成功 / 必须拒绝」用例结果正确；
    - **49+2 并发用例：恰好 1 个成功、另 1 个被拒绝**（成功数 `== 1`，不是「最多 1」）；被拒方**必须因额度不足被拒**（不得因缓存偏差或锁竞争被误拒），成功方不得超卖；
    - 超限请求的账本行最终 `state='failed'`、**`attempt_count=0`**、**`cache_state='not_applied'`**；
    - 超限请求**没有任何 Provider 物理请求**（`llm_usage_events` 无对应行）；
    - **被拒绝请求不得执行 Redis 减一**（其 `cache_state='not_applied'`，从未加一）；
-   - 最终 Redis 计数 **= `COUNT(OCCUPIED)`**（含仍为 `reserved` 的行）；
+   - 最终 Redis 计数 **= `COUNT(OCCUPIED)`**（含仍为 `reserved` 的行），且读写的是**唯一键模板** `llm_quota:{site_id}:{purpose}:{quota_bucket}`（与退款/重建/清理同一 Key）；
    - 不出现「账本无记录但已发出请求」，也不出现「败者已增加 Redis 计数」；
    - **Redis 计数偏高但 PG 仍有额度时不得拒绝**（缓存非权威，拒绝必须以 PG 锁内 `COUNT(OCCUPIED) > limit` 为唯一依据）。
 
