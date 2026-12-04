@@ -19,23 +19,21 @@
 - `provider_attempt_id`：每次实际发往 Provider 的物理请求；`llm_usage_events` **每次物理请求一行**（attempt_no 1..3）。
 - 业务成功率 = 按 logical_request_id 聚合；费用对账 = 按物理请求行求和。
 
-### 2.1 额度预留与结算流程
+### 2.1 额度计数与用量记录流程（口径=调用次数；Token/成本仅记录不参与限额）
 
 ```
-调用前：Redis INCRBY 预留本次调用的最大可能消耗（attempt 上限 × max_tokens 折算）
+调用前：Redis INCRBY quota 键 +1（占用 1 次调用额度，原子）
 物理请求 → 写 llm_usage_events 行（status=ok/failed/unknown）
-结算：按实际用量在 Redis 回冲差额（INCRBY 负数）；logical 结束后预留在当日内不回收负差
 ```
 
 | 场景 | 冻结行为 |
 | --- | --- |
-| 未真正发出 Provider 请求（参数校验失败/预留失败） | 不写用量行、不消耗预留 |
-| Provider 已收到但客户端超时/连接中断 | 写 status=unknown 行（token 未知），预留**不回冲** |
-| unknown 后重试成功 | unknown 行保留原样（费用按 0 计、标记待对账）；成功行正常结算 |
-| 429/5xx 重试 | 沿用同一 logical_request_id 的预留，**不重复预留**；每次物理请求各写一行（429 行 token=0） |
-| 结算后发现预留不足 | 允许超限（记录 overrun 标记），禁止因预留误差丢弃已发生的调用 |
-| Redis 丢失预留记录 / Redis 不可用 | **fail-closed**：拒绝调用（429 `llm_quota_exceeded`），绝不无额度放行 |
-| 对账 | 限额计数（Redis，可失真）以 `llm_usage_events` 终态记录为权威修正基准；每日汇总任务按表回正 Redis |
+| 未真正发出 Provider 请求（参数校验失败/预留失败） | 不写用量行、**释放本次调用额度**（INCRBY -1） |
+| Provider 已收到但客户端超时/连接中断 | 写 status=unknown 行；**已消耗 1 次调用额度，不释放** |
+| 429/5xx 重试 | 同一 logical_request_id 的重试**不重复占用额度**；每次物理请求各写一行（429 行 token=0、不计新调用） |
+| Token / 成本 | 仅写入 `llm_usage_events` 供监控与对账（pricing_version），**不参与限额计数与回冲** |
+| Redis 丢失计数 / Redis 不可用 | **fail-closed**：拒绝调用（429 `llm_quota_exceeded`），绝不无额度放行 |
+| 对账 | 每日汇总任务以 `llm_usage_events` 为权威回正 Redis 计数（同一 logical_request_id 多 attempt 只计 1 次调用） |
 
 ## 3. 限额口径
 

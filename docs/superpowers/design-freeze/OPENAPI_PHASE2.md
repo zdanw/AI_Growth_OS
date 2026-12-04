@@ -71,7 +71,7 @@ event: heartbeat       data: {}                            （每 15s）
 | `GET /diagnosis/rule-configs` | —— | 200 `{items:[{id,version,status,config_hash,published_at,created_at}], published_version}` | |
 | `GET /diagnosis/rule-configs/{id}` | —— | 200 `{...meta, config_json}` | 404 |
 | `POST /diagnosis/rule-configs` | `{config_json}` | 201 `{id,version,status:'draft'}` | 422 schema 校验失败 |
-| `POST /diagnosis/rule-configs/{id}/publish` | `{}` | 200 `{id,status:'published'}` | 422 已发布/他版已发布（先取消发布由新发布自动顶替：旧 published 保留为历史） |
+| `POST /diagnosis/rule-configs/{id}/publish` | `{}` | 200 `{id,status:'published'}`（同事务将旧 `published` 置 `superseded`） | 422 已发布/已废止 |
 
 ## 6. 一致性要求
 

@@ -42,4 +42,4 @@
 | 7 | [OPENAPI_PHASE2.md](./OPENAPI_PHASE2.md) | 二期端点/错误码/SSE 契约（一期契约零修改） | 草案 |
 | 8 | [AI_GROWTH_RELIABILITY_MATRIX.md](./AI_GROWTH_RELIABILITY_MATRIX.md) | **32 个**可靠性场景（A7/B5/C5/D6/E5/F4）的冻结预期结果 | 草案 |
 
-**冻结进度：** 0/8 已评审。冻结判定标准见实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.3）「冻结声明条件」。
+**冻结进度：** 0/8 已评审。冻结判定标准见实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.5）「冻结声明条件」与「跨文档一致性检查清单」。

@@ -42,11 +42,13 @@ INSERT-only：触发器禁止 UPDATE/DELETE；状态仅允许 draft→published 
 | version | int | no | | 站点内递增 |
 | config_json | jsonb | no | | 规则配置（见 AI_DIAGNOSIS_RULES §1.2） |
 | config_hash | text | no | | sha256(config_json) |
-| status | text | no | 'draft' | CHECK in (draft, published) |
+| status | text | no | 'draft' | CHECK in (draft, published, superseded) |
 | created_by | uuid | yes | null | FK users SET NULL |
 | created_at / published_at | timestamptz | no / yes | now() / null | |
 
-**UK:** (site_id, version)；**部分唯一索引:** (site_id) WHERE status='published'（每站点至多一个发布版本）；**UK (site_id, id)**（支撑 runs/findings 的同站复合 FK）。
+**UK:** (site_id, version)；**部分唯一索引:** (site_id) WHERE status='published'（每站点至多一个 published）；**UK (site_id, id)**（支撑 runs/findings 的同站复合 FK）。
+
+**发布切换机制（闭环）：** 新版本 publish 时**在同一事务中**：旧 `published` 版本置为 `superseded`（不可再切回）→ 新版本 draft→published。触发器放行的状态迁移仅 `draft→published` 与 `published→superseded`；`superseded` 为不可变历史版本。
 
 ## 3. `diagnosis_runs`
 
@@ -92,7 +94,7 @@ INSERT-only：触发器禁止 UPDATE/DELETE；状态仅允许 draft→published 
 | rule_config_version_id | uuid | no | | **复合 FK (site_id, rule_config_version_id) → diagnosis_rule_config_versions(site_id, id) RESTRICT**（同站归属） |
 | ruleset_version | text | no | | |
 | rule_disabled | bool | no | false | 规则禁用后历史项标注 |
-| superseded_by_run_id | uuid | yes | null | **复合 FK (site_id, superseded_by_run_id) → diagnosis_runs(site_id, id) SET NULL**（同站归属） |
+| superseded_by_run_id | uuid | yes | null | **复合 FK (site_id, superseded_by_run_id) → diagnosis_runs(site_id, id) ON DELETE SET NULL (superseded_by_run_id)**（PostgreSQL 15+ 列列表语法：删除 run 时仅将本列置 NULL，不触碰 NOT NULL 的 site_id） |
 | created_at | timestamptz | no | now() | |
 
 **UK:** (run_id, finding_identity_hash)。**Idx:** (site_id, status, causal_layer)。
@@ -166,7 +168,7 @@ CHECK (
 | 触发器 | 表 | 规则 |
 | --- | --- | --- |
 | trg_llm_usage_append_only | llm_usage_events | UPDATE/DELETE → RAISE EXCEPTION |
-| trg_rule_config_insert_only | diagnosis_rule_config_versions | UPDATE 仅放行 status draft→published 一次；DELETE 禁止 |
+| trg_rule_config_publish_switch | diagnosis_rule_config_versions | 仅放行 `draft→published` 与 `published→superseded`；publish 事务内旧 published 必须先置 superseded（部分唯一索引兜底）；DELETE 禁止 |
 | trg_runs_snapshot_write_once | diagnosis_runs | `OLD.evidence_snapshot_json IS NULL AND NEW IS NOT NULL` 才放行该列变更；其余 UPDATE 该列 → EXCEPTION（**任何状态下禁止覆盖/清空**） |
 | trg_agent_tasks_combo | agent_tasks | 强制 §7 组合与状态迁移合法性（服务层校验之外的第二道防线） |
 | trg_findings_immutable | diagnosis_findings | run 终态后 findings 禁止 UPDATE/DELETE（用户状态变更 acknowledged/dismissed 除外，按列白名单） |

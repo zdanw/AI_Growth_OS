@@ -31,11 +31,11 @@
 
 | # | 场景 | 冻结预期 | 覆盖 |
 | --- | --- | --- | --- |
-| C1 | Redis 不可用 / 预留记录丢失 | **fail-closed**：拒绝 LLM 调用（429），绝不无额度放行 | test_llm_provider.py |
-| C2 | 一次业务调用内重试（429/5xx/超时） | 沿用同一 logical_request_id 预留，不重复预留；每次物理请求各一行 usage | test_llm_provider.py |
-| C3 | 超时但 Provider 已收到（unknown）后重试成功 | unknown 行保留（费用按 0、待对账）+ 成功行正常结算 | test_llm_provider.py |
+| C1 | Redis 不可用 / 计数记录丢失 | **fail-closed**：拒绝 LLM 调用（429），绝不无额度放行 | test_llm_provider.py |
+| C2 | 一次业务调用内重试（429/5xx/超时） | 重试不重复占用调用额度；每次物理请求各一行 usage；429 行 token=0 | test_llm_provider.py |
+| C3 | 超时但 Provider 已收到（unknown）后重试成功 | unknown 行保留（已消耗 1 次额度）+ 成功行正常记录 | test_llm_provider.py |
 | C4 | 额度跨日重置 | 北京时间自然日 00:00；diagnosis/chat/suggestion 三计数独立 | test_llm_provider.py |
-| C5 | 结算超预留（overrun） | 允许超限并记录 overrun，不丢弃已发生调用 | test_llm_provider.py |
+| C5 | Redis 计数与 `llm_usage_events` 漂移 | 每日汇总任务按表回正计数（同 logical_request_id 多 attempt 只计 1 次）；Token/成本不参与限额 | test_llm_provider.py |
 
 ## D. Chat
 
