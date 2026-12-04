@@ -1,14 +1,15 @@
 # AI Growth OS — AI Growth Engine（第二期）设计规格
 
 **日期：** 2026-12-04  
-**状态：** 草案 v0.3（M0 评审中，**未冻结**）  
+**状态：** 草案 v0.4（M0 评审中，**未冻结**）  
 **范围：** 子项目 B — AI Growth Engine（SEO 诊断 + AI Chat + Agent 建议编排）  
-**上游依据：** 实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.8）；一期冻结包 `design-freeze/`（v1.0，已冻结，本文不得修改其语义）  
+**上游依据：** 实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.9）；一期冻结包 `design-freeze/`（v1.0，已冻结，本文不得修改其语义）  
 **配套冻结文档（M0 一并评审，共 11 份）：** `AI_DIAGNOSIS_RULES.md` · `CHAT_CONTEXT_CONTRACT.md` · `AGENT_TASK_CONTRACT.md` · `LLM_PROVIDER_CONTRACT.md` · `DATA_DICTIONARY_PHASE2.md` · `OPENAPI_PHASE2.md` · `AI_GROWTH_RELIABILITY_MATRIX.md` · 运维增量 `docs/ops/egress-firewall-phase2.md` · `docs/ops/QUEUE_CONTRACTS_PHASE2.md` · `docs/ops/retention-and-site-delete-phase2.md`  
 **修订说明（历史记录）：**  
 - v0.1：首版。基于**当时**上游计划 v1.3 确立产品范围、模块职责三分、核心数据流、业务规则与验收边界（上游计划现已演进至 v1.6，后续修订以 v1.6 为准）。  
 - v0.2：第六轮评审同步——移除 diagnosis LLM purpose（诊断引擎保持纯规则引擎）、限额默认值更新、上游版本引用更新。  
 - v0.3：第八轮（项目记忆对照审计）同步——品牌词字段改为 `profile_json.brand_name`、时区/生成内容语言/审计事件/资源并发/观测告警/端点限流/外发数据七项口径冻结、配套文档扩为 11 份（新增 3 份运维增量）。
+- v0.4：第九轮评审同步——新增 `llm_reservations` 权威预留账本（第 8 张表）、LLM 终态幂等与退款语义、审计事件统一为 `llm.egress_blocked`、Chat `client_request_id → logical_request_id` 映射冻结、矩阵 40→44。
 
 ## 1. 背景与目标
 
@@ -25,7 +26,7 @@
 
 ### 1.2 决策与交付（摘要）
 
-多站点单管理员沿用一期；技术栈不变（FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL 16 + Redis 7 + ARQ + React 18/Vite/TS）；唯一 LLM 供应商为 **DeepSeek**（禁止接入 OpenAI）；新增两页前端（Diagnosis / Assistant）；新增 7 张表；全部新端点以 OpenAPI 增量冻结。
+多站点单管理员沿用一期；技术栈不变（FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL 16 + Redis 7 + ARQ + React 18/Vite/TS）；唯一 LLM 供应商为 **DeepSeek**（禁止接入 OpenAI）；新增两页前端（Diagnosis / Assistant）；新增 **8 张表**（含 LLM 预留账本）；全部新端点以 OpenAPI 增量冻结。
 
 ### 1.3 成功标准（P0）
 
@@ -148,13 +149,13 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 | 11 | **时区与语言：** 规则窗口按**站点时区日**（`sites.timezone`，跨 DST 沿一期映射）；findings 文案与建议模板为**中文权威模板**（不做模板自动翻译）；Chat 回答跟随提问语言 | `AI_DIAGNOSIS_RULES.md` §2 · `CHAT_CONTEXT_CONTRACT.md` §2 |
 | 12 | **审计事件契约：** 复用一期 `audit_events`，冻结 action 命名与 payload 必填字段；状态迁移同事务写审计；批量操作逐条留痕；`site_id_historical` 不随站点删除 | `DATA_DICTIONARY_PHASE2.md` §9 |
 | 13 | **资源与并发上限：** 诊断 worker ≤2、每站 1 在途 run、建议生成每站 1、LLM 在途每站 ≤2 / 全局 ≤8、快照 ≤2MB（限制资源消耗、放缓处理） | `QUEUE_CONTRACTS_PHASE2.md` §4 · `LLM_PROVIDER_CONTRACT.md` §3 |
-| 14 | **观测、限流与外发数据：** LLM 与队列指标及告警条件冻结；新端点 API 限流（429 `rate_limited`）；外发 DeepSeek 数据白名单与裁剪（越界写 `llm.outbound_blocked` 并告警） | `LLM_PROVIDER_CONTRACT.md` §4.1/§6 · `OPENAPI_PHASE2.md` §6 |
+| 14 | **观测、限流与外发数据：** LLM 与队列指标及告警条件冻结；新端点 API 限流（429 `rate_limited`）；外发 DeepSeek 数据白名单与裁剪（越界写 `llm.egress_blocked` 并告警） | `LLM_PROVIDER_CONTRACT.md` §4.1/§6 · `OPENAPI_PHASE2.md` §6 |
 | 11 | 安全：crawl 内容不可信注入；跨站引用数据库级阻断（复合 FK）；沿用一期 SafeHttp/egress 语义 | `CHAT_CONTEXT_CONTRACT.md` + 字典增量 |
 | 12 | LLM 降级：DeepSeek 故障仅影响建议生成与 Chat；诊断规则照常出报告；全部降级写审计 | `LLM_PROVIDER_CONTRACT.md` |
 
-## 6. 数据模型概览（7 张新表；权威见字典增量）
+## 6. 数据模型概览（8 张新表；权威见 `DATA_DICTIONARY_PHASE2.md`）
 
-`llm_usage_events`（双 ID 用量）· `diagnosis_rule_config_versions`（**内容不可变**配置版本，状态受控迁移 draft→published→superseded）· `diagnosis_runs`（write-once 快照 + 租约可靠性字段 + 双版本引用）· `diagnosis_findings`（15 字段规格落库、finding_identity、blocked/insufficient_data）· `chat_sessions` / `chat_messages`（seq 唯一 + client_request_id 幂等 + claims JSON）· `agent_tasks`（复合 FK、部分唯一索引、generation_status × 任务状态组合约束）。
+`llm_usage_events`（双 ID 用量）· **`llm_reservations`（权威预留账本：UK(site,purpose,logical_request_id)、quota_bucket、写前提交 dispatched、终态幂等）** · `diagnosis_rule_config_versions`（**内容不可变**配置版本，状态受控迁移 draft→published→superseded）· `diagnosis_runs`（write-once 快照 + 租约可靠性字段 + 双版本引用）· `diagnosis_findings`（15 字段规格落库、finding_identity、blocked/insufficient_data）· `chat_sessions` / `chat_messages`（seq 唯一 + client_request_id 幂等 + claims JSON）· `agent_tasks`（复合 FK、部分唯一索引、generation_status × 任务状态组合约束）。
 
 关键复合约束：findings `(site_id, run_id)` 复合唯一+FK；agent_tasks `(site_id, finding_id)` 复合 FK——跨站引用在数据库层即不成立。**一期既有表零修改。**
 
@@ -183,7 +184,7 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 
 - 测试场景与预期在 M0 由 `AI_GROWTH_RELIABILITY_MATRIX.md` **冻结**（双 worker 领取、租约过期 fencing、PG/Redis 不一致恢复、审批竞态、跨站证据拒绝、历史证据失效、LLM unknown 计量等）；T16 仅执行冻结场景。
 - 验收两阶段分开计：①规则逻辑夹具验收（不依赖真实网络）；②真实站点数据验收（依赖一期遗留项解决，见 §10）。
-- Definition of Done 见实施计划 v1.6「里程碑验收标准」。
+- Definition of Done 见实施计划 **v1.9**「里程碑验收标准」。
 
 ## 10. 与一期遗留项的衔接
 

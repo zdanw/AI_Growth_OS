@@ -2,7 +2,7 @@
 
 **日期：** 2026-12-04  
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
-**性质：** 一期 `DATA_DICTIONARY.md` **零修改**；本文为 append-only 增量（7 张新表）。字段级定义以本文为准；实现 PR 偏离本文 → 拒绝。
+**性质：** 一期 `DATA_DICTIONARY.md` **零修改**；本文为 append-only 增量（**8 张新表**，含 `llm_reservations` 权威预留账本）。字段级定义以本文为准；实现 PR 偏离本文 → 拒绝。
 
 **通用约定：** 沿用一期（uuid PK 由 gen_random_uuid()；时间戳 timestamptz；状态列 CHECK 枚举；外键显式 ON DELETE）。时区语义沿一期（站点本地日）。
 
@@ -131,6 +131,7 @@ append-only：触发器禁止 UPDATE/DELETE。
 | verify_status | text | yes | null；CHECK in (verified, partial, unverified) |
 | context_fingerprint | text | yes | null |
 | client_request_id | uuid | yes | null | **复合唯一 (site_id, session_id, client_request_id)（幂等键，作用域=站点×会话）** |
+| logical_request_id | uuid | yes | null | **首次接受请求时生成并持久化**；同 `client_request_id` 重发**必须复用**该值（映射冻结，见 `CHAT_CONTEXT_CONTRACT.md` §4）；与 `llm_reservations` 账本 UK 对应 |
 | llm_logical_request_id | uuid | yes | null |
 | created_at | timestamptz | no | now() |
 
@@ -177,6 +178,7 @@ CHECK (
 | trg_runs_snapshot_write_once | diagnosis_runs | `OLD.evidence_snapshot_json IS NULL AND NEW IS NOT NULL` 才放行该列变更；其余 UPDATE 该列 → EXCEPTION（**任何状态下禁止覆盖/清空**） |
 | trg_agent_tasks_combo | agent_tasks | 强制 §7 组合与状态迁移合法性（服务层校验之外的第二道防线） |
 | trg_findings_immutable | diagnosis_findings | run 终态后 findings 禁止 UPDATE/DELETE（用户状态变更 acknowledged/dismissed 除外，按列白名单） |
+| trg_llm_reservation_state | llm_reservations | 状态迁移仅允许 `reserved→dispatched→(succeeded\|failed\|unknown)` 与 `reserved→failed`（未发出请求的失败）；终态后禁止任何 UPDATE（含 result_ref 之外的列）；DELETE 禁止 |
 
 ## 9. 审计事件契约（复用一期 `audit_events`）
 
@@ -190,10 +192,58 @@ CHECK (
 | `agent.task.generated` | 建议生成成功 | `task_id, finding_id, generation_status, logical_request_id` |
 | `agent.task.approved` / `.dismissed` / `.completed` / `.blocked` / `.reopened` | 人工任务迁移 | `task_id, from, to, actor_user_id, reason?`（批量审批逐条一行） |
 | `chat.session.created` / `chat.message.persisted` | Chat | `session_id, message_id, verify_status, logical_request_id` |
-| `llm.degraded` / `llm.quota_rejected` / `llm.outbound_blocked` | LLM 治理 | `purpose, logical_request_id, reason, status` |
+| `llm.degraded` / `llm.quota_rejected` / `llm.egress_blocked` | LLM 治理 | `purpose, logical_request_id, reason, status` |
+| `llm.reservation.refunded` | 预留退款（仅未发出请求） | `logical_request_id, quota_bucket, reason` |
 
 规则：
 1. 所有状态迁移必须**同事务**写审计（审计失败 = 迁移失败回滚）；
 2. `site_id_historical` 写入当前 site_id，站点删除后审计行保留（一期语义）；
 3. 批量操作逐条留痕，不得合并为单行；
 4. action 命名新增须回 M0 评审（避免命名漂移）。
+
+## 10. `llm_reservations`（权威预留账本 · 第 8 张新表）
+
+**定位：** LLM 额度预留的**PostgreSQL 权威记录**（第九轮评审 P0-2）。Redis inflight 键仅为**加速缓存**，可丢失；账本不可丢失，用于跨 Redis 故障恢复、退款与对账。
+
+| 字段 | 类型 | null | 默认 | 业务 |
+| --- | --- | --- | --- | --- |
+| id | uuid | no | gen | PK |
+| site_id | uuid | no | | FK sites ON DELETE CASCADE |
+| purpose | text | no | | CHECK in (chat, suggestion) |
+| logical_request_id | uuid | no | | **一次业务调用，永久唯一**（见 UK） |
+| fingerprint | text | no | | sha256(purpose + 规范化 messages)，防同 ID 异内容 |
+| quota_bucket | text | no | | 预留时使用的额度桶（如 `20261204` 北京日）；**退款必须回原桶** |
+| state | text | no | 'reserved' | CHECK in (reserved, dispatched, succeeded, failed, unknown) |
+| attempt_count | int | no | 0 | 已发出的物理请求数 |
+| result_ref | text | yes | null | 终态结果引用：`chat_messages.id` / `agent_tasks.id` / 错误码；**结果持久化失败时为 null 且 state 保持 unknown** |
+| error_code | text | yes | null | 终态失败/未知原因 |
+| created_at / updated_at | timestamptz | no | now() | |
+| terminal_at | timestamptz | yes | null | 终态时间 |
+
+**UK:** `(site_id, purpose, logical_request_id)` —— **一个 logical_request_id 永久代表一次业务调用**；同 ID 重提永不成为新调用（无 TTL 复用）。  
+**Idx:** (site_id, purpose, state)、(state, updated_at)（对账/清扫用）。
+
+**状态机与退款（冻结）：**
+
+| 迁移 | 触发 | 额度 |
+| --- | --- | --- |
+| （新建）`reserved` | 预留成功（同事务写账本 + Redis 计数 +1） | 已占 1 次 |
+| `reserved → dispatched` | **写前提交**：在发出首个 Provider 请求**之前**提交 `state=dispatched` | 永不退款 |
+| `dispatched → succeeded` | 调用成功 | 不退款 |
+| `dispatched → failed` | 已发出请求但最终失败 | **不退款**（额度已消耗） |
+| `dispatched → unknown` | 超时/中断/结果未落库 | **不退款** |
+| `reserved → failed` | 全部 attempt 未发出（校验失败等） | **退款一次，回 `quota_bucket` 原桶** |
+
+**同 ID 再次提交（幂等，冻结）：**
+
+| 账本 state | 行为 |
+| --- | --- |
+| `reserved` / `dispatched` | 409 `llm_request_in_progress`（不占额、不重发） |
+| `succeeded` | 返回 `result_ref` 指向的原结果（不调 Provider、不占额） |
+| `failed` / `unknown` | 返回原失败/未知状态（不占额、不重调）；**业务重试必须使用新的 logical_request_id** |
+| fingerprint 不一致（任意 state） | 409 `llm_request_conflict` |
+
+**恢复与对账：**
+1. Redis 计数/inflight 丢失 → 以账本为权威重建：消耗数 = `state ∈ (dispatched, succeeded, failed[已发出], unknown)` 的行数；`reserved` 超 10 分钟且 `attempt_count=0` → 退款并置 `failed`。
+2. 账本写入与 Redis 计数不在同一事务：先写账本（权威），再执行 Redis 计数；Redis 失败 → 回滚账本或标记待对账（对账任务兜底），**绝不出现「账本无记录但已发出请求」**（由写前提交保证）。
+3. 保留期 **≥ 365 天**（与 `llm_usage_events` 对齐），覆盖结果恢复、业务重试与对账窗口；账本行不得在保留期内删除。

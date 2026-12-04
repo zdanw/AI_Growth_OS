@@ -45,6 +45,9 @@
 | 编号 | 场景 | 预期结果 |
 | --- | --- | --- |
 | F5 | DNS 解析到私有/元数据地址 | 调用被拒绝（fail-closed），写 `llm.egress_blocked` 审计并告警 |
-| F6 | base_url 被配置为非白名单主机 / 出现跨主机重定向 | 调用被拒绝，不发出任何请求，审计留痕 |
+| F6 | base_url 被配置为非白名单主机 | **不发出初始请求**，拒绝并写 `llm.egress_blocked` 审计 |
+| F8 | Provider 返回跨主机重定向 | **不跟随**：不向重定向目标发出第二个请求（初始请求已发出属正常），写审计留痕 |
 
-（矩阵总数由 37 增至 **40**，F 组 4→7。）
+审计事件名统一为 **`llm.egress_blocked`**（与 `LLM_PROVIDER_CONTRACT.md` §4.1、`DATA_DICTIONARY_PHASE2.md` §9、矩阵 F5/F6/F8 一致）。
+
+（矩阵总数由 37 增至 **44**，F 组 4→8。）

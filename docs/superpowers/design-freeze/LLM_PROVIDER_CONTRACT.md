@@ -23,42 +23,42 @@
 
 Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_id, messages, ...) -> LLMResult`——**`logical_request_id` 是显式入参**，由业务层生成（一次业务调用=一个 ID）。
 
-**幂等预留协议（Lua 单次 EVAL 原子完成「检查+占额+建标记」，无中间态）：**
+**预留协议（权威=PostgreSQL 账本 `llm_reservations`；Redis 仅为可丢失的加速缓存）：**
 
 ```
-键：llm_inflight:{site_id}:{purpose}:{logical_request_id}（作用域与对账维度一致）
-值：HASH {state, fingerprint, created_at}
-fingerprint = sha256(purpose + 规范化 messages)
-
-EVAL（原子）：
-  1. EXISTS 键 → 返回 {state, fingerprint}（不占额，走重入语义 §2.2）
-  2. 不存在 → 检查 quota：计数 ≥ 上限 → 拒绝 llm_quota_exceeded（不写任何键）
-             → 否则 INCRBY quota +1；HSET 键 {state='reserved', fingerprint}
+1. 账本查重：SELECT ... FROM llm_reservations WHERE (site_id,purpose,logical_request_id)
+   ├─ 存在 → 按「同 ID 再次提交」表处理（不占额、不重发）
+   └─ 不存在 → 校验 fingerprint 一致性后：
+        a) 额度检查 + Redis INCRBY quota:{site_id}:{purpose}:{quota_bucket} +1（quota_bucket = 预留时刻北京日）
+        b) 同事务 INSERT 账本行 {state='reserved', quota_bucket, fingerprint}
+        （a、b 顺序：先账本后计数；Redis 失败 → 回滚账本，不留「账本无记录但已占额」）
+2. 写前提交：发出首个 Provider 请求**之前** UPDATE state='dispatched' 并**提交**（attempt_count+1）
+3. 物理请求（attempt_no 1..3）→ 每次写 llm_usage_events 行（status=ok/failed/unknown）
+4. 终态：UPDATE state ∈ (succeeded|failed|unknown) + result_ref/error_code
 ```
 
-**预留状态机（冻结）：**
+Redis 侧保留 `llm_inflight:{site_id}:{purpose}:{logical_request_id}` 作为**缓存**（HASH {state, fingerprint}，TTL 24h），仅用于降低查库开销；**任何一致性判断以账本为准**，缓存缺失/过期一律回源账本。
 
-| state | 进入 | 语义 | 额度 |
-| --- | --- | --- | --- |
-| `reserved` | 原子预留成功 | 尚未发出任何 Provider 请求 | 已占 1 次；**可退款** |
-| `dispatched` | 首个物理请求实际发出（原子 CAS：仅 reserved→dispatched） | 已与 Provider 交互 | **永不退款** |
-| `succeeded` / `failed` | 调用终态 | failed 时 DEL 键（业务层可用同 ID 重新预留=新一次调用）；succeeded 保留至 TTL | failed 退款仅限全 attempt 未发出（=仍 reserved）；已 dispatched 不退 |
+**终态语义（冻结，第九轮评审 P0-1）：**
 
-**重入语义（EVAL 返回既有键时）：**
+| 终态 | 是否退款 | 同 ID 再次提交 |
+| --- | --- | --- |
+| `reserved → failed`（全部 attempt **未发出**） | **退款一次，回 `quota_bucket` 原桶** | 返回原失败（不占额、不重发）；**业务重试必须使用新 logical_request_id** |
+| `dispatched → failed`（已发出请求后失败） | **不退款** | 返回原失败结果（`error_code`），不重新占额、不重调 Provider |
+| `succeeded` | 不退款 | 返回 `result_ref` 指向的原结果（不调 Provider、不占额） |
+| `unknown` | 不退款 | 返回 unknown 状态（`result_ref` 可能为 null），不重新占额；业务重试须用新 ID |
 
-| 既有 state + fingerprint | 行为 |
-| --- | --- |
-| 任意 state，fingerprint 不一致 | **409 `llm_request_conflict`**（同 ID 不同内容拒绝，不执行不占额） |
-| `reserved`/`dispatched`（fingerprint 一致） | **409 `llm_request_in_progress`**（客户端等待/轮询，不重复占额） |
-| `succeeded`（fingerprint 一致） | 返回原结果引用（复用，不调 Provider、不占额） |
+- **账本行永不因失败而删除**（终态保留 ≥365 天），因此同 ID 永远不会被当作新调用重复占额。
+- **结果引用**：`result_ref` 指向 `chat_messages.id` / `agent_tasks.id` 或错误码；**结果持久化失败 → state 保持 `unknown`（不得标 succeeded）**，后续按 unknown 语义处理。
+- **无 TTL 复用**：一个 `logical_request_id` 永久代表一次业务调用（账本 UK 保证）；新业务调用必须使用新 ID。
 
 **释放与恢复（冻结）：**
-- 退款 = Lua 原子「校验 state==reserved → INCRBY -1 → DEL 键」；重复/并发退款不产生负数或额外额度。
-- 崩溃恢复：inflight=dispatched 后进程崩溃 → **不得退款**（对账以 `llm_usage_events` 行为准）；inflight=reserved 且无 usage 行超时（>10 分钟）→ 每日对账任务退款并 DEL。
-- TTL 24h：过期后同 ID 重新提交**按新调用处理**（窗口覆盖真实重试场景；异常重复在对账中按 usage 行检测标记）。
-- 对账：以 `llm_usage_events` 为权威，按 **(site_id, purpose, logical_request_id)** 聚合（同 ID 多 attempt 只计 1 次调用）每日回正 Redis 计数。
+- 退款 = 单事务「校验账本 state==reserved 且 attempt_count==0 → 置 failed + Redis INCRBY -1（**原 `quota_bucket`**）+ 写审计 `llm.reservation.refunded`」；并发/重复退款由状态校验保证只生效一次，不产生负数。
+- 崩溃恢复：`dispatched` 已写前提交 → **永不退款**（即使无 usage 行）；`reserved` 且 `attempt_count=0` 超 10 分钟 → 对账任务退款。
+- **对账权威 = 账本**（不是 usage 行）：消耗数 = `state ∈ (dispatched, succeeded, failed[attempt_count>0], unknown)` 的行数；按 `(site_id, purpose, logical_request_id)` 聚合，同 ID 多 attempt 计 1 次；每日回正 Redis 计数。
+- Redis 全部丢失 → 由账本重建计数与 inflight 缓存；重建完成前 **fail-closed**。
 
-**其余冻结行为（不变）：** 429/5xx 重试同 ID 不重复占额、每次物理请求各写一行（429 行 token=0）；Token/成本仅记录对账；Redis 丢失计数/不可用 **fail-closed**（429，绝不无额度放行）。
+**其余冻结行为（不变）：** 429/5xx 重试同 ID 不重复占额、每次物理请求各写一行（429 行 token=0）；Token/成本仅记录对账；Redis 不可用 **fail-closed**（429，绝不无额度放行）。
 
 ## 3. 限额口径
 
@@ -86,7 +86,7 @@ EVAL（原子）：
 | --- | --- |
 | 站点业务画像摘要、LPV 榜单聚合行（页面 URL 规范化后、价值/点击/展示/转化聚合值）、findings 摘要、规则阈值、用户提问文本 | Google OAuth 令牌与任何凭证、`crawl_urls` 原始 HTML/正文、GA4 用户级数据、用户邮箱与账号信息、其他站点数据、`evidence_snapshot_json` 原文 |
 
-- 外发前由 Provider 层做**白名单字段裁剪**（不是「整行透传」）；越界字段 → 拒绝调用并写审计 `llm.outbound_blocked`。
+- 外发前由 Provider 层做**白名单字段裁剪**（不是「整行透传」）；越界字段 → 拒绝调用并写审计 `llm.egress_blocked`。
 - 该清单为 ops 级声明，后续新增外发字段必须回 M0 评审。
 
 ## 5. 失败降级矩阵
@@ -108,7 +108,9 @@ EVAL（原子）：
 | `llm_quota_rejected_total{site,purpose}` | 限额/并发拒绝 | 单站单日 > 20 次 |
 | `llm_reservation_leak` | inflight=reserved 且无 usage 行超过 10 分钟 | **> 0 即告警**（预留泄漏） |
 | `llm_inflight_conflict_total` | 重入（in_progress/conflict） | 单站单日 > 10 次（提示客户端异常重试） |
-| `llm_outbound_blocked_total` | 外发白名单拦截 | **> 0 即告警**（越界外发尝试） |
+| `llm_egress_blocked_total` | 出站安全策略拦截（私有地址/base_url 改写/跨主机重定向/外发白名单越界） | **> 0 即告警**（越界外发尝试） |
+| `llm_reservation_refund_total` | 未发出请求的预留退款 | 单站单日 > 10 次 |
+| `llm_reservation_ledger_rows{state}` | 账本各状态行数（对账基线） | `reserved` 长期 > 0 即告警（预留泄漏） |
 | `llm_cost_daily{site,pricing_version}` | 按用量表聚合成本 | 超预算阈值（可配置，默认无） |
 
 指标暴露方式沿用一期 worker/API 日志与健康检查通道；本表只冻结**指标口径与告警条件**，具体 exporter 选型在实现期确定（不得省略任一指标）。

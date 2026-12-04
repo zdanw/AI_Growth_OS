@@ -3,7 +3,7 @@
 **日期：** 2026-12-04  
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
 **性质：** 测试场景与预期结果在 M0 **冻结**；实现阶段（T4–T16）只按本表编写测试，T16 验收仅执行本表。修改场景预期 = 回 M0 评审。  
-**场景总数：** **40**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 10 / D Chat 6 / E Agent 审批 5 / F 数据门禁与隔离 7）——各文档引用计数以此为准。
+**场景总数：** **44**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 12 / D Chat 7 / E Agent 审批 5 / F 数据门禁与隔离 8）——各文档引用计数以此为准。
 
 ## A. 诊断任务可靠性
 
@@ -35,12 +35,14 @@
 | C2 | 一次业务调用内重试（429/5xx/超时） | 重试不重复占用调用额度；每次物理请求各一行 usage；429 行 token=0 | test_llm_provider.py |
 | C3 | 超时但 Provider 已收到（unknown）后重试成功 | unknown 行保留（已消耗 1 次额度）+ 成功行正常记录 | test_llm_provider.py |
 | C4 | 额度跨日重置 | 北京时间自然日 00:00；chat/suggestion 两类计数独立（诊断引擎不调用 LLM，无 diagnosis purpose） | test_llm_provider.py |
-| C5 | Redis 计数与 `llm_usage_events` 漂移 | 每日汇总任务按表回正计数（同 logical_request_id 多 attempt 只计 1 次）；Token/成本不参与限额 | test_llm_provider.py |
-| C6 | 同一 logical_request_id 并发重入（两客户端同时提交） | Lua 原子预留：**仅一次占额**；后到者按 inflight 状态返回 in_progress / 复用 succeeded 结果 | test_llm_provider.py |
+| C5 | Redis 计数与账本漂移 | 每日汇总任务以**账本**为权威回正计数（按 site+purpose+logical_request_id 聚合，同 ID 多 attempt 计 1 次）；Token/成本不参与限额 | test_llm_provider.py |
+| C6 | 同一 logical_request_id 并发重入（两客户端同时提交） | 账本 UK + 预留事务：**仅一次占额**；后到者按账本状态返回 in_progress / 复用 succeeded 结果 / 原失败 | test_llm_provider.py |
 | C7 | 同 ID 不同请求指纹（messages/purpose 不同） | **409 `llm_request_conflict`** 拒绝，不占额不执行 | test_llm_provider.py |
-| C8 | 额度释放幂等（重复/并发退款） | 原子释放：仅 reserved 状态退款一次；不产生负数或额外额度 | test_llm_provider.py |
-| C9 | dispatch 后进程崩溃 | inflight=dispatched 永不退款；恢复流程不得错误退款 | test_llm_provider.py |
-| C10 | Redis inflight 键丢失 / TTL 过期后同 ID 重提交 | 计数保留不丢；按新调用处理；对账按 usage 行检测标记异常；Redis 不可用时 fail-closed | test_llm_provider.py |
+| C8 | 额度释放幂等（重复/并发退款） | 仅 `reserved` 且 `attempt_count=0` 可退款一次；回**原 `quota_bucket`**；不产生负数或额外额度 | test_llm_provider.py |
+| C9 | dispatch 后进程崩溃 | `dispatched` 已**写前提交** → 永不退款；恢复流程不得错误退款 | test_llm_provider.py |
+| C10 | Redis inflight 键/计数丢失 | 以**账本为权威**重建计数与缓存；重建完成前 fail-closed；账本无记录即视为未占额 | test_llm_provider.py |
+| C11 | 结果持久化失败（Provider 成功但结果未落库） | state 保持 `unknown`（不得标 succeeded）；同 ID 重提返回 unknown，不重新占额 | test_llm_provider.py |
+| C12 | 终态后同 ID 再次提交（failed/unknown/succeeded） | 返回原状态/原结果引用，**不重新占额、不重调 Provider**；业务重试须用新 ID | test_llm_provider.py |
 
 ## D. Chat
 
@@ -52,6 +54,7 @@
 | D4 | 同 client_request_id 断连重发 | 幂等返回已持久化消息；不重复调 LLM、不重复计费 | test_chat_api.py |
 | D5 | crawl 内容含恶意指令（Prompt Injection） | 指令不生效；输出仍受 claims 校验约束；注入内容被隔离标记 | test_chat_api.py |
 | D6 | LPV head stale 时提问 LPV 问题 | 409 `head_stale`（仅 LPV 依赖路径）；GSC/coverage 类问题不受影响 | test_chat_api.py |
+| D7 | 两客户端**并发**提交相同 `client_request_id` | 唯一约束 + 事务占位：仅首个请求生成 `logical_request_id` 并调用 Provider；后到者返回 in_progress 或复用原结果，**不重复占额、不重复调用 Provider** | test_chat_api.py |
 
 ## E. Agent 审批
 
@@ -72,7 +75,8 @@
 | F3 | 历史证据版本无法恢复 | 历史报告明确失败（不拿当前数据代替） | test_evidence_builder.py |
 | F4 | 跨站访问（A 站 token 读 B 站 run/task/session） | 一律 404；复合 FK 使跨站引用在数据库层不成立 | test_agent_api.py / test_chat_api.py |
 | F5 | LLM 出口 DNS 解析到私有/元数据地址 | 调用被拒绝（fail-closed），写 `llm.egress_blocked` 审计并告警 | test_llm_provider.py |
-| F6 | base_url 被改为非白名单主机 / 出现跨主机重定向 | 不发出任何请求，拒绝并审计留痕 | test_llm_provider.py |
+| F6 | base_url 被配置为非白名单主机 | **不发出初始请求**，拒绝并写 `llm.egress_blocked` 审计 | test_llm_provider.py |
+| F8 | Provider 返回跨主机重定向 | **不跟随**：不向重定向目标发出第二个请求；初始请求已发出属正常；写审计留痕 | test_llm_provider.py |
 | F7 | 站点删除时存在在途 run / LLM inflight / Redis 限额键 | run 置 `failed(site_deleted)`；任务与会话 CASCADE 删除；Redis 键显式清理；审计 payload 完整；Redis 清理失败不回滚事务但告警 | test_site_delete_phase2.py |
 
 ## 执行口径

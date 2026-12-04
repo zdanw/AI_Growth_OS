@@ -95,6 +95,13 @@ Chat 是**站点数据解释器**：解释一期数据层与诊断 findings。**
 **断连恢复：** 客户端断连后以同一 `client_request_id` 重发请求 → 服务端幂等返回已持久化消息（不重复调用 LLM、不重复计费）；`chat_messages` 以复合唯一 `(site_id, session_id, client_request_id)` 兜底（幂等作用域=站点×会话，多会话/多站点互不冲突）。
 **持久化时机：** done 前单事务写入 user+assistant 两条消息（含 claims/citations/fingerprint）。
 
+**`client_request_id` → `logical_request_id` 映射（冻结，第九轮评审 P1-3）：**
+1. 首次接受 Chat 请求（无同 `client_request_id` 记录）时**生成 `logical_request_id` 并与 user message 同事务持久化**（`chat_messages.logical_request_id`）；
+2. 相同 `client_request_id` 重发（无论是否并发）→ **读取并复用原 `logical_request_id`**，不得新生成（否则 Provider 层会重复占额）；
+3. 并发控制：调用 LLM **之前**必须完成幂等占位——以复合唯一约束插入 user message 占位行，冲突者返回 `llm_request_in_progress`/复用原结果；**未完成的请求不得被第二个请求触发 Provider 调用**（矩阵 D7）；
+4. 复用路径与 `LLM_PROVIDER_CONTRACT.md` §2.1「同 ID 再次提交」一致（succeeded 复用结果、failed/unknown 返回原状态）；
+5. 业务层重试（用户主动再问一次）必须使用**新的 `client_request_id` 与新的 `logical_request_id`**。
+
 **delta 未验证内容展示策略（P0，冻结）：** `claims` 事件在校验完成后才发送，而 `delta` 先行到达——因此 UI 必须遵守：
 1. delta 内容在收到 `claims` 前**只能作为未验证临时内容**渲染（如浅色/斜体/「生成中」态），不得呈现为可信结论；
 2. 收到 `claims` 后按 `verify_status` 整体更新：verified → 正常展示 + 引用徽标；partial → 对应 unverified 断言逐条黄标（不得只用一个全局徽标）；unverified → 显著警示条；
