@@ -239,7 +239,13 @@ CHECK (
 1. **先 PG 后 Redis**：事务 T1 仅执行 `INSERT llm_reservations(state='reserved', quota_bucket, fingerprint)`，**不执行任何 Redis 操作**；UK 竞争确定**唯一胜者**。
 2. 败者（UK 冲突）→ 读取胜者行（`SELECT ...`，必要时等待/重试）→ 按「同 ID 再次提交」表处理；**败者从未触碰 Redis 计数**。
 3. 胜者提交 T1 后再执行：PG 侧额度判定（COUNT ≥ 上限 → 账本置 `failed`（未发出）+ 审计，**不占额**）→ 通过则执行 Redis `INCRBY +1`（缓存）。
-4. Redis 失败/不可用 → **fail-closed 拒绝调用**；账本行保持 `reserved`（`quota_bucket` 已记录），由对账任务按账本重建 Redis 计数（`reserved` 且未发出 → 退款/不计入消耗）。
+4. Redis 失败/不可用 → **fail-closed 拒绝调用**；账本行保持 `reserved`（`quota_bucket` 已记录），由对账任务按账本重建 Redis 计数。
+
+**Redis 重建 → 超时退款 → 再次对账（三阶段顺序，冻结）：**
+1. **重建**：Redis 计数 = `COUNT(OCCUPIED)`（**含 `reserved`**，不得用 CONSUMED，否则缓存低于真实占用导致超卖）；
+2. **超时退款**：`reserved` 且 `attempt_count=0` 且超过 10 分钟 → 满足 `REFUNDABLE` → **执行一次退款**（置 `failed`、回原 `quota_bucket`、写审计 `llm.reservation.refunded`）；
+3. **再次对账**：退款完成后**重新按 `OCCUPIED` 计算** Redis 计数，此时该行已移出 OCCUPIED。
+（退款与缓存重建是**两个独立操作**，不得合并表述为「退款/不计入消耗」。）
 5. 因 Redis 计数非权威，PG 与 Redis 之间的任何不一致都可由对账修正，**不产生不可恢复的额度错误**。
 
 **状态机与退款（冻结）：**

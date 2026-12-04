@@ -45,4 +45,4 @@
 | 10 | [../../ops/QUEUE_CONTRACTS_PHASE2.md](../../ops/QUEUE_CONTRACTS_PHASE2.md) | 诊断/建议队列、4 个 cron、资源并发上限、观测告警（一期队列契约零修改） | 草案 |
 | 11 | [../../ops/retention-and-site-delete-phase2.md](../../ops/retention-and-site-delete-phase2.md) | **9 表**保留期（账本归档→永久墓碑）、被引用版本豁免 TTL、站点删除时在途 run 与 Redis 键处置（一期保留策略零修改） | 草案 |
 
-**冻结进度：** 0/11 已评审。冻结判定标准见实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.11）「冻结声明条件」与「跨文档一致性检查清单」。
+**冻结进度：** 0/11 已评审。冻结判定标准见实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.12）「冻结声明条件」与「跨文档一致性检查清单」。

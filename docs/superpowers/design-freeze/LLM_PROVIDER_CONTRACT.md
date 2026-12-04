@@ -34,7 +34,7 @@ Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_
    a) 事务 T1：INSERT 账本行 {state='reserved', quota_bucket=预留时刻北京日, fingerprint}
       —— 依赖 UK 竞争确定唯一胜者；T1 内**不执行任何 Redis 操作**
    b) 败者（UK 冲突）→ 读胜者行（必要时等待/重试）→ 按同 ID 语义返回；**败者从未触碰 Redis 计数**
-   c) 胜者提交 T1 后：PG 侧额度判定（COUNT 当日已消耗账本行 ≥ 上限 → 账本置 failed(未发出)+审计，不占额）
+   c) 胜者提交 T1 后：PG 侧额度判定（**`COUNT(OCCUPIED)`** ≥ 上限 → 账本置 failed(未发出)+审计，不占额）
       → 通过则 Redis INCRBY quota:{site_id}:{purpose}:{quota_bucket} +1（**缓存**，非权威）
       → Redis 失败/不可用 → fail-closed 拒绝调用，账本行保持 reserved，由对账重建
 3. 写前提交：发出首个 Provider 请求**之前** UPDATE state='dispatched' 并**提交**（attempt_count+1）

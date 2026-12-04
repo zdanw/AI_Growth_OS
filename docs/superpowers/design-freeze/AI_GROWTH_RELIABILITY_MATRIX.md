@@ -45,7 +45,17 @@
 | C12 | 终态后同 ID 再次提交（failed/unknown/succeeded） | 返回原状态/原结果引用，**不重新占额、不重调 Provider**；业务重试须用新 ID | test_llm_provider.py |
 | C13 | 两并发请求同时预留同一新 ID（账本 UK 竞争） | **先 PG 后 Redis**：仅胜者执行额度判定与 Redis 计数；**败者从未触碰 Redis 计数**（无「败者已加一」） | test_llm_provider.py |
 | C14 | 账本行归档为墓碑后同 ID 再次提交 | 墓碑命中：返回原终态；`succeeded` 且 `result_ref` 不可用 → **409 `llm_result_expired`**；**永不成为新调用、不重新占额** | test_llm_provider.py |
-| C15 | **多个不同 logical ID 并发争抢额度最后一个名额** | 预留提交后执行 PG COUNT 判定（后提交者可见先提交者的 `reserved`）：**最终成功预留数 ≤ 当日上限**；超限者账本置 `failed`（未发出）、不占额、不发 Provider 请求；Redis 计数最终 = `COUNT(OCCUPIED)` | test_llm_provider.py |
+| C15 | **多个不同 logical ID 并发争抢额度最后一个名额** | 见下方「C15 执行条件与冻结预期」 | test_llm_provider.py |
+
+**C15 执行条件与冻结预期（必须真实并发，不得 mock/顺序模拟）：**
+1. 使用**真实 PostgreSQL 并发事务**（多连接/多线程同时 BEGIN），不得用 mock 或顺序调用模拟；
+2. 多个**不同** `logical_request_id` 同时争抢当日最后一个额度名额，且覆盖**事务提交与额度判定交错**的时序（部分请求先提交预留、部分后提交）；
+3. 冻结预期：
+   - 最终成功预留数 **≤ 当日上限**；
+   - 超限请求的账本行最终 `state='failed'` 且 **`attempt_count=0`**；
+   - 超限请求**没有任何 Provider 物理请求**（`llm_usage_events` 无对应行）；
+   - 最终 Redis 计数 **= `COUNT(OCCUPIED)`**（含仍为 `reserved` 的行）；
+   - 不出现「账本无记录但已发出请求」，也不出现「败者已增加 Redis 计数」。
 
 ## D. Chat
 

@@ -1,6 +1,6 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.11（2026-12-04）——v1.1–v1.10 采纳前九轮外部评审与记忆对照审计；v1.11 采纳第十一轮评审（**统一 OCCUPIED / CONSUMED / REFUNDABLE 三口径**、所有恢复对账以账本为权威、运维文档传播 47 场景与 C11–C15、README 9 表、**新增 C15 异 ID 争抢额度上限**），见文末「第十一轮评审采纳记录」。**当前状态：M0 未冻结（0/11 已评审），禁止启动 T1。**  
+> **Version:** v1.12（2026-12-04）——v1.1–v1.11 采纳前十轮外部评审与记忆对照审计；v1.12 为**收尾核验**（额度判定流程统一 `COUNT(OCCUPIED)`、Redis 重建/超时退款/再次对账三阶段顺序、站点删除对账权威改账本、清单与 ops 头部旧引用清理、C15 真实 PG 并发测试条件），见文末「第十二轮评审采纳记录」。**当前状态：M0 未冻结（0/11 已评审），禁止启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
@@ -387,7 +387,7 @@ docs/qa/manual-ai-checklist.md
 | 2 | 规则配置版本同站复合 FK：字典 §2 UK(site_id,id) ↔ §3/§4 复合 FK | DATA_DICTIONARY_PHASE2 内部 | ✅ 已统一 |
 | 3 | 幂等键作用域：字典 §5 复合唯一 ↔ Chat 契约 §4 ↔ OpenAPI §3 | 字典 ↔ Chat ↔ OpenAPI | ✅ 已统一 |
 | 4 | SSE 展示策略：Chat 契约 §4 ↔ OpenAPI §4 事件序 | Chat ↔ OpenAPI | ✅ 已统一 |
-| 5 | 场景计数：矩阵 ↔ README（初版 32，第七轮 C 组扩容后 **37**，以矩阵头部为准） | 矩阵 ↔ README | ✅ 已统一 |
+| 5 | 场景计数：矩阵 ↔ README ↔ ops 文档 —— **当前 47**（A7/B5/C15/D7/E5/F8，以矩阵头部为准；历史演进 32→37→40→44→46→47 见各轮采纳记录） | 矩阵 ↔ README ↔ ops | ✅ 已统一 |
 | 6 | 路径前缀 /api/sites/{site_id}：Spec §7 ↔ OpenAPI 头部 | Spec ↔ OpenAPI | ✅ 已统一 |
 | 7 | 爬取状态映射：规则 R1 ↔ 一期 crawl_urls 实际枚举 | AI_DIAGNOSIS_RULES ↔ 一期字典/代码 | ✅ 已映射 |
 | 8 | 文档名：Spec 头部 ↔ 计划 M0 表 ↔ README 索引 ↔ 实际文件名 | 全部 | ✅ 已统一 |
@@ -411,7 +411,7 @@ docs/qa/manual-ai-checklist.md
 | 32 | 并发线性化：**先 PG 后 Redis**（T1 仅 INSERT 账本，败者不触碰 Redis）；额度判定权威=**PG COUNT**，Redis 仅缓存 | 字典 §10 ↔ LLM §2.1 ↔ 计划 T1 ↔ 矩阵 C13 | ✅ 已统一 |
 | 33 | T3 迁移覆盖 **9 张表**（含账本与墓碑）及其触发器/UK/归档 DELETE 条件 | 计划 T3 ↔ 字典 ↔ DoD 33+9 | ✅ 已统一 |
 | 34 | Chat 单一权威映射字段：`chat_messages.logical_request_id`（**移除第二个 logical ID 字段**） | 字典 §5 ↔ Chat §4 ↔ LLM §2.1 | ✅ 已统一 |
-| 35 | 版本与计数引用：ops 三文档上游 = v1.10；矩阵计数 = 46（历史演进链显式标注） | 全部 | ✅ 已统一 |
+| 35 | 版本与计数引用：ops 三文档上游 = **v1.12**；矩阵计数 = **47**；表数 = **9**（历史演进链仅保留在各轮采纳记录中） | 全部 | ✅ 已统一 |
 | 27 | LLM 预留权威：账本 `llm_reservations`（UK/状态机/写前提交/quota_bucket/result_ref）↔ LLM 契约 §2.1 ↔ 队列对账 cron ↔ 保留期 | 字典 §10 ↔ LLM ↔ 队列 ↔ 保留 | ✅ 已统一 |
 | 28 | 审计事件命名统一为 `llm.egress_blocked`（LLM 契约 §4.1/§6 ↔ 字典 §9 ↔ 出站文档 §5 ↔ 矩阵 F5/F6/F8） | 四处一致 | ✅ 已统一 |
 | 29 | Chat 幂等映射：`client_request_id` → 持久化 `logical_request_id`（复用、并发占位、重试须新 ID） | Chat §4 ↔ 字典 §5 ↔ LLM §2.1 ↔ 矩阵 D7 | ✅ 已统一 |
@@ -419,7 +419,7 @@ docs/qa/manual-ai-checklist.md
 | 22 | 品牌词来源：`business_profiles.profile_json.brand_name`（一期无独立列），缺失时 R2 `blocked` | 规则 §1.2 ↔ 一期字典 | ✅ 已修正 |
 | 23 | 出站策略：DeepSeek 独立通道、base_url 仅环境变量、DNS 钉住、禁跨主机重定向 | `egress-firewall-phase2.md` ↔ LLM 契约 ↔ 矩阵 F5/F6 | ✅ 已统一 |
 | 24 | 队列与 cron：租约领取、退避/死信、4 个 cron、并发上限 | `QUEUE_CONTRACTS_PHASE2.md` ↔ 字典租约字段 ↔ 矩阵 A/C | ✅ 已统一 |
-| 25 | 保留与站点删除：7 表保留期、被引用版本豁免 TTL、Redis 键显式清理 | `retention-and-site-delete-phase2.md` ↔ 一期 site_delete/backup-retention ↔ 矩阵 F7 | ✅ 已统一 |
+| 25 | 保留与站点删除：**9 表**保留期（账本归档→永久墓碑）、被引用版本豁免 TTL、Redis 键显式清理 | `retention-and-site-delete-phase2.md` ↔ 一期 site_delete/backup-retention ↔ 矩阵 F7 | ✅ 已统一 |
 | 26 | 口径七项：时区（站点时区日）、生成内容语言、审计事件契约、资源并发上限、观测告警、端点限流、外发数据清单 | 规则/Chat/字典 §9/LLM §3·§4.1·§6/OpenAPI §6/队列契约 | ✅ 已统一 |
 
 > 未解决问题清单：**无未决 P0/P1**——历轮评审项与记忆对照审计项已全部关闭；最终冻结仍待人工评审（README 保持 0/11 已评审状态，文档修订完成不等于冻结通过，更不代表可开始 T1）。
@@ -501,6 +501,17 @@ docs/qa/manual-ai-checklist.md
 | **新增边界测试（异 ID 争抢额度）** | **采纳** | 仅有 C13（同 ID 竞争）→ 新增 **C15**：多个不同 logical ID 并发争抢最后一个名额，**成功预留数 ≤ 上限**，超限者账本置 `failed`（未发出）、不占额、不发请求 | 同 ID 竞态测试不能替代额度边界测试 |
 
 **范围影响：** 矩阵 46 → **47**（新增 C15）；无新增表、无架构变更。
+
+## 评审采纳记录（第十二轮 · 收尾核验，2026-12-04 → v1.12）
+
+| 评审项 | 判断 | 修改前 → 修改后 | 修改原因 |
+| --- | --- | --- | --- |
+| **1 额度判定流程旧表述** | **采纳** | 契约 §2.1 步骤 2c「COUNT 当日**已消耗**账本行」→ **`COUNT(OCCUPIED)`**（含 reserved） | 避免被误读为只统计 CONSUMED 而导致超卖 |
+| **2 Redis 重建/退款混写 + 站点删除旧权威** | **采纳** | 字典 §10「reserved 且未发出 → 退款/不计入消耗」→ **三阶段顺序**：①重建按 `OCCUPIED`（含 reserved）②超时 `REFUNDABLE` 执行一次退款（置 failed、回原桶）③**再次对账**后才移出 OCCUPIED；保留文档站点删除「对账以 usage 行为准」→ **账本权威**（usage 表不参与额度/退款判定） | 缓存重建与退款是两个独立操作；权威必须唯一 |
+| **3 旧引用清理** | **采纳** | 清单检查项 5（37）、25（7 表）、35（v1.10/46）与 ops 三文档头部 v1.10 → 统一 **47 场景 / 9 表 / v1.12**（历史演进链仅保留在各轮采纳记录中） | 冻结文档不得把历史数字标为「已统一」 |
+| **4 C15 测试条件** | **采纳** | 仅文字预期 → **真实 PostgreSQL 并发事务**（禁 mock/顺序模拟）+ 覆盖提交与判定交错；冻结预期：成功预留数 ≤ 上限、超限行 `failed` 且 `attempt_count=0`、无 Provider 物理请求、Redis 计数 = `COUNT(OCCUPIED)`、无「账本无记录但已发出」与「败者已加计数」 | 真正验证 PG 优先协议而非文字描述 |
+
+**范围影响：** 无新增表、无新增场景（仍 47）；本轮为跨文档一致性收尾，未扩展设计范围。
 
 ## 评审采纳记录（第五轮，2026-12-04 → v1.5）
 
