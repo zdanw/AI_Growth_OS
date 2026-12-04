@@ -1,6 +1,6 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.2（2026-12-04）——v1.1 采纳外部评审 7 项 P0 + P1；v1.2 采纳第二轮评审（Agent 状态机语义分离、证据不可变落库契约、LLM 失败计量口径、规则双版本管理），采纳记录见文末。**当前状态：M0 未完成（0/8），禁止启动 T1。**  
+> **Version:** v1.3（2026-12-04）——v1.1 采纳第一轮评审 7 P0 + P1；v1.2 采纳第二轮（状态机分离、落库契约、失败计量、双版本）；v1.3 采纳第三轮（快照 write-once、LLM 双 ID 计量、复合约束清单、矩阵冻结预期表），采纳记录见文末。**当前状态：M0 未完成（0/8），禁止启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
@@ -43,12 +43,13 @@
 
 | 表 | 层 | 说明 |
 | --- | --- | --- |
-| `llm_usage_events` | 治理 | 每次 LLM 调用：site、purpose（diagnosis/chat/suggestion）、model、prompt/completion/total tokens、cost、currency、**pricing_version**、**prompt_version**、request_id、duration_ms、status；append-only |
+| `llm_usage_events` | 治理 | 每次实际发往 Provider 的请求一行：site、purpose（diagnosis/chat/suggestion）、model、prompt/completion/total tokens、cost、currency、**pricing_version**、**prompt_version**、**`logical_request_id`（一次业务层调用）+ `provider_attempt_id`（一次物理请求）+ attempt_no**、duration_ms、status（ok/failed/unknown）；按 logical_request_id 聚合可得业务成功率，按行对账可得真实费用；append-only |
 | `diagnosis_rule_config_versions` | 诊断配置 | **不可变规则配置版本**：每规则阈值、启用开关、适用页面类型、品牌词过滤、统计窗口、config hash、创建人/时间；每次诊断 run 必须记录所用版本 |
 | `diagnosis_runs` | 诊断 | 一次诊断 run：状态机（queued/running/complete/failed）、**`evidence_snapshot_json`（不可变，含版本钉住清单；不可变性由数据库契约强制，见下）**、ruleset_version、**rule_config_version 双引用**（见双版本管理）、**任务可靠性字段**（lease_owner / lease_token / lease_until / attempt_count / max_attempts / next_attempt_at / last_error / payload_version / completed_at） |
 
 **证据快照不可变的数据库契约（M0 字典必须冻结，仅应用层承诺不构成强契约）：**
-- `evidence_snapshot_json` 写入后禁止 UPDATE：以触发器/约束实现「run 处于 queued/running 才允许更新该列，complete/failed 后任何 UPDATE 该列必须失败」。
+- **Write-once 语义：** 快照列只能从 NULL 写入一次；写入后**任何状态下**（含 queued/running）都不能修改或清空；终态后快照及其版本钉住清单一并冻结。触发器必须执行 write-once 规则（`OLD.value IS NULL AND NEW.value IS NOT NULL` 才放行），**不是**仅检查 run 当前状态。
+- 证据装配失败需重新装配时，**创建新 run**，不得覆盖已有快照。
 - findings 的证据引用必须能在对应 run 的快照中定位（服务层校验 + 定位失败即写入失败）。
 - 历史报告只读冻结证据，禁止以当前 GSC/GA4/crawl/URL 关系数据重算替代。
 - 快照引用的全部版本必须真实存在且可恢复（版本钉住清单中的每个 version 引用必须有对应存量行；字典以 FK 或启动校验保证「只存版本号却无法恢复内容」不成立）。
@@ -57,6 +58,8 @@
 | `agent_tasks` | 编排 | 建议任务：来源 finding（**同 site 复合 FK，数据库层阻断跨站引用**）、类型枚举。**生成状态与人工任务状态严格二分**：<br>① `generation_status`（LLM 建议生成过程）：`pending / running / succeeded / failed`——生成失败仅置此字段，**不进入人工任务终态**；<br>② 任务状态机 `proposed → approved → completed / dismissed / blocked`（`completed`=人工完成确认；`blocked`=已批准但暂无法推进的人工处理状态；reopen 合法迁移在 M0 冻结），审批人/审批时间/拒绝原因、审计引用；<br>**同 finding 同类型仅一条有效未完成建议（部分唯一索引）**。统计口径因此可分：建议生成成功率 / 任务完成率 / 人工执行情况互不混淆 |
 
 **规则双版本管理（M0 必须冻结）：** `ruleset_version`（**规则代码语义版本**，随规则引擎代码发布演进）与 `diagnosis_rule_config_version`（**站点可配置阈值版本**，阈值/启用开关/品牌词过滤/窗口）二者独立演进、诊断 run 同时记录两者；规则代码升级不改变历史 run 的语义解释（历史报告按其记录的 ruleset_version 语义呈现）；配置变更需显式发布生效（不静默覆盖，配置版本不可修改只能新增）；禁用规则后旧 open findings 的处置策略（保留并标注 rule_disabled）在 `AI_DIAGNOSIS_RULES.md` 冻结。
+
+**状态组合合法性（M0 必须冻结）：** `generation_status` 与人工任务状态存在依赖关系——**人工任务仅在 generation_status=succeeded 后才可存在并进入 proposed；approved 及之后的任何状态要求 generation_status=succeeded**；非法组合（如生成失败却有 approved 任务）由数据库 CHECK/触发器阻断，不能仅靠 API 层。
 
 **Evidence Snapshot 版本钉住清单（写入 `evidence_snapshot_json`，缺一不可）：** `site_id`、`page_value_snapshot_id`、`input_manifest`、`input_fingerprint`、GSC coverage generation、GA4 coverage generation、crawl 数据版本/指纹、`config_version`、`identity_rules_version`、`normalization_algorithm_version`、`url_relation_version`、`calculation_version`、`diagnosis_rule_config_version`、`ruleset_version`、诊断时间与数据截止日期。
 
@@ -102,10 +105,10 @@ docs/qa/manual-ai-checklist.md
 | `AI_DIAGNOSIS_RULES.md` | R1/R2/R3 全部规则按 15 字段规格逐条定义（含公式、阈值默认值、**minimum_sample、data_quality_gate、finding_identity、limitations**）；**ruleset_version 与 rule_config_version 双版本定义**（代码语义版本 vs 站点阈值版本、配置显式发布生效、版本不可覆盖修改、禁用规则后旧 open findings 处置策略）；R1 必须区分五种爬取状态（未爬取/任务失败/页面不可达/robots 禁止/SSRF 拦截），不得混为一谈；R2 必须含**品牌词过滤**（取自 business_profiles 品牌名+配置）、**自身历史 CTR 基线**（禁止行业均值）、query→URL 归并口径、最低展示量；R3 内容薄弱必须结合字数+标题结构+页面类型+自身页面群体表现，内链入度按 `url_relation_versions` 钉版本计算；LPV partial 数据不参与判断 |
 | `CHAT_CONTEXT_CONTRACT.md` | 上下文装配清单与 token 预算、**支持的问题类型与数据范围**（明确 Chat 不是任意 SQL 查询工具）、**claims JSON Schema**、SSE 事件协议（事件类型/持久化/断连恢复/错误/结束）、反编造约束、**Prompt Injection 防护**（crawl 页面内容只作不可信数据，不得成为系统指令） |
 | `AGENT_TASK_CONTRACT.md` | 任务类型枚举、**完整状态机迁移表（含 reopen 合法路径）**、`completed`=人工完成确认语义、审批/拒绝原因/完成确认审计字段、「禁止自动执行」边界（产品描述不得暗示自主执行能力）、批量审批逐条留痕 |
-| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（维度/共享策略/重置时区/超时计费/重试占用）**、**原子预留+结算**、Redis 故障 fail-closed、**失败用量计量口径：未真正发出 Provider 请求的失败不计费不写用量行；Provider 已收到请求但客户端超时/连接中断时按「结果未知」写用量行（status=unknown）并消耗预留额度；429/5xx 重试沿用同一预留不重复预留；Redis 预留额度与 PostgreSQL `llm_usage_events` 终态记录的对账规则**、密钥管理（复用 `token_crypto` 加密）、`pricing_version` 成本追溯、失败降级 |
-| `DATA_DICTIONARY.md` 增量 | **7 张新表**字段级完整定义：字段名/类型/NULL/默认值/枚举、主键/UK/部分唯一索引、**复合 FK（findings→runs→site、agent_tasks→finding 同站数据库级阻断跨站引用）**、ON DELETE、**状态字段合法值与迁移约束**、JSON 字段结构与版本号、**证据快照不可变的数据库契约（触发器/约束方案）**、并发更新约束（租约条件 UPDATE 的 WHERE 谓词） |
+| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（维度/共享策略/重置时区）**、**计量与对账：`logical_request_id`（业务层一次调用）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；额度预留按本次调用的最大可能消耗预估，重试（429/5xx/超时）沿用同一 logical_request_id 的预留不重复预留；首次 unknown 后重试成功时 unknown 行按 status=unknown 保留（费用按 Provider 实际返回或标记待对账），成功行正常结算；结算后发现预留不足允许超限但记录 overrun 供对账**；未真正发出 Provider 请求的失败不写用量行不消耗额度；Redis 故障 fail-closed（丢失预留记录一律拒绝调用）；密钥管理（复用 `token_crypto` 加密）、`pricing_version` 成本追溯、失败降级 |
+| `DATA_DICTIONARY.md` 增量 | **7 张新表**字段级完整定义：字段名/类型/NULL/默认值/枚举、主键/UK/部分唯一索引、**复合 FK 与复合唯一：findings 以 (site_id, run_id) 复合 FK+唯一、agent_tasks 以 (site_id, finding_id) 复合 FK 数据库级阻断跨站引用**、`chat_messages` 消息顺序（session 内单调 seq 唯一）与请求幂等键（client_request_id UK）、`diagnosis_rule_config_versions` 站点内版本唯一+不可覆盖（INSERT-only）+当前发布版本指针、ON DELETE、**状态字段合法值与迁移约束**、**generation_status × 任务状态合法组合的 CHECK/触发器**、JSON 字段结构与版本号、**证据快照 write-once 触发器**、并发更新约束（租约条件 UPDATE 的 WHERE 谓词） |
 | `openapi-frozen.md` 增量 | 全部新端点契约（请求/响应/错误码/SSE 事件） |
-| `AI_GROWTH_RELIABILITY_MATRIX.md` | 任务崩溃恢复、双 worker 并发领取、重复执行幂等、证据失效、Chat 引用错误、审批竞态、Redis 故障、限额超限等测试场景与预期结果（**场景在 M0 冻结，实现阶段只补夹具**） |
+| `AI_GROWTH_RELIABILITY_MATRIX.md` | 每个异常场景必须**冻结预期结果**（实现验收直接对照，不得在 T16 才决定故障行为）。必覆盖场景及其冻结预期：双 worker 领取同一 run → 仅一个获得有效 lease；租约过期旧 worker 恢复 → 旧 worker 写入被 fencing 拒绝；PG 提交成功但 Redis 入队失败 → 任务可恢复不丢失；Redis 丢失额度预留 → fail-closed 拒绝无额度调用；两人同时审批同一任务 → 仅一个合法状态迁移；Chat 引用他站证据 → 服务端拒绝或标记不可信；历史证据版本无法恢复 → 历史报告明确失败，不得以当前数据代替；建议生成失败重试 → 不产生重复任务或错误终态；LLM 超时但 Provider 已收到 → 按 unknown 计量可对账；另有任务崩溃恢复、重复入队幂等、证据失效、审批竞态、限额超限等场景 |
 
 **冻结声明条件：**
 1. 8 份文档全部真实存在并提交到 `SEO_Growth` 分支。
@@ -121,6 +124,7 @@ docs/qa/manual-ai-checklist.md
 ### Task 0: 二期设计冻结包
 
 **目标：** 产出并评审上表 8 份文档；确认一期冻结包零改动。  
+**建议撰写顺序（依赖根优先）：** ① 主 Spec（模块职责/数据流/边界）→ ② `AI_DIAGNOSIS_RULES.md`（R1–R3 可执行规格）→ ③ Agent / Chat / LLM 三份独立契约 → ④ 字典 7 表增量 → ⑤ OpenAPI 增量 → ⑥ 可靠性矩阵 → ⑦ README 二期索引 + 逐份交叉评审 → 冻结。  
 **不做：** 任何代码。
 
 - [ ] 撰写 8 份文档 → 人工评审 → 合入 `docs/superpowers/design-freeze/`（spec 落 `specs/`）并同步实现期副本
@@ -343,6 +347,16 @@ docs/qa/manual-ai-checklist.md
 | P0-5 可靠性矩阵未形成 | **属实，属 T0 交付**；评审列举的 9 类场景并入 `AI_GROWTH_RELIABILITY_MATRIX.md` 必覆盖清单 | M0 可靠性矩阵行 |
 | 细节 1：LLM 失败用量计量口径 | **采纳**：未发出请求不计费不记录；已到达 Provider 的超时/中断按 status=unknown 记录并消耗预留；重试不重复预留；Redis 预留与 PG 终态对账规则 | M0 `LLM_PROVIDER_CONTRACT.md` 行 |
 | 细节 2：ruleset_version 与 rule_config_version 混淆 | **采纳**：双版本独立演进、run 同时记录、配置显式发布生效且不可覆盖、禁用规则后旧 findings 处置策略 | 数据模型「规则双版本管理」、M0 `AI_DIAGNOSIS_RULES.md` 行 |
+
+## 评审采纳记录（第三轮，2026-12-04 → v1.3）
+
+| 评审项 | 判断 | 采纳位置 |
+| --- | --- | --- |
+| P0-1 快照 write-once 规则矛盾（「queued/running 可更新」vs「写入后禁止 UPDATE」） | **采纳**：统一为 write-once——仅允许从 NULL 写入一次，任何状态不得修改/清空；重装证据=新建 run；触发器按 `OLD IS NULL` 判定而非状态检查 | 数据模型「证据快照不可变的数据库契约」、M0 字典行 |
+| P0-2 LLM 计量缺 logical/physical 请求区分 | **采纳**：`logical_request_id` + `provider_attempt_id` 双 ID，每次物理请求一行；预留按最大可能消耗；unknown 与重试结算细则；预留不足允许超限但记 overrun；Redis 丢预留 fail-closed | 数据模型 `llm_usage_events` 行、M0 `LLM_PROVIDER_CONTRACT.md` 行 |
+| P0-3 七表复合约束清单 | **采纳**：findings (site_id, run_id) 复合唯一+FK、agent_tasks (site_id, finding_id) 复合 FK、chat_messages seq 唯一+client_request_id 幂等键、规则配置版本 INSERT-only+发布指针、**generation_status × 任务状态合法组合 CHECK/触发器** | M0 `DATA_DICTIONARY.md` 增量行、数据模型「状态组合合法性」 |
+| P0-4 矩阵须冻结每个场景的预期结果 | **采纳**：评审 9 场景连同预期结果逐条写入矩阵交付要求；T16 仅执行冻结场景 | M0 `AI_GROWTH_RELIABILITY_MATRIX.md` 行 |
+| 建议的 T0 撰写顺序 | **采纳**：Spec → 规则字典 → 三契约 → 字典增量 → OpenAPI → 矩阵 → README 索引+交叉评审 | T0 任务说明 |
 
 ## 与一期遗留项的关系
 
