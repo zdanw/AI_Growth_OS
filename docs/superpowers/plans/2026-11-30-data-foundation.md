@@ -99,7 +99,7 @@
 
 - Crawl 成功抓取（非 fake-IP 网络下重跑；禁止放宽 SSRF）。
 - bebcare 重新 OAuth（人工浏览器操作）。
-- 二期：AI Chat / Agent / SEO 诊断建议（不在第一阶段范围）。
+- 二期：AI Chat / Agent / SEO 诊断建议（不在第一阶段范围；计划见 `2026-12-04-phase2-ai-growth-engine.md`）。
 
 ## M0 — 设计冻结包（实现前强制）
 
