@@ -41,7 +41,8 @@
 
 | 维度 | 冻结值 |
 | --- | --- |
-| 计数维度 | 调用**次数**（每次 logical_request 计 1） |
+| 计数维度 | 调用**次数**（每次 logical_request 计 1）——**唯一强制限额维度** |
+| Token / 成本 | **不设强制限额**，作为监控与对账指标（`llm_usage_events` 聚合 + `pricing_version`）；若未来需要 Token/成本上限，须回 M0 补预留/结算/超限策略 |
 | 用途共享 | diagnosis / chat / suggestion **独立计数** |
 | 默认额度 | diagnosis 5 / chat 50 / suggestion 20（次/站点/日，可配置） |
 | 重置时区 | Asia/Shanghai，自然日 00:00 重置 |

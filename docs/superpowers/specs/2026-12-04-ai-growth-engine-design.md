@@ -4,7 +4,7 @@
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
 **范围：** 子项目 B — AI Growth Engine（SEO 诊断 + AI Chat + Agent 建议编排）  
 **上游依据：** 实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.3）；一期冻结包 `design-freeze/`（v1.0，已冻结，本文不得修改其语义）  
-**配套冻结文档（M0 一并评审）：** `AI_DIAGNOSIS_RULES.md` · `CHAT_CONTEXT_CONTRACT.md` · `AGENT_TASK_CONTRACT.md` · `LLM_PROVIDER_CONTRACT.md` · `DATA_DICTIONARY.md` 增量 · `openapi-frozen.md` 增量 · `AI_GROWTH_RELIABILITY_MATRIX.md`  
+**配套冻结文档（M0 一并评审）：** `AI_DIAGNOSIS_RULES.md` · `CHAT_CONTEXT_CONTRACT.md` · `AGENT_TASK_CONTRACT.md` · `LLM_PROVIDER_CONTRACT.md` · `DATA_DICTIONARY_PHASE2.md` · `OPENAPI_PHASE2.md` · `AI_GROWTH_RELIABILITY_MATRIX.md`  
 **修订说明：**  
 - v0.1：首版。按 v1.3 计划确立产品范围、模块职责三分、核心数据流、业务规则与验收边界。
 
@@ -141,7 +141,7 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 | 6 | 分级数据门禁：head stale 仅阻断 LPV 依赖路径；GSC 规则按 coverage、crawl 规则按有效性判断；不满足者输出 `blocked/insufficient_data` | `AI_DIAGNOSIS_RULES.md` |
 | 7 | 反编造：claims 必须可由冻结证据复算；未通过 → `unverified`；「数据不足」为受支持回答格式 | `CHAT_CONTEXT_CONTRACT.md` |
 | 8 | 状态机：生成/任务二分 + 组合合法性数据库强制；reopen/block 合法迁移在 M0 冻结 | `AGENT_TASK_CONTRACT.md` + 字典增量 |
-| 9 | 成本治理：logical/provider_attempt 双 ID；预留按最大可能消耗、重试不重复预留；unknown 行保留待对账；超限记 overrun；Redis 丢预留 fail-closed | `LLM_PROVIDER_CONTRACT.md` |
+| 9 | 成本治理：限额维度冻结为**调用次数**（Token/成本为监控对账指标，不设强制限额）；logical/provider_attempt 双 ID；预留按最大可能消耗、重试不重复预留；unknown 行保留待对账；超限记 overrun；Redis 丢预留 fail-closed | `LLM_PROVIDER_CONTRACT.md` |
 | 10 | 限额默认值（可配置，最终以 `LLM_PROVIDER_CONTRACT.md` 冻结为准）：diagnosis 5 runs/site/日、chat 50 messages/site/日、suggestion 20/site/日，按北京时间重置，三用途独立计数 | `LLM_PROVIDER_CONTRACT.md` |
 | 11 | 安全：crawl 内容不可信注入；跨站引用数据库级阻断（复合 FK）；沿用一期 SafeHttp/egress 语义 | `CHAT_CONTEXT_CONTRACT.md` + 字典增量 |
 | 12 | LLM 降级：DeepSeek 故障仅影响建议生成与 Chat；诊断规则照常出报告；全部降级写审计 | `LLM_PROVIDER_CONTRACT.md` |
@@ -152,7 +152,7 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 
 关键复合约束：findings `(site_id, run_id)` 复合唯一+FK；agent_tasks `(site_id, finding_id)` 复合 FK——跨站引用在数据库层即不成立。**一期既有表零修改。**
 
-## 7. API 概览（权威见 openapi-frozen 增量）
+## 7. API 概览（权威见 `OPENAPI_PHASE2.md`；完整路径前缀 `/api/sites/{site_id}`，与 OpenAPI 一致）
 
 | 组 | 端点（前缀 `/sites/{site_id}`） |
 | --- | --- |

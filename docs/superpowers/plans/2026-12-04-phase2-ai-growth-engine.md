@@ -1,6 +1,6 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.3（2026-12-04）——v1.1 采纳第一轮评审 7 P0 + P1；v1.2 采纳第二轮（状态机分离、落库契约、失败计量、双版本）；v1.3 采纳第三轮（快照 write-once、LLM 双 ID 计量、复合约束清单、矩阵冻结预期表），采纳记录见文末。**当前状态：M0 未完成（0/8），禁止启动 T1。**  
+> **Version:** v1.4（2026-12-04）——v1.1–v1.3 采纳前三轮评审；v1.4 采纳第四轮评审（LLM 限额维度决策、规则配置同站复合 FK、幂等键作用域、SSE 未验证内容展示策略、场景计数/路径/枚举映射/文档名统一），见文末「第四轮评审采纳记录」。**当前状态：M0 未冻结（0/8 已评审），禁止启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
@@ -36,7 +36,7 @@
 6. **分级数据门禁（非一刀切阻断）：** 使用 LPV 的规则必须满足 `site_value_head` fresh；仅用 GSC 的规则按 GSC coverage 判断；仅用 crawl 的规则按 crawl 数据有效性判断；不满足数据条件的规则输出 `blocked` / `insufficient_data` 状态，**不因单一数据源 stale 阻断全部诊断**；Chat 查询 LPV 数据时必须通过 LPV freshness 检查。
 7. **AI 是研究/执行工具，不是第一手经验替代者：** 建议模板要求「证据字段必填 + 用户补充真实经验字段」。
 8. **反编造（结构化）：** Chat 模型先输出结构化 claims JSON（断言+数值+evidence_refs）再渲染 answer；服务端逐条校验（引用存在/归属本站/归属当前快照/数值可由证据复算/币种一致/数据完整/证据未失效），校验通过才作为可信回答展示。
-9. **成本治理口径明确：** 限额维度（调用次数/Token/成本）、额度共享策略、重置时区、超时计费、重试占用、Redis 故障 **fail-closed**（拒绝调用而非放行）、`pricing_version` 保证价格变更后历史成本可追溯；额度采用原子预留、调用后结算。
+9. **成本治理口径明确：** 限额维度冻结为**调用次数**（第四轮评审决策：Token/成本为监控对账指标，不设强制限额；如需上限须回 M0 补预留/结算/超限策略）；额度共享策略、重置时区、超时计费、重试占用、Redis 故障 **fail-closed**（拒绝调用而非放行）、`pricing_version` 保证价格变更后历史成本可追溯；额度采用原子预留、调用后结算。
 10. **LLM 失败降级：** DeepSeek 超时/限流/宕机时，诊断规则部分照常出报告（规则不依赖 LLM），仅「建议生成/Chat」降级为不可用，并写审计；**诊断完成不依赖建议生成成功，Manager 编排独立异步触发。**
 
 ## 二期新增数据模型（**7 张**；仅分层摘要；权威字段级定义以 M0 冻结字典增量为准）
@@ -108,8 +108,8 @@ docs/qa/manual-ai-checklist.md
 | `CHAT_CONTEXT_CONTRACT.md` | 上下文装配清单与 token 预算、**支持的问题类型与数据范围**（明确 Chat 不是任意 SQL 查询工具）、**claims JSON Schema**、SSE 事件协议（事件类型/持久化/断连恢复/错误/结束）、反编造约束、**Prompt Injection 防护**（crawl 页面内容只作不可信数据，不得成为系统指令） |
 | `AGENT_TASK_CONTRACT.md` | 任务类型枚举、**完整状态机迁移表（含 reopen 合法路径）**、`completed`=人工完成确认语义、审批/拒绝原因/完成确认审计字段、「禁止自动执行」边界（产品描述不得暗示自主执行能力）、批量审批逐条留痕 |
 | `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（维度/共享策略/重置时区）**、**计量与对账：`logical_request_id`（业务层一次调用）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；额度预留按本次调用的最大可能消耗预估，重试（429/5xx/超时）沿用同一 logical_request_id 的预留不重复预留；首次 unknown 后重试成功时 unknown 行按 status=unknown 保留（费用按 Provider 实际返回或标记待对账），成功行正常结算；结算后发现预留不足允许超限但记录 overrun 供对账**；未真正发出 Provider 请求的失败不写用量行不消耗额度；Redis 故障 fail-closed（丢失预留记录一律拒绝调用）；密钥管理（复用 `token_crypto` 加密）、`pricing_version` 成本追溯、失败降级 |
-| `DATA_DICTIONARY.md` 增量 | **7 张新表**字段级完整定义：字段名/类型/NULL/默认值/枚举、主键/UK/部分唯一索引、**复合 FK 与复合唯一：findings 以 (site_id, run_id) 复合 FK+唯一、agent_tasks 以 (site_id, finding_id) 复合 FK 数据库级阻断跨站引用**、`chat_messages` 消息顺序（session 内单调 seq 唯一）与请求幂等键（client_request_id UK）、`diagnosis_rule_config_versions` 站点内版本唯一+不可覆盖（INSERT-only）+当前发布版本指针、ON DELETE、**状态字段合法值与迁移约束**、**generation_status × 任务状态合法组合的 CHECK/触发器**、JSON 字段结构与版本号、**证据快照 write-once 触发器**、并发更新约束（租约条件 UPDATE 的 WHERE 谓词） |
-| `openapi-frozen.md` 增量 | 全部新端点契约（请求/响应/错误码/SSE 事件） |
+| `DATA_DICTIONARY_PHASE2.md` | **7 张新表**字段级完整定义（一期字典零修改）：字段/类型/NULL/枚举、UK/部分唯一索引、**同站复合 FK（findings→runs、agent_tasks→findings、runs/findings→rule_config、superseded_by_run_id 全部同站）**、chat_messages seq 唯一 + **幂等键 (site_id, session_id, client_request_id) 复合唯一**、规则配置版本 INSERT-only+发布指针、状态迁移约束、**generation_status × 任务状态组合 CHECK**、**证据快照 write-once 触发器**、租约并发谓词 |
+| `OPENAPI_PHASE2.md` | 全部新端点契约（请求/响应/错误码/SSE 事件；路径前缀 `/api/sites/{site_id}`；一期契约零修改） |
 | `AI_GROWTH_RELIABILITY_MATRIX.md` | 每个异常场景必须**冻结预期结果**（实现验收直接对照，不得在 T16 才决定故障行为）。必覆盖场景及其冻结预期：双 worker 领取同一 run → 仅一个获得有效 lease；租约过期旧 worker 恢复 → 旧 worker 写入被 fencing 拒绝；PG 提交成功但 Redis 入队失败 → 任务可恢复不丢失；Redis 丢失额度预留 → fail-closed 拒绝无额度调用；两人同时审批同一任务 → 仅一个合法状态迁移；Chat 引用他站证据 → 服务端拒绝或标记不可信；历史证据版本无法恢复 → 历史报告明确失败，不得以当前数据代替；建议生成失败重试 → 不产生重复任务或错误终态；LLM 超时但 Provider 已收到 → 按 unknown 计量可对账；另有任务崩溃恢复、重复入队幂等、证据失效、审批竞态、限额超限等场景 |
 
 **冻结声明条件：**
@@ -359,6 +359,36 @@ docs/qa/manual-ai-checklist.md
 | P0-3 七表复合约束清单 | **采纳**：findings (site_id, run_id) 复合唯一+FK、agent_tasks (site_id, finding_id) 复合 FK、chat_messages seq 唯一+client_request_id 幂等键、规则配置版本 INSERT-only+发布指针、**generation_status × 任务状态合法组合 CHECK/触发器** | M0 `DATA_DICTIONARY.md` 增量行、数据模型「状态组合合法性」 |
 | P0-4 矩阵须冻结每个场景的预期结果 | **采纳**：评审 9 场景连同预期结果逐条写入矩阵交付要求；T16 仅执行冻结场景 | M0 `AI_GROWTH_RELIABILITY_MATRIX.md` 行 |
 | 建议的 T0 撰写顺序 | **采纳**：Spec → 规则字典 → 三契约 → 字典增量 → OpenAPI → 矩阵 → README 索引+交叉评审 | T0 任务说明 |
+
+## 评审采纳记录（第四轮，2026-12-04 → v1.4）
+
+| 评审项 | 判断 | 修改前 → 修改后 | 修改原因 |
+| --- | --- | --- | --- |
+| P0-1 LLM 限额口径不统一 | **采纳（决策：仅调用次数限额）** | 计划要求明确维度但契约未答 → 限额维度冻结为调用次数；Token/成本为监控对账指标，如需上限回 M0 | 计划与契约治理口径一致 |
+| P0-2 规则配置同站复合 FK | **采纳** | runs.config_version_id / findings.rule_config_version_id 为普通 FK → 加 `diagnosis_rule_config_versions` UK (site_id,id) 并改复合 FK；superseded_by_run_id 同样改复合 FK | 数据库层阻断跨站引用 |
+| P0-3 client_request_id 幂等作用域 | **采纳** | 全局 UK → 复合唯一 (site_id, session_id, client_request_id) | 多会话/多站点隔离与重试安全 |
+| P0-4 SSE 未验证内容展示策略 | **采纳** | 仅事件顺序 → 增加 UI 展示策略：delta 校验前为未验证临时内容，按 verified/partial/unverified 逐条更新，失败清结论展示 | 校验前不得呈现可信结论 |
+| P1-1 场景计数不一致 | **采纳** | README 30 → 统一 32（以矩阵逐项 A7/B5/C5/D6/E5/F4 为准），矩阵头部标注总数 | 避免覆盖率统计错误 |
+| P1-2 API 路径前缀 | **采纳** | Spec `/sites/{site_id}` → 统一 `/api/sites/{site_id}`（与 OpenAPI 一致） | 前后端路径唯一来源 |
+| P1-3 爬虫状态枚举映射 | **采纳** | 五状态为自造语义 → 增加映射表（一期 status ∈ {skipped,failed,fetched} + error 细分），并诚实声明一期无法区分「任务失败 vs 页面不可达」 | 不另造状态语义 |
+| P1-4 文档名与交叉引用 | **采纳** | Spec/计划中「DATA_DICTIONARY.md 增量 / openapi-frozen.md 增量」→ 统一为 `DATA_DICTIONARY_PHASE2.md` / `OPENAPI_PHASE2.md` | 消除引用歧义 |
+
+## 跨文档一致性检查清单（M0 冻结前逐项核对）
+
+| # | 检查项 | 涉及文档 | 状态 |
+| --- | --- | --- | --- |
+| 1 | LLM 限额维度：计划原则 9 = Provider 契约 §3（仅次数） | 计划 ↔ LLM_PROVIDER_CONTRACT | ✅ 已统一 |
+| 2 | 规则配置版本同站复合 FK：字典 §2 UK(site_id,id) ↔ §3/§4 复合 FK | DATA_DICTIONARY_PHASE2 内部 | ✅ 已统一 |
+| 3 | 幂等键作用域：字典 §5 复合唯一 ↔ Chat 契约 §4 ↔ OpenAPI §3 | 字典 ↔ Chat ↔ OpenAPI | ✅ 已统一 |
+| 4 | SSE 展示策略：Chat 契约 §4 ↔ OpenAPI §4 事件序 | Chat ↔ OpenAPI | ✅ 已统一 |
+| 5 | 场景计数 32：矩阵 ↔ README | 矩阵 ↔ README | ✅ 已统一 |
+| 6 | 路径前缀 /api/sites/{site_id}：Spec §7 ↔ OpenAPI 头部 | Spec ↔ OpenAPI | ✅ 已统一 |
+| 7 | 爬取状态映射：规则 R1 ↔ 一期 crawl_urls 实际枚举 | AI_DIAGNOSIS_RULES ↔ 一期字典/代码 | ✅ 已映射 |
+| 8 | 文档名：Spec 头部 ↔ 计划 M0 表 ↔ README 索引 ↔ 实际文件名 | 全部 | ✅ 已统一 |
+| 9 | 状态机迁移表：Agent 契约 §4 ↔ OpenAPI §2 端点集 | Agent ↔ OpenAPI | ✅ 已核对 |
+| 10 | 快照 write-once：主 Spec §4.1 ↔ 字典 §8 触发器 ↔ 矩阵 B1 | Spec ↔ 字典 ↔ 矩阵 | ✅ 已核对 |
+
+> 未解决问题清单：**无未决 P0/P1**——第 1–9 项已全部关闭；最终冻结仍待人工评审（README 保持 0/8 已评审状态，本任务完成不等于冻结通过，更不代表可开始 T1）。
 
 ## 与一期遗留项的关系
 

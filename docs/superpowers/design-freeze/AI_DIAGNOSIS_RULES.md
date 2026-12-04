@@ -103,7 +103,18 @@
 | evidence_schema | `{crawl_url_id, final_status, fail_reason, attempted_at}` |
 | finding_identity | site + R1-TECH-001 + page(url_identity_id) |
 | suggestion_template | 「页面 {url} 最近抓取失败（{fail_reason}）：请人工确认页面可达性、robots 规则与服务器日志；记录排查结论到经验字段。」 |
-| limitations | **爬取状态五分不得混淆**：`failed_fetch`（任务/网络失败）≠ `robots_blocked`（被 robots 禁止）≠ `ssrf_blocked`（安全拦截）≠ `unreachable`（页面确实不可达）≠ `not_crawled`（从未爬取）。仅 `unreachable` 可表述为「页面可能不可达」；其余为抓取侧风险信号 |
+| limitations | **爬取状态五分不得混淆，且必须映射到一期真实枚举（见下表），禁止另造状态语义**：`failed_fetch`（任务/网络失败）≠ `robots_blocked`（被 robots 禁止）≠ `ssrf_blocked`（安全拦截）≠ `unreachable`（页面确实不可达）≠ `not_crawled`（从未爬取）。一期 `crawl_urls.status ∈ {skipped, failed, fetched}`（error 字段细分原因），**无法区分「任务失败」与「页面不可达」**——两者统一映射为 `crawl_task_failed` 风险信号并在 limitations 声明；仅 robots/ssrf/skipped 可精确分类 |
+
+**R1 五状态 → 一期枚举映射表（权威）：**
+
+| 规则状态 | 一期 `crawl_urls` 判定 |
+| --- | --- |
+| `not_crawled` | 无行（由 R1-TECH-002 处理） |
+| `crawl_task_failed`（含页面不可达，一期无法二分） | `status='failed'` AND `error != 'ssrf_blocked'` |
+| `robots_blocked` | `status='skipped'` AND `error='robots'` |
+| `ssrf_blocked` | `status='failed'` AND `error='ssrf_blocked'` |
+| `skipped_other`（off_host / unsupported_scheme / infinite_param_trap） | `status='skipped'` AND `error IN (...)` |
+| `fetched_ok` | `status='fetched'` | |
 
 ### R1-TECH-002 money_page_never_crawled
 

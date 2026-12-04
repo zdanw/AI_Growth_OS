@@ -46,7 +46,7 @@ INSERT-only：触发器禁止 UPDATE/DELETE；状态仅允许 draft→published 
 | created_by | uuid | yes | null | FK users SET NULL |
 | created_at / published_at | timestamptz | no / yes | now() / null | |
 
-**UK:** (site_id, version)；**部分唯一索引:** (site_id) WHERE status='published'（每站点至多一个发布版本）。
+**UK:** (site_id, version)；**部分唯一索引:** (site_id) WHERE status='published'（每站点至多一个发布版本）；**UK (site_id, id)**（支撑 runs/findings 的同站复合 FK）。
 
 ## 3. `diagnosis_runs`
 
@@ -60,7 +60,7 @@ INSERT-only：触发器禁止 UPDATE/DELETE；状态仅允许 draft→published 
 | evidence_snapshot_json | jsonb | yes | null | **write-once（触发器见 §8）** |
 | input_fingerprint | text | yes | null | 快照指纹 |
 | page_value_snapshot_id | uuid | yes | null | FK page_value_snapshots SET NULL |
-| config_version_id | uuid | no | | FK diagnosis_rule_config_versions RESTRICT |
+| config_version_id | uuid | no | | **复合 FK (site_id, config_version_id) → diagnosis_rule_config_versions(site_id, id) RESTRICT**（同站归属数据库级保证） |
 | ruleset_version | text | no | | 代码语义版本 |
 | payload_version | int | no | 1 | 快照 schema 版本 |
 | lease_owner | text | yes | null | worker 标识 |
@@ -89,10 +89,10 @@ INSERT-only：触发器禁止 UPDATE/DELETE；状态仅允许 draft→published 
 | evidence | jsonb | no | | 快照内定位引用（含数值与统计区间） |
 | status | text | no | 'open' | CHECK in (open, acknowledged, dismissed, blocked, insufficient_data, superseded) |
 | blocked_reason | text | yes | null | blocked 时必填（CHECK） |
-| rule_config_version_id | uuid | no | | FK diagnosis_rule_config_versions RESTRICT |
+| rule_config_version_id | uuid | no | | **复合 FK (site_id, rule_config_version_id) → diagnosis_rule_config_versions(site_id, id) RESTRICT**（同站归属） |
 | ruleset_version | text | no | | |
 | rule_disabled | bool | no | false | 规则禁用后历史项标注 |
-| superseded_by_run_id | uuid | yes | null | FK diagnosis_runs SET NULL |
+| superseded_by_run_id | uuid | yes | null | **复合 FK (site_id, superseded_by_run_id) → diagnosis_runs(site_id, id) SET NULL**（同站归属） |
 | created_at | timestamptz | no | now() | |
 
 **UK:** (run_id, finding_identity_hash)。**Idx:** (site_id, status, causal_layer)。
@@ -123,7 +123,7 @@ INSERT-only：触发器禁止 UPDATE/DELETE；状态仅允许 draft→published 
 | citations | jsonb | yes | null |
 | verify_status | text | yes | null；CHECK in (verified, partial, unverified) |
 | context_fingerprint | text | yes | null |
-| client_request_id | uuid | yes | null；**UK（幂等键，断连重发）** |
+| client_request_id | uuid | yes | null | **复合唯一 (site_id, session_id, client_request_id)（幂等键，作用域=站点×会话）** |
 | llm_logical_request_id | uuid | yes | null |
 | created_at | timestamptz | no | now() |
 
