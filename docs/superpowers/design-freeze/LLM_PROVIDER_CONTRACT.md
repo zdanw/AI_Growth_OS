@@ -23,22 +23,42 @@
 
 Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_id, messages, ...) -> LLMResult`——**`logical_request_id` 是显式入参**，由业务层生成（一次业务调用=一个 ID）。
 
+**幂等预留协议（Lua 单次 EVAL 原子完成「检查+占额+建标记」，无中间态）：**
+
 ```
-幂等预留：Redis SET NX（TTL 24h）键 llm_inflight:{logical_request_id}
-  ├─ NX 成功（首次进入）→ INCRBY quota 键 +1，占用 1 次额度
-  └─ NX 失败（同 logical_request_id 重入，如客户端超时重发）→ 不重复占额，续用本次调用上下文
-物理请求（attempt_no 1..3，同一 logical_request_id）→ 每次写 llm_usage_events 行（status=ok/failed/unknown）
+键：llm_inflight:{site_id}:{purpose}:{logical_request_id}（作用域与对账维度一致）
+值：HASH {state, fingerprint, created_at}
+fingerprint = sha256(purpose + 规范化 messages)
+
+EVAL（原子）：
+  1. EXISTS 键 → 返回 {state, fingerprint}（不占额，走重入语义 §2.2）
+  2. 不存在 → 检查 quota：计数 ≥ 上限 → 拒绝 llm_quota_exceeded（不写任何键）
+             → 否则 INCRBY quota +1；HSET 键 {state='reserved', fingerprint}
 ```
 
-| 场景 | 冻结行为 |
+**预留状态机（冻结）：**
+
+| state | 进入 | 语义 | 额度 |
+| --- | --- | --- | --- |
+| `reserved` | 原子预留成功 | 尚未发出任何 Provider 请求 | 已占 1 次；**可退款** |
+| `dispatched` | 首个物理请求实际发出（原子 CAS：仅 reserved→dispatched） | 已与 Provider 交互 | **永不退款** |
+| `succeeded` / `failed` | 调用终态 | failed 时 DEL 键（业务层可用同 ID 重新预留=新一次调用）；succeeded 保留至 TTL | failed 退款仅限全 attempt 未发出（=仍 reserved）；已 dispatched 不退 |
+
+**重入语义（EVAL 返回既有键时）：**
+
+| 既有 state + fingerprint | 行为 |
 | --- | --- |
-| 同一业务请求因 API 超时被客户端重发 | 同 logical_request_id 命中 inflight 键 → **不重复占额**，复用同一调用上下文 |
-| 未真正发出 Provider 请求（参数校验失败/全部 attempt 未达 Provider） | 不写用量行、**释放本次调用额度**（INCRBY -1，清除 inflight 键） |
-| 任一物理请求已发出（即使结果 unknown） | **永不释放额度**；unknown 行保留（已消耗 1 次调用） |
-| 物理重试（429/5xx/超时） | 同 logical_request_id 重试**不重复占额**；每次物理请求各写一行（429 行 token=0、不计新调用） |
-| Token / 成本 | 仅写入 `llm_usage_events` 供监控与对账（pricing_version），**不参与限额计数与回冲** |
-| Redis 丢失计数 / Redis 不可用 | **fail-closed**：拒绝调用（429 `llm_quota_exceeded`），绝不无额度放行 |
-| 对账 | 以 `llm_usage_events` 为权威：**按 (site_id, purpose, logical_request_id) 聚合**（同 ID 多 attempt 只计 1 次调用）每日回正 Redis 计数 |
+| 任意 state，fingerprint 不一致 | **409 `llm_request_conflict`**（同 ID 不同内容拒绝，不执行不占额） |
+| `reserved`/`dispatched`（fingerprint 一致） | **409 `llm_request_in_progress`**（客户端等待/轮询，不重复占额） |
+| `succeeded`（fingerprint 一致） | 返回原结果引用（复用，不调 Provider、不占额） |
+
+**释放与恢复（冻结）：**
+- 退款 = Lua 原子「校验 state==reserved → INCRBY -1 → DEL 键」；重复/并发退款不产生负数或额外额度。
+- 崩溃恢复：inflight=dispatched 后进程崩溃 → **不得退款**（对账以 `llm_usage_events` 行为准）；inflight=reserved 且无 usage 行超时（>10 分钟）→ 每日对账任务退款并 DEL。
+- TTL 24h：过期后同 ID 重新提交**按新调用处理**（窗口覆盖真实重试场景；异常重复在对账中按 usage 行检测标记）。
+- 对账：以 `llm_usage_events` 为权威，按 **(site_id, purpose, logical_request_id)** 聚合（同 ID 多 attempt 只计 1 次调用）每日回正 Redis 计数。
+
+**其余冻结行为（不变）：** 429/5xx 重试同 ID 不重复占额、每次物理请求各写一行（429 行 token=0）；Token/成本仅记录对账；Redis 丢失计数/不可用 **fail-closed**（429，绝不无额度放行）。
 
 ## 3. 限额口径
 

@@ -48,10 +48,10 @@ append-only：触发器禁止 UPDATE/DELETE。
 
 **UK:** (site_id, version)；**部分唯一索引:** (site_id) WHERE status='published'（每站点至多一个 published）；**UK (site_id, id)**（支撑 runs/findings 的同站复合 FK）。
 
-**发布切换机制（闭环）：** 新版本 publish 时**在同一事务中**：`SELECT ... FOR UPDATE` 或 `pg_advisory_xact_lock(site_id)` 串行化同站并发发布 → 旧 `published` 置 `superseded`（不可再切回）→ 新版本 draft→published → 提交。**发布失败整体回滚，旧 published 保持有效**（不变量由事务原子性保证，非事后修复）。
+**发布切换机制（闭环）：** 新版本 publish 时**在同一事务中**：`SELECT id FROM sites WHERE id = :site_id FOR UPDATE`（**站点行锁**串行化同站并发发布——site_id 为 UUID，不适用 bigint 参数的 advisory lock）→ 旧 `published` 置 `superseded`（不可再切回）→ 新版本 draft→published → 提交。**发布失败整体回滚，旧 published 保持有效**（不变量由事务原子性保证，非事后修复）。
 
 **并发发布协议（冻结）：**
-1. 同站两个 draft 并发 publish：advisory lock 串行化，后到者在前者提交后执行，将前者置 superseded（合法）；
+1. 同站两个 draft 并发 publish：站点行锁串行化，后到者在前者提交后获得锁执行，将前者置 superseded（合法）；
 2. 部分唯一索引冲突（理论上被锁避免）→ 服务层捕获映射为 **409 `config_publish_conflict`**，不得暴露原始数据库异常；
 3. publish 与新建 draft 互不阻塞（仅 publish 之间互斥）。
 

@@ -3,7 +3,7 @@
 **日期：** 2026-12-04  
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
 **性质：** 测试场景与预期结果在 M0 **冻结**；实现阶段（T4–T16）只按本表编写测试，T16 验收仅执行本表。修改场景预期 = 回 M0 评审。  
-**场景总数：** **32**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 5 / D Chat 6 / E Agent 审批 5 / F 数据门禁与隔离 4）——各文档引用计数以此为准。
+**场景总数：** **37**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 10 / D Chat 6 / E Agent 审批 5 / F 数据门禁与隔离 4）——各文档引用计数以此为准。
 
 ## A. 诊断任务可靠性
 
@@ -36,6 +36,11 @@
 | C3 | 超时但 Provider 已收到（unknown）后重试成功 | unknown 行保留（已消耗 1 次额度）+ 成功行正常记录 | test_llm_provider.py |
 | C4 | 额度跨日重置 | 北京时间自然日 00:00；chat/suggestion 两类计数独立（诊断引擎不调用 LLM，无 diagnosis purpose） | test_llm_provider.py |
 | C5 | Redis 计数与 `llm_usage_events` 漂移 | 每日汇总任务按表回正计数（同 logical_request_id 多 attempt 只计 1 次）；Token/成本不参与限额 | test_llm_provider.py |
+| C6 | 同一 logical_request_id 并发重入（两客户端同时提交） | Lua 原子预留：**仅一次占额**；后到者按 inflight 状态返回 in_progress / 复用 succeeded 结果 | test_llm_provider.py |
+| C7 | 同 ID 不同请求指纹（messages/purpose 不同） | **409 `llm_request_conflict`** 拒绝，不占额不执行 | test_llm_provider.py |
+| C8 | 额度释放幂等（重复/并发退款） | 原子释放：仅 reserved 状态退款一次；不产生负数或额外额度 | test_llm_provider.py |
+| C9 | dispatch 后进程崩溃 | inflight=dispatched 永不退款；恢复流程不得错误退款 | test_llm_provider.py |
+| C10 | Redis inflight 键丢失 / TTL 过期后同 ID 重提交 | 计数保留不丢；按新调用处理；对账按 usage 行检测标记异常；Redis 不可用时 fail-closed | test_llm_provider.py |
 
 ## D. Chat
 

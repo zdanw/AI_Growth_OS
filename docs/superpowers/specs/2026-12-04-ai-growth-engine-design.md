@@ -137,7 +137,7 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 | 1 | Human-in-the-loop：AI 仅建议；completed=人工完成确认；无站点写入路径 | 本文 §2.3/§3.1 + `AGENT_TASK_CONTRACT.md` |
 | 2 | 因果链顺序固定（层 1→5 实现，层 6 `not_implemented`）；禁止跳层建议 | `AI_DIAGNOSIS_RULES.md` |
 | 3 | 每规则 15 字段可执行规格（含 minimum_sample / data_quality_gate / finding_identity / limitations）；结论措辞为「风险信号」 | `AI_DIAGNOSIS_RULES.md` |
-| 4 | 双版本：`ruleset_version`（代码语义）与 `diagnosis_rule_config_version`（站点阈值）独立演进，run 双记录；配置显式发布、INSERT-only、不可覆盖；禁用规则旧 findings 标注 rule_disabled | `AI_DIAGNOSIS_RULES.md` + 字典增量 |
+| 4 | 双版本：`ruleset_version`（代码语义）与 `diagnosis_rule_config_version`（站点阈值）独立演进，run 双记录；**配置内容不可变（创建后禁改），发布状态仅允许 draft→published→superseded 受控迁移（publish 用站点行锁串行化，失败回滚旧版保持有效）**；禁用规则旧 findings 标注 rule_disabled | `AI_DIAGNOSIS_RULES.md` + 字典增量 |
 | 5 | 证据快照 write-once：仅可从 NULL 写入一次，任何状态不得修改/清空；重装=新建 run；版本钉住清单全部引用可恢复 | 本文 §4.1 + 字典增量（触发器） |
 | 6 | 分级数据门禁：head stale 仅阻断 LPV 依赖路径；GSC 规则按 coverage、crawl 规则按有效性判断；不满足者输出 `blocked/insufficient_data` | `AI_DIAGNOSIS_RULES.md` |
 | 7 | 反编造：claims 必须可由冻结证据复算；未通过 → `unverified`；「数据不足」为受支持回答格式 | `CHAT_CONTEXT_CONTRACT.md` |
@@ -149,7 +149,7 @@ crawl 页面内容仅作不可信数据注入（Prompt Injection 防护，详见
 
 ## 6. 数据模型概览（7 张新表；权威见字典增量）
 
-`llm_usage_events`（双 ID 用量）· `diagnosis_rule_config_versions`（INSERT-only 配置版本）· `diagnosis_runs`（write-once 快照 + 租约可靠性字段 + 双版本引用）· `diagnosis_findings`（15 字段规格落库、finding_identity、blocked/insufficient_data）· `chat_sessions` / `chat_messages`（seq 唯一 + client_request_id 幂等 + claims JSON）· `agent_tasks`（复合 FK、部分唯一索引、generation_status × 任务状态组合约束）。
+`llm_usage_events`（双 ID 用量）· `diagnosis_rule_config_versions`（**内容不可变**配置版本，状态受控迁移 draft→published→superseded）· `diagnosis_runs`（write-once 快照 + 租约可靠性字段 + 双版本引用）· `diagnosis_findings`（15 字段规格落库、finding_identity、blocked/insufficient_data）· `chat_sessions` / `chat_messages`（seq 唯一 + client_request_id 幂等 + claims JSON）· `agent_tasks`（复合 FK、部分唯一索引、generation_status × 任务状态组合约束）。
 
 关键复合约束：findings `(site_id, run_id)` 复合唯一+FK；agent_tasks `(site_id, finding_id)` 复合 FK——跨站引用在数据库层即不成立。**一期既有表零修改。**
 

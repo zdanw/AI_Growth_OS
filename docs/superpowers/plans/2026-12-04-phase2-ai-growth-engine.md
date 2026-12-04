@@ -1,6 +1,6 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.6（2026-12-04）——v1.1–v1.5 采纳前五轮评审；v1.6 采纳第六轮评审（规则配置内容不可变/状态迁移二分+并发发布协议、logical_request_id 幂等预留、**移除 diagnosis LLM purpose（方案 A）**、密钥仅环境变量、交叉引用清理），见文末「第六轮评审采纳记录」。**当前状态：M0 未冻结（0/8 已评审），禁止启动 T1。**  
+> **Version:** v1.7（2026-12-04）——v1.1–v1.6 采纳前六轮评审；v1.7 采纳第七轮评审（Spec INSERT-only 残留清理、站点行锁替代 UUID advisory lock、LLM 幂等预留升级为原子状态机、矩阵 C 组扩至 10 场景、README 版本引用），见文末「第七轮评审采纳记录」。**当前状态：M0 未冻结（0/8 已评审），禁止启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
@@ -107,7 +107,7 @@ docs/qa/manual-ai-checklist.md
 | `AI_DIAGNOSIS_RULES.md` | R1/R2/R3 全部规则按 15 字段规格逐条定义（含公式、阈值默认值、**minimum_sample、data_quality_gate、finding_identity、limitations**）；**ruleset_version 与 rule_config_version 双版本定义**（代码语义版本 vs 站点阈值版本、配置显式发布生效、版本不可覆盖修改、禁用规则后旧 open findings 处置策略）；R1 必须区分五种爬取状态（未爬取/任务失败/页面不可达/robots 禁止/SSRF 拦截），不得混为一谈；R2 必须含**品牌词过滤**（取自 business_profiles 品牌名+配置）、**自身历史 CTR 基线**（禁止行业均值）、query→URL 归并口径、最低展示量；R3 内容薄弱必须结合字数+标题结构+页面类型+自身页面群体表现，内链入度按 `url_relation_versions` 钉版本计算；LPV partial 数据不参与判断 |
 | `CHAT_CONTEXT_CONTRACT.md` | 上下文装配清单与 token 预算、**支持的问题类型与数据范围**（明确 Chat 不是任意 SQL 查询工具）、**claims JSON Schema**、SSE 事件协议（事件类型/持久化/断连恢复/错误/结束）、反编造约束、**Prompt Injection 防护**（crawl 页面内容只作不可信数据，不得成为系统指令） |
 | `AGENT_TASK_CONTRACT.md` | 任务类型枚举、**完整状态机迁移表（含 reopen 合法路径）**、`completed`=人工完成确认语义、审批/拒绝原因/完成确认审计字段、「禁止自动执行」边界（产品描述不得暗示自主执行能力）、批量审批逐条留痕 |
-| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（唯一强制维度=调用次数；仅 chat/suggestion 两用途——诊断引擎不调用 LLM；Token/成本仅监控对账；北京时间重置）**、**计量与对账：`logical_request_id`（业务层一次调用，**显式入参**）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；**幂等预留（SET NX）**：同 logical_request_id 重发不重复占额，物理重试不重复占用；unknown（已发请求）永不释放额度、未发请求失败释放额度；Redis 故障 fail-closed（丢计数一律拒绝）；按 (site_id,purpose,logical_request_id) 聚合回正计数**；密钥管理（**本期仅环境变量注入，不落库**）、`pricing_version` 成本追溯、失败降级 |
+| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（唯一强制维度=调用次数；仅 chat/suggestion 两用途——诊断引擎不调用 LLM；Token/成本仅监控对账；北京时间重置）**、**计量与对账：`logical_request_id`（业务层一次调用，**显式入参**）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；**幂等预留（Lua 原子：检查+占额+建标记一次完成；状态机 reserved→dispatched→succeeded/failed；请求指纹防同 ID 异内容；重入按状态返回 in_progress/复用/拒绝）**；reserved 可退款、dispatched 永不退款；Redis 故障 fail-closed（丢计数一律拒绝）；按 (site_id,purpose,logical_request_id) 聚合回正计数**；密钥管理（**本期仅环境变量注入，不落库**）、`pricing_version` 成本追溯、失败降级 |
 | `DATA_DICTIONARY_PHASE2.md` | **7 张新表**字段级完整定义（一期字典零修改）：字段/类型/NULL/枚举、UK/部分唯一索引、**同站复合 FK（findings→runs、agent_tasks→findings、runs/findings→rule_config、superseded_by_run_id 全部同站；SET NULL 用列列表语法）**、chat_messages seq 唯一 + **幂等键 (site_id, session_id, client_request_id) 复合唯一**、规则配置**内容不可变+状态迁移列白名单+并发发布协议**、状态迁移约束、**generation_status × 任务状态组合 CHECK**、**证据快照 write-once 触发器**、租约并发谓词 |
 | `OPENAPI_PHASE2.md` | 全部新端点契约（请求/响应/错误码/SSE 事件；路径前缀 `/api/sites/{site_id}`；一期契约零修改） |
 | `AI_GROWTH_RELIABILITY_MATRIX.md` | 每个异常场景必须**冻结预期结果**（实现验收直接对照，不得在 T16 才决定故障行为）。必覆盖场景及其冻结预期：双 worker 领取同一 run → 仅一个获得有效 lease；租约过期旧 worker 恢复 → 旧 worker 写入被 fencing 拒绝；PG 提交成功但 Redis 入队失败 → 任务可恢复不丢失；Redis 丢失额度预留 → fail-closed 拒绝无额度调用；两人同时审批同一任务 → 仅一个合法状态迁移；Chat 引用他站证据 → 服务端拒绝或标记不可信；历史证据版本无法恢复 → 历史报告明确失败，不得以当前数据代替；建议生成失败重试 → 不产生重复任务或错误终态；LLM 超时但 Provider 已收到 → 按 unknown 计量可对账；另有任务崩溃恢复、重复入队幂等、证据失效、审批竞态、限额超限等场景 |
@@ -381,7 +381,7 @@ docs/qa/manual-ai-checklist.md
 | 2 | 规则配置版本同站复合 FK：字典 §2 UK(site_id,id) ↔ §3/§4 复合 FK | DATA_DICTIONARY_PHASE2 内部 | ✅ 已统一 |
 | 3 | 幂等键作用域：字典 §5 复合唯一 ↔ Chat 契约 §4 ↔ OpenAPI §3 | 字典 ↔ Chat ↔ OpenAPI | ✅ 已统一 |
 | 4 | SSE 展示策略：Chat 契约 §4 ↔ OpenAPI §4 事件序 | Chat ↔ OpenAPI | ✅ 已统一 |
-| 5 | 场景计数 32：矩阵 ↔ README | 矩阵 ↔ README | ✅ 已统一 |
+| 5 | 场景计数：矩阵 ↔ README（初版 32，第七轮 C 组扩容后 **37**，以矩阵头部为准） | 矩阵 ↔ README | ✅ 已统一 |
 | 6 | 路径前缀 /api/sites/{site_id}：Spec §7 ↔ OpenAPI 头部 | Spec ↔ OpenAPI | ✅ 已统一 |
 | 7 | 爬取状态映射：规则 R1 ↔ 一期 crawl_urls 实际枚举 | AI_DIAGNOSIS_RULES ↔ 一期字典/代码 | ✅ 已映射 |
 | 8 | 文档名：Spec 头部 ↔ 计划 M0 表 ↔ README 索引 ↔ 实际文件名 | 全部 | ✅ 已统一 |
@@ -394,7 +394,10 @@ docs/qa/manual-ai-checklist.md
 | 15 | 规则配置「内容不可变 vs 状态迁移」二分 + 并发发布协议 | 字典 §2/§8 ↔ 规则 §1.1 ↔ OpenAPI §5 | ✅ 已统一 |
 | 16 | LLM purpose 仅 chat/suggestion（方案 A）：字典 CHECK ↔ LLM 契约 §3 ↔ Spec 规则 10 ↔ 矩阵 C4 ↔ 模块职责矩阵 | 全部 | ✅ 已统一 |
 | 17 | 密钥口径：本期仅环境变量，不落库 | LLM 契约 §4 ↔ 计划 T1/M0 行 | ✅ 已统一 |
-| 18 | logical_request_id 幂等预留：Provider 接口显式入参 + SET NX + 释放/消耗规则 | LLM 契约 §2.1 ↔ 计划 T1 接口 | ✅ 已统一 |
+| 18 | logical_request_id 幂等预留：Provider 接口显式入参 + Lua 原子状态机 + 释放/恢复规则 + 矩阵 C6–C10 | LLM 契约 §2.1 ↔ 计划 T1 接口 ↔ 矩阵 | ✅ 已统一 |
+| 19 | Spec 与字典配置版本语义一致（无 INSERT-only 残留） | Spec §5/§6 ↔ 字典 §2 | ✅ 已统一 |
+| 20 | 规则发布锁类型与 PG 类型匹配（站点行锁 SELECT...FOR UPDATE，非 UUID advisory lock） | 字典 §2 ↔ OpenAPI publish | ✅ 已统一 |
+| 21 | 场景计数 37（A7/B5/C10/D6/E5/F4）：矩阵 ↔ README | 矩阵 ↔ README | ✅ 已统一 |
 
 > 未解决问题清单：**无未决 P0/P1**——历轮评审项已全部关闭；最终冻结仍待人工评审（README 保持 0/8 已评审状态，文档修订完成不等于冻结通过，更不代表可开始 T1）。
 
@@ -407,6 +410,14 @@ docs/qa/manual-ai-checklist.md
 | P1-1 diagnosis purpose 与模块职责冲突 | **采纳方案 A** | 删除 diagnosis LLM purpose：字典 CHECK、LLM 契约 §3（chat 50 / suggestion 20）、Spec 规则 10、矩阵 C4、计划原则 10/数据模型 全部同步 | 诊断引擎保持纯规则引擎，避免诊断能力依赖 LLM |
 | P1-2 密钥口径不一致 | **采纳** | 「密钥加密存储 / 复用 token_crypto」→ **本期仅 DEEPSEEK_API_KEY 环境变量注入，不新增 LLM 凭证库存储**；token_crypto 仅属一期 Google 凭证 | 实现无歧义 |
 | P1-3 交叉引用残留 | **采纳** | Spec §9 v1.3→v1.6；Spec 修订说明标注为历史记录；上游依据→v1.6 | 交叉引用完全一致 |
+
+## 评审采纳记录（第七轮，2026-12-04 → v1.7）
+
+| 评审项 | 判断 | 修改前 → 修改后 | 修改原因 |
+| --- | --- | --- | --- |
+| P0-1 Spec INSERT-only 残留 + 锁类型错误 | **采纳** | Spec §5/§6「INSERT-only」→「内容不可变+状态受控迁移」；字典/OpenAPI `pg_advisory_xact_lock(site_id)` → **站点行锁 `SELECT id FROM sites WHERE id=:site_id FOR UPDATE`** | UUID 不适用 bigint advisory lock；行锁简单可执行 |
+| P0-2 SET NX 非完整幂等协议 | **采纳** | SET NX 两步操作 → **Lua 单次 EVAL 原子「检查+占额+建标记」**；预留状态机 reserved→dispatched→succeeded/failed；请求指纹（sha256 purpose+messages）防同 ID 异内容（409 `llm_request_conflict`）；重入按状态返回 in_progress/复用结果；reserved 可退款/dispatched 永不退款；崩溃恢复与 TTL 过期语义冻结；矩阵新增 C6–C10 五个并发/故障场景（总数 32→37） | 幂等从标记升级为可执行、可测试的状态机契约 |
+| P1 README 版本引用 | **采纳** | v1.5 → v1.7 | 当前上游引用一致 |
 
 ## 评审采纳记录（第五轮，2026-12-04 → v1.5）
 
