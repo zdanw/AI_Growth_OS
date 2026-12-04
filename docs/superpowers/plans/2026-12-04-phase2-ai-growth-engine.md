@@ -1,6 +1,6 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.1（2026-12-04）——已采纳外部评审 7 项 P0 + P1 意见，采纳记录见文末「评审采纳记录」。  
+> **Version:** v1.2（2026-12-04）——v1.1 采纳外部评审 7 项 P0 + P1；v1.2 采纳第二轮评审（Agent 状态机语义分离、证据不可变落库契约、LLM 失败计量口径、规则双版本管理），采纳记录见文末。**当前状态：M0 未完成（0/8），禁止启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
@@ -45,10 +45,18 @@
 | --- | --- | --- |
 | `llm_usage_events` | 治理 | 每次 LLM 调用：site、purpose（diagnosis/chat/suggestion）、model、prompt/completion/total tokens、cost、currency、**pricing_version**、**prompt_version**、request_id、duration_ms、status；append-only |
 | `diagnosis_rule_config_versions` | 诊断配置 | **不可变规则配置版本**：每规则阈值、启用开关、适用页面类型、品牌词过滤、统计窗口、config hash、创建人/时间；每次诊断 run 必须记录所用版本 |
-| `diagnosis_runs` | 诊断 | 一次诊断 run：状态机（queued/running/complete/failed）、**`evidence_snapshot_json`（不可变，含版本钉住清单）**、ruleset_version、rule_config_version 引用、**任务可靠性字段**（lease_owner / lease_token / lease_until / attempt_count / max_attempts / next_attempt_at / last_error / payload_version / completed_at） |
+| `diagnosis_runs` | 诊断 | 一次诊断 run：状态机（queued/running/complete/failed）、**`evidence_snapshot_json`（不可变，含版本钉住清单；不可变性由数据库契约强制，见下）**、ruleset_version、**rule_config_version 双引用**（见双版本管理）、**任务可靠性字段**（lease_owner / lease_token / lease_until / attempt_count / max_attempts / next_attempt_at / last_error / payload_version / completed_at） |
+
+**证据快照不可变的数据库契约（M0 字典必须冻结，仅应用层承诺不构成强契约）：**
+- `evidence_snapshot_json` 写入后禁止 UPDATE：以触发器/约束实现「run 处于 queued/running 才允许更新该列，complete/failed 后任何 UPDATE 该列必须失败」。
+- findings 的证据引用必须能在对应 run 的快照中定位（服务层校验 + 定位失败即写入失败）。
+- 历史报告只读冻结证据，禁止以当前 GSC/GA4/crawl/URL 关系数据重算替代。
+- 快照引用的全部版本必须真实存在且可恢复（版本钉住清单中的每个 version 引用必须有对应存量行；字典以 FK 或启动校验保证「只存版本号却无法恢复内容」不成立）。
 | `diagnosis_findings` | 诊断 | 单条发现：因果链层、规则 ID、severity、证据引用（数值+统计区间+来源标识，取自冻结证据）、**finding_identity（site+rule+page/query+scope）**、状态（open/acknowledged/dismissed/**blocked/insufficient_data**/superseded）；run 不可变，重跑产生新 findings 并按 identity 把旧 open 项置 superseded |
 | `chat_sessions` / `chat_messages` | 对话 | 会话与消息；消息带 **claims JSON（结构化断言+校验结果）**、citations JSON、上下文装配指纹 |
-| `agent_tasks` | 编排 | 建议任务：来源 finding（**同 site 复合 FK**）、类型枚举、状态机 `proposed → approved → completed / dismissed / failed`（`completed`=人工完成确认；reopen 合法迁移在 M0 冻结）、审批人/审批时间/拒绝原因、审计引用；**同 finding 同类型仅一条有效未完成建议（部分唯一索引）** |
+| `agent_tasks` | 编排 | 建议任务：来源 finding（**同 site 复合 FK，数据库层阻断跨站引用**）、类型枚举。**生成状态与人工任务状态严格二分**：<br>① `generation_status`（LLM 建议生成过程）：`pending / running / succeeded / failed`——生成失败仅置此字段，**不进入人工任务终态**；<br>② 任务状态机 `proposed → approved → completed / dismissed / blocked`（`completed`=人工完成确认；`blocked`=已批准但暂无法推进的人工处理状态；reopen 合法迁移在 M0 冻结），审批人/审批时间/拒绝原因、审计引用；<br>**同 finding 同类型仅一条有效未完成建议（部分唯一索引）**。统计口径因此可分：建议生成成功率 / 任务完成率 / 人工执行情况互不混淆 |
+
+**规则双版本管理（M0 必须冻结）：** `ruleset_version`（**规则代码语义版本**，随规则引擎代码发布演进）与 `diagnosis_rule_config_version`（**站点可配置阈值版本**，阈值/启用开关/品牌词过滤/窗口）二者独立演进、诊断 run 同时记录两者；规则代码升级不改变历史 run 的语义解释（历史报告按其记录的 ruleset_version 语义呈现）；配置变更需显式发布生效（不静默覆盖，配置版本不可修改只能新增）；禁用规则后旧 open findings 的处置策略（保留并标注 rule_disabled）在 `AI_DIAGNOSIS_RULES.md` 冻结。
 
 **Evidence Snapshot 版本钉住清单（写入 `evidence_snapshot_json`，缺一不可）：** `site_id`、`page_value_snapshot_id`、`input_manifest`、`input_fingerprint`、GSC coverage generation、GA4 coverage generation、crawl 数据版本/指纹、`config_version`、`identity_rules_version`、`normalization_algorithm_version`、`url_relation_version`、`calculation_version`、`diagnosis_rule_config_version`、`ruleset_version`、诊断时间与数据截止日期。
 
@@ -91,15 +99,21 @@ docs/qa/manual-ai-checklist.md
 | 文档 | 内容要求 |
 | --- | --- |
 | `2026-12-xx-ai-growth-engine-design.md`（specs/） | 整体产品范围、架构、数据流、模块职责边界（诊断判断/Chat 解释/Agent 组织）、业务规则 |
-| `AI_DIAGNOSIS_RULES.md` | R1/R2/R3 全部规则按 15 字段规格逐条定义（含公式、阈值默认值、**minimum_sample、data_quality_gate、finding_identity、limitations**）；R1 必须区分五种爬取状态（未爬取/任务失败/页面不可达/robots 禁止/SSRF 拦截），不得混为一谈；R2 必须含**品牌词过滤**（取自 business_profiles 品牌名+配置）、**自身历史 CTR 基线**（禁止行业均值）、query→URL 归并口径、最低展示量；R3 内容薄弱必须结合字数+标题结构+页面类型+自身页面群体表现，内链入度按 `url_relation_versions` 钉版本计算；LPV partial 数据不参与判断 |
+| `AI_DIAGNOSIS_RULES.md` | R1/R2/R3 全部规则按 15 字段规格逐条定义（含公式、阈值默认值、**minimum_sample、data_quality_gate、finding_identity、limitations**）；**ruleset_version 与 rule_config_version 双版本定义**（代码语义版本 vs 站点阈值版本、配置显式发布生效、版本不可覆盖修改、禁用规则后旧 open findings 处置策略）；R1 必须区分五种爬取状态（未爬取/任务失败/页面不可达/robots 禁止/SSRF 拦截），不得混为一谈；R2 必须含**品牌词过滤**（取自 business_profiles 品牌名+配置）、**自身历史 CTR 基线**（禁止行业均值）、query→URL 归并口径、最低展示量；R3 内容薄弱必须结合字数+标题结构+页面类型+自身页面群体表现，内链入度按 `url_relation_versions` 钉版本计算；LPV partial 数据不参与判断 |
 | `CHAT_CONTEXT_CONTRACT.md` | 上下文装配清单与 token 预算、**支持的问题类型与数据范围**（明确 Chat 不是任意 SQL 查询工具）、**claims JSON Schema**、SSE 事件协议（事件类型/持久化/断连恢复/错误/结束）、反编造约束、**Prompt Injection 防护**（crawl 页面内容只作不可信数据，不得成为系统指令） |
 | `AGENT_TASK_CONTRACT.md` | 任务类型枚举、**完整状态机迁移表（含 reopen 合法路径）**、`completed`=人工完成确认语义、审批/拒绝原因/完成确认审计字段、「禁止自动执行」边界（产品描述不得暗示自主执行能力）、批量审批逐条留痕 |
-| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（维度/共享策略/重置时区/超时计费/重试占用）**、**原子预留+结算**、Redis 故障 fail-closed、密钥管理（复用 `token_crypto` 加密）、`pricing_version` 成本追溯、失败降级 |
-| `DATA_DICTIONARY.md` 增量 | **7 张新表**字段级定义 + 索引/UK/FK/ON DELETE（含 agent_tasks 部分唯一索引、findings identity 索引、runs 租约字段） |
+| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（维度/共享策略/重置时区/超时计费/重试占用）**、**原子预留+结算**、Redis 故障 fail-closed、**失败用量计量口径：未真正发出 Provider 请求的失败不计费不写用量行；Provider 已收到请求但客户端超时/连接中断时按「结果未知」写用量行（status=unknown）并消耗预留额度；429/5xx 重试沿用同一预留不重复预留；Redis 预留额度与 PostgreSQL `llm_usage_events` 终态记录的对账规则**、密钥管理（复用 `token_crypto` 加密）、`pricing_version` 成本追溯、失败降级 |
+| `DATA_DICTIONARY.md` 增量 | **7 张新表**字段级完整定义：字段名/类型/NULL/默认值/枚举、主键/UK/部分唯一索引、**复合 FK（findings→runs→site、agent_tasks→finding 同站数据库级阻断跨站引用）**、ON DELETE、**状态字段合法值与迁移约束**、JSON 字段结构与版本号、**证据快照不可变的数据库契约（触发器/约束方案）**、并发更新约束（租约条件 UPDATE 的 WHERE 谓词） |
 | `openapi-frozen.md` 增量 | 全部新端点契约（请求/响应/错误码/SSE 事件） |
 | `AI_GROWTH_RELIABILITY_MATRIX.md` | 任务崩溃恢复、双 worker 并发领取、重复执行幂等、证据失效、Chat 引用错误、审批竞态、Redis 故障、限额超限等测试场景与预期结果（**场景在 M0 冻结，实现阶段只补夹具**） |
 
-**冻结声明条件：** 与一期 M0 相同（无「同理/待定」缺口、人工评审勾选）。  
+**冻结声明条件：**
+1. 8 份文档全部真实存在并提交到 `SEO_Growth` 分支。
+2. 每份文档有明确版本号、状态（草案/已评审/已冻结）与评审记录。
+3. 字典、OpenAPI、规则字典、任务状态机、可靠性矩阵之间交叉一致，无冲突。
+4. 无「待定 / 同理 / 后续实现时再决定」类关键设计空白。
+5. 一期冻结文件未被二期修改或绕过；`design-freeze/README.md` 增加二期索引小节，明确标注二期为 **M0 进行中/未冻结**，避免与一期「已冻结」状态混淆。
+6. 人工评审通过后才允许开始 T1。
 **一致性检查项：** 增量字典不得修改一期既有表定义；新表引用 `site_value_head` / `page_value_snapshots` / `url_relation_versions` 只读；findings 与 agent_tasks 对 site 归属用复合 FK + API 层双重校验。
 
 ---
@@ -145,7 +159,7 @@ docs/qa/manual-ai-checklist.md
 
 ### Task 3: 二期增量 ORM + Migration（7 张表）
 
-**目标：** 严格按 M0 字典增量实现 `llm_usage_events` / `diagnosis_rule_config_versions` / `diagnosis_runs` / `diagnosis_findings` / `chat_sessions` / `chat_messages` / `agent_tasks` 模型与 Alembic 迁移。  
+**目标：** 严格按 M0 字典增量实现 `llm_usage_events` / `diagnosis_rule_config_versions` / `diagnosis_runs` / `diagnosis_findings` / `chat_sessions` / `chat_messages` / `agent_tasks` 模型与 Alembic 迁移；**含证据快照不可变数据库契约（触发器/约束）与复合 FK**。  
 **不做：** 发明字典外字段。
 
 **闸门：** 偏离字典 → 拒绝；缺口 → 回 M0。  
@@ -237,21 +251,21 @@ docs/qa/manual-ai-checklist.md
 
 ### Task 11: 诊断建议生成（finding → 建议 brief）
 
-**目标：** 对 open finding 批量生成建议 brief（DeepSeek，purpose=suggestion 独立计数）；brief 含「证据（自动填充自冻结证据）+ 真实经验补充位（留空给用户）」；产出落 `agent_tasks(proposed)`；**诊断完成与建议生成解耦，建议生成失败仅任务 failed**。  
+**目标：** 对 open finding 批量生成建议 brief（DeepSeek，purpose=suggestion 独立计数）；brief 含「证据（自动填充自冻结证据）+ 真实经验补充位（留空给用户）」；产出落 `agent_tasks(proposed)`；**生成失败仅置 `generation_status=failed`（可重试），人工任务不创建或保持不存在，绝不产生 failed 终态任务**；诊断完成与建议生成解耦。  
 **Files:** `apps/api/app/api/routes_diagnosis.py`（生成端点）, `apps/api/app/services/agent_orchestrator.py` 部分, `apps/api/tests/test_suggestion_generation.py`  
 **依赖：** T5+T8+T1
-- [ ] 写失败测试 → 实现 → 绿（限额/失败降级为任务 failed 而非半文本）
-- [ ] 验收：brief 模板无编造数据字段；每站点每日 suggestion 限额生效
+- [ ] 写失败测试 → 实现 → 绿（生成失败重试后成功；失败不产生任务终态记录）
+- [ ] 验收：brief 模板无编造数据字段；每站点每日 suggestion 限额生效；生成成功率可独立统计
 
 ---
 
 ### Task 12: 审批工作流（状态机冻结）
 
-**目标：** `agent_tasks` 状态机端点：approve / dismiss / **complete（人工完成确认）/ fail / reopen（合法迁移按 M0 冻结表）**；迁移合法性校验（非法直跳 422）；全部写 `audit_events`（含审批人/时间/拒绝原因；批量审批逐条留痕）；**仓库内不存在任何将 agent_tasks 变更直接应用于站点业务表的代码路径**。  
+**目标：** `agent_tasks` 人工任务状态机端点：approve / dismiss / **complete（人工完成确认）/ block（标记暂无法推进）/ reopen（合法迁移按 M0 冻结表）**；迁移合法性校验（非法直跳 422）；全部写 `audit_events`（含审批人/时间/拒绝原因；批量审批逐条留痕）；**仓库内不存在任何将 agent_tasks 变更直接应用于站点业务表的代码路径**。  
 **Files:** `apps/api/app/api/routes_agent.py`, `apps/api/tests/test_agent_approval.py`  
 **依赖：** T3+T11
-- [ ] 状态机全迁移表测试（含 reopen 合法/非法路径）
-- [ ] 验收：`completed` 仅能由人工确认触达；全链审计可追溯
+- [ ] 状态机全迁移表测试（含 reopen/block 合法与非法路径）
+- [ ] 验收：`completed` 仅能由人工确认触达；任务状态机中不存在 LLM 生成失败触达的终态；全链审计可追溯
 
 ---
 
@@ -317,6 +331,18 @@ docs/qa/manual-ai-checklist.md
 | P0-6 Agent 状态机语义 | 设计原则 1；`completed`=人工完成确认；T12 迁移表冻结；T13 去重与跨站校验 |
 | P0-7 LLM 成本计量口径 | 设计原则 9；T1 原子预留/fail-closed/pricing_version；字典增量含计量字段 |
 | P1（finding 身份/幂等/SSE 协议/Prompt Injection/页面权限/Manager 触发/层 6 标注/T1-T3 依赖） | 分别落 M0 各契约、T9/T13/T14、并行依赖说明、设计原则 2 |
+
+## 评审采纳记录（第二轮，2026-12-04 → v1.2）
+
+| 评审项 | 判断 | 采纳位置 |
+| --- | --- | --- |
+| P0-1 八份冻结文件未产出、字典/OpenAPI 仍是一期内容 | **属实，属 T0 待办而非计划缺陷**；同时采纳「二期文档标注 M0 草稿、不与一期已冻结状态混淆」建议 | 冻结声明条件 1–6；T0 交付物增加 design-freeze README 二期索引小节 |
+| P0-2 agent_tasks 的 failed 状态语义冲突 | **采纳**：生成状态与人工任务状态二分（generation_status: pending/running/succeeded/failed；任务状态机 proposed→approved→completed/dismissed/blocked）；T12 移除 fail 端点；T11 生成失败不产生任务终态 | 数据模型 agent_tasks 行、T11/T12 |
+| P0-3 证据不可变需落库契约 | **采纳**：触发器/约束方案（仅 queued/running 可改快照列）、版本引用必须可恢复、服务层定位校验 | 数据模型「证据快照不可变的数据库契约」、M0 字典增量要求、T3 |
+| P0-4 7 张表字段级设计缺失 | **属实，属 T0 交付标准**：字典增量要求已细化为字段/枚举/复合 FK/状态迁移/JSON 结构/并发谓词/触发器 | M0 `DATA_DICTIONARY.md` 增量行 |
+| P0-5 可靠性矩阵未形成 | **属实，属 T0 交付**；评审列举的 9 类场景并入 `AI_GROWTH_RELIABILITY_MATRIX.md` 必覆盖清单 | M0 可靠性矩阵行 |
+| 细节 1：LLM 失败用量计量口径 | **采纳**：未发出请求不计费不记录；已到达 Provider 的超时/中断按 status=unknown 记录并消耗预留；重试不重复预留；Redis 预留与 PG 终态对账规则 | M0 `LLM_PROVIDER_CONTRACT.md` 行 |
+| 细节 2：ruleset_version 与 rule_config_version 混淆 | **采纳**：双版本独立演进、run 同时记录、配置显式发布生效且不可覆盖、禁用规则后旧 findings 处置策略 | 数据模型「规则双版本管理」、M0 `AI_DIAGNOSIS_RULES.md` 行 |
 
 ## 与一期遗留项的关系
 
