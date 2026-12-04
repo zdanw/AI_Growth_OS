@@ -1,7 +1,7 @@
 # 队列与定时任务契约 — 二期增量
 
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
-**上游依据：** 实施计划 v1.8、`DATA_DICTIONARY_PHASE2.md`（租约字段）、`AGENT_TASK_CONTRACT.md`（生成状态）  
+**上游依据：** 实施计划 v1.10、`DATA_DICTIONARY_PHASE2.md`（租约字段 + 预留账本/墓碑）、`AGENT_TASK_CONTRACT.md`（生成状态）  
 **一期关系：** 一期 `docs/ops/QUEUE_CONTRACTS.md` **零修改**；本文件定义二期新增队列与周期任务。
 
 ## 1. 一期既有语义（继承）
@@ -32,7 +32,7 @@
 | `diagnosis_lease_sweeper` | 每 60 秒 | 回收过期租约：`status='running' AND lease_until < now()` → 未超 `max_attempts` 回 `queued`（`next_attempt_at`），超出置 `failed` | 记日志 + 指标；不阻塞 worker |
 | `llm_quota_reconcile` | 每日 00:30（Asia/Shanghai） | 以 **`llm_reservations` 账本为权威**回正 Redis 计数（按 `site_id+purpose+logical_request_id` 聚合，同 ID 多 attempt 计 1 次；消耗数 = `state ∈ (dispatched, succeeded, failed[attempt_count>0], unknown)`）；退款 `reserved` 且 `attempt_count=0` 超 10 分钟的预留（回**原 `quota_bucket`**）；标记异常重复 | fail-closed 保持拒绝；告警 |
 | `llm_inflight_gc` | 每 5 分钟 | 清理 TTL 过期的 Redis inflight **缓存**键（**不退款**：退款只由账本状态决定；dispatched 永不退款） | 记指标 |
-| `phase2_retention` | 每日 03:00 | 按 `retention-and-site-delete-phase2.md` 执行保留清理 | 单表失败不阻塞其他表；告警 |
+| `phase2_retention` | 每日 03:00 | 按 `retention-and-site-delete-phase2.md` 执行保留清理；**账本归档**：`terminal_at` 超 365 天的账本行 → 同事务写墓碑 + 删除账本行（校验行数一致，失败整批回滚） | 单表失败不阻塞其他表；告警 |
 
 ## 4. 资源与并发上限（冻结）
 

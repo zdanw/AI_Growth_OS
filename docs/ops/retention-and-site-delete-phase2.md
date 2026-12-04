@@ -1,8 +1,8 @@
 # 保留策略与站点删除语义 — 二期增量
 
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
-**上游依据：** 实施计划 v1.8、`DATA_DICTIONARY_PHASE2.md`  
-**一期关系：** 一期 `docs/ops/backup-retention.md` **零修改**；本文件定义二期 **8 张新表**的保留策略与站点删除时的处置。
+**上游依据：** 实施计划 v1.10、`DATA_DICTIONARY_PHASE2.md`  
+**一期关系：** 一期 `docs/ops/backup-retention.md` **零修改**；本文件定义二期 **9 张新表**的保留策略与站点删除时的处置。
 
 ## 1. 一期既有语义（继承）
 
@@ -17,7 +17,8 @@
 | --- | --- | --- | --- |
 | `llm_usage_events` | **365 天** | 归档（导出 CSV 至备份存储）后删除 | 成本审计与对账需要；不得短于 90 天对账窗口 |
 | `chat_sessions` / `chat_messages` | **180 天** | 整会话删除 | 含用户提问文本（PII 最小化）。**本期不提供用户手动删除会话能力**（无软删字段、无删除端点；如需该能力须回 M0 补字段/接口/状态语义） |
-| `llm_reservations`（预留账本） | **≥ 365 天** | 到期后删除 | 必须覆盖结果恢复、业务重试与对账窗口；保留期内同 `logical_request_id` 不得被当作新调用 |
+| `llm_reservations`（预留账本） | **≥ 365 天** | 到期**归档**：同事务写墓碑 + 删除账本行（见字典 §11） | 归档前必须校验墓碑行数与待归档行数一致，失败整批回滚并告警 |
+| `llm_reservation_tombstones`（永久幂等墓碑） | **永久** | 不删除（INSERT-only） | **永久幂等唯一性依据**；仅随站点删除 CASCADE |
 | `diagnosis_runs`（含 ≤2MB 快照） | **365 天** | 删除前检查 `agent_tasks`/`diagnosis_findings` 引用，被引用则保留 | 历史报告；删除必须整 run 级联 |
 | `diagnosis_findings` | 随 run | 随 run 删除 | 不单独保留 |
 | `agent_tasks` | **365 天** | 删除（审计已在 `audit_events` 留存） | 审批留痕靠审计表，不靠任务表 |
@@ -44,6 +45,7 @@
 | `diagnosis_rule_config_versions` | 随站点 CASCADE 删除（含 published；历史诊断已随 run 删除） |
 | `llm_usage_events` | 随站点 CASCADE 删除；成本汇总已在删除前落审计/报表 |
 | `llm_reservations`（账本） | 随站点 CASCADE 删除；**在途 `dispatched` 不退款**（额度随站点消失，对账以账本为准） |
+| `llm_reservation_tombstones`（墓碑） | 随站点 CASCADE 删除（**唯一例外**：站点已不存在，该站点 ID 复用无意义） |
 | **Redis 键** | 删除流程**显式 SCAN + UNLINK**：`llm_quota:{site_id}:*`、`llm_inflight:{site_id}:*`、`rate:*:{site_id}:*`；**不依赖 TTL 自然过期** |
 | 审计 | 沿一期写 `site.delete`，二期追加 payload：`{runs_aborted, tasks_deleted, sessions_deleted, redis_keys_removed, usage_rows_deleted}` |
 
@@ -54,7 +56,7 @@
 
 ## 5. 备份与恢复
 
-- **8 张新表**纳入既有 `pg_dump`（同库），无需单独备份策略。
+- **9 张新表**纳入既有 `pg_dump`（同库），无需单独备份策略。
 - **恢复后 Redis 状态视为丢失**：限额计数与 inflight 预留均失效 → 按 fail-closed 语义拒绝调用，直至 `llm_quota_reconcile` 依 usage 表回正；不得因恢复而放行无额度调用。
 
 ## 6. 验收场景（并入可靠性矩阵 F 组）

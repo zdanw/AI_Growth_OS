@@ -3,7 +3,7 @@
 **日期：** 2026-12-04  
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
 **性质：** 测试场景与预期结果在 M0 **冻结**；实现阶段（T4–T16）只按本表编写测试，T16 验收仅执行本表。修改场景预期 = 回 M0 评审。  
-**场景总数：** **44**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 12 / D Chat 7 / E Agent 审批 5 / F 数据门禁与隔离 8）——各文档引用计数以此为准。
+**场景总数：** **46**（A 诊断任务可靠性 7 / B 证据与历史复现 5 / C 限额与用量 14 / D Chat 7 / E Agent 审批 5 / F 数据门禁与隔离 8）——各文档引用计数以此为准。
 
 ## A. 诊断任务可靠性
 
@@ -43,6 +43,8 @@
 | C10 | Redis inflight 键/计数丢失 | 以**账本为权威**重建计数与缓存；重建完成前 fail-closed；账本无记录即视为未占额 | test_llm_provider.py |
 | C11 | 结果持久化失败（Provider 成功但结果未落库） | state 保持 `unknown`（不得标 succeeded）；同 ID 重提返回 unknown，不重新占额 | test_llm_provider.py |
 | C12 | 终态后同 ID 再次提交（failed/unknown/succeeded） | 返回原状态/原结果引用，**不重新占额、不重调 Provider**；业务重试须用新 ID | test_llm_provider.py |
+| C13 | 两并发请求同时预留同一新 ID（账本 UK 竞争） | **先 PG 后 Redis**：仅胜者执行额度判定与 Redis 计数；**败者从未触碰 Redis 计数**（无「败者已加一」） | test_llm_provider.py |
+| C14 | 账本行归档为墓碑后同 ID 再次提交 | 墓碑命中：返回原终态；`succeeded` 且 `result_ref` 不可用 → **409 `llm_result_expired`**；**永不成为新调用、不重新占额** | test_llm_provider.py |
 
 ## D. Chat
 

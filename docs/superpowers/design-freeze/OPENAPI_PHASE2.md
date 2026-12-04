@@ -15,6 +15,7 @@
 | `config_publish_conflict` | 409 | 同站并发发布规则配置版本冲突（数据库部分唯一索引冲突的服务层映射） |
 | `llm_request_in_progress` | 409 | 同 logical_request_id 重入且原请求进行中（等待/轮询，不重复占额） |
 | `llm_request_conflict` | 409 | 同 logical_request_id 不同请求指纹（拒绝执行） |
+| `llm_result_expired` | 409 | 同 logical_request_id 已归档为墓碑或 `result_ref` 不可用（不占额、不重调；须用新 ID 重新发起） |
 | `diagnosis_running` | 409 | 同站已有未终态 run |
 | `insufficient_data` | —— | 非 API 错误：findings 级状态 |
 

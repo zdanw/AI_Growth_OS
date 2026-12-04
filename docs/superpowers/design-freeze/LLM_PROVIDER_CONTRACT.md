@@ -23,40 +23,48 @@
 
 Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_id, messages, ...) -> LLMResult`——**`logical_request_id` 是显式入参**，由业务层生成（一次业务调用=一个 ID）。
 
-**预留协议（权威=PostgreSQL 账本 `llm_reservations`；Redis 仅为可丢失的加速缓存）：**
+**预留协议（权威=PostgreSQL 账本 `llm_reservations` + 墓碑 `llm_reservation_tombstones`；Redis 仅为可丢失的加速缓存）：**
 
 ```
-1. 账本查重：SELECT ... FROM llm_reservations WHERE (site_id,purpose,logical_request_id)
-   ├─ 存在 → 按「同 ID 再次提交」表处理（不占额、不重发）
-   └─ 不存在 → 校验 fingerprint 一致性后：
-        a) 额度检查 + Redis INCRBY quota:{site_id}:{purpose}:{quota_bucket} +1（quota_bucket = 预留时刻北京日）
-        b) 同事务 INSERT 账本行 {state='reserved', quota_bucket, fingerprint}
-        （a、b 顺序：先账本后计数；Redis 失败 → 回滚账本，不留「账本无记录但已占额」）
-2. 写前提交：发出首个 Provider 请求**之前** UPDATE state='dispatched' 并**提交**（attempt_count+1）
-3. 物理请求（attempt_no 1..3）→ 每次写 llm_usage_events 行（status=ok/failed/unknown）
-4. 终态：UPDATE state ∈ (succeeded|failed|unknown) + result_ref/error_code
+1. 幂等查重（账本 → 墓碑）：SELECT 账本 WHERE (site_id,purpose,logical_request_id)
+   ├─ 命中 → 按「同 ID 再次提交」表处理（不占额、不重发）
+   ├─ 未命中 → 查墓碑；命中同样按该表处理（终态已归档）
+   └─ 都未命中 → 进入 2
+2. 线性化预留（先 PG 后 Redis，第十轮评审 P0-2）：
+   a) 事务 T1：INSERT 账本行 {state='reserved', quota_bucket=预留时刻北京日, fingerprint}
+      —— 依赖 UK 竞争确定唯一胜者；T1 内**不执行任何 Redis 操作**
+   b) 败者（UK 冲突）→ 读胜者行（必要时等待/重试）→ 按同 ID 语义返回；**败者从未触碰 Redis 计数**
+   c) 胜者提交 T1 后：PG 侧额度判定（COUNT 当日已消耗账本行 ≥ 上限 → 账本置 failed(未发出)+审计，不占额）
+      → 通过则 Redis INCRBY quota:{site_id}:{purpose}:{quota_bucket} +1（**缓存**，非权威）
+      → Redis 失败/不可用 → fail-closed 拒绝调用，账本行保持 reserved，由对账重建
+3. 写前提交：发出首个 Provider 请求**之前** UPDATE state='dispatched' 并**提交**（attempt_count+1）
+4. 物理请求（attempt_no 1..3）→ 每次写 llm_usage_events 行（status=ok/failed/unknown）
+5. 终态：UPDATE state ∈ (succeeded|failed|unknown) + result_ref/error_code
 ```
 
-Redis 侧保留 `llm_inflight:{site_id}:{purpose}:{logical_request_id}` 作为**缓存**（HASH {state, fingerprint}，TTL 24h），仅用于降低查库开销；**任何一致性判断以账本为准**，缓存缺失/过期一律回源账本。
+**额度判定权威（冻结）：** 当日消耗数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ (reserved, dispatched, succeeded, failed[attempt_count>0], unknown)` 的行数（**PG COUNT 为权威**）；Redis `llm_quota:*` 仅为**快速拒绝缓存**，允许短暂偏差并由对账回正；**上限判定必须以 PG COUNT 为准**。
 
-**终态语义（冻结，第九轮评审 P0-1）：**
+Redis 侧保留 `llm_inflight:{site_id}:{purpose}:{logical_request_id}` 作为**缓存**（HASH {state, fingerprint}，TTL 24h），仅用于降低查库开销；**任何一致性判断以账本/墓碑为准**，缓存缺失/过期一律回源。
+
+**终态语义（冻结）：**
 
 | 终态 | 是否退款 | 同 ID 再次提交 |
 | --- | --- | --- |
 | `reserved → failed`（全部 attempt **未发出**） | **退款一次，回 `quota_bucket` 原桶** | 返回原失败（不占额、不重发）；**业务重试必须使用新 logical_request_id** |
 | `dispatched → failed`（已发出请求后失败） | **不退款** | 返回原失败结果（`error_code`），不重新占额、不重调 Provider |
-| `succeeded` | 不退款 | 返回 `result_ref` 指向的原结果（不调 Provider、不占额） |
-| `unknown` | 不退款 | 返回 unknown 状态（`result_ref` 可能为 null），不重新占额；业务重试须用新 ID |
+| `succeeded`（`result_ref` 可用） | 不退款 | 返回 `result_ref` 指向的原结果（不调 Provider、不占额） |
+| `succeeded`（已归档为墓碑 / `result_ref` 不可用） | 不退款 | **409 `llm_result_expired`**（不占额、不重调；须用新 ID 重新发起） |
+| `unknown` | 不退款 | 返回 unknown 状态，不重新占额；业务重试须用新 ID |
 
-- **账本行永不因失败而删除**（终态保留 ≥365 天），因此同 ID 永远不会被当作新调用重复占额。
-- **结果引用**：`result_ref` 指向 `chat_messages.id` / `agent_tasks.id` 或错误码；**结果持久化失败 → state 保持 `unknown`（不得标 succeeded）**，后续按 unknown 语义处理。
-- **无 TTL 复用**：一个 `logical_request_id` 永久代表一次业务调用（账本 UK 保证）；新业务调用必须使用新 ID。
+- **账本行永不因失败而删除**；到期**归档**为墓碑（墓碑 INSERT-only、永久保留），**唯一性依据永不消失**（第十轮评审 P0-1）。
+- **结果引用**：`result_ref` 指向 `chat_messages.id` / `agent_tasks.id` 或错误码；**结果持久化失败 → state 保持 `unknown`（不得标 succeeded）**。
+- **无 TTL 复用**：一个 `logical_request_id` 永久代表一次业务调用（账本 UK + 墓碑 UK 共同保证）；新业务调用必须使用新 ID。
 
 **释放与恢复（冻结）：**
-- 退款 = 单事务「校验账本 state==reserved 且 attempt_count==0 → 置 failed + Redis INCRBY -1（**原 `quota_bucket`**）+ 写审计 `llm.reservation.refunded`」；并发/重复退款由状态校验保证只生效一次，不产生负数。
+- 退款 = 单事务「校验账本 state==reserved 且 attempt_count==0 → 置 failed + Redis INCRBY -1（**原 `quota_bucket`**，best-effort）+ 写审计 `llm.reservation.refunded`」；并发/重复退款由状态校验保证只生效一次；Redis 计数偏差由对账修正（权威为账本）。
 - 崩溃恢复：`dispatched` 已写前提交 → **永不退款**（即使无 usage 行）；`reserved` 且 `attempt_count=0` 超 10 分钟 → 对账任务退款。
-- **对账权威 = 账本**（不是 usage 行）：消耗数 = `state ∈ (dispatched, succeeded, failed[attempt_count>0], unknown)` 的行数；按 `(site_id, purpose, logical_request_id)` 聚合，同 ID 多 attempt 计 1 次；每日回正 Redis 计数。
-- Redis 全部丢失 → 由账本重建计数与 inflight 缓存；重建完成前 **fail-closed**。
+- **对账权威 = 账本**（不是 usage 行）：按 `(site_id, purpose, logical_request_id)` 聚合，同 ID 多 attempt 计 1 次；每日回正 Redis 计数与 inflight 缓存。
+- Redis 全部丢失 → 由账本/墓碑重建；重建完成前 **fail-closed**。
 
 **其余冻结行为（不变）：** 429/5xx 重试同 ID 不重复占额、每次物理请求各写一行（429 行 token=0）；Token/成本仅记录对账；Redis 不可用 **fail-closed**（429，绝不无额度放行）。
 

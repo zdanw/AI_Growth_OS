@@ -2,7 +2,7 @@
 
 **日期：** 2026-12-04  
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
-**性质：** 一期 `DATA_DICTIONARY.md` **零修改**；本文为 append-only 增量（**8 张新表**，含 `llm_reservations` 权威预留账本）。字段级定义以本文为准；实现 PR 偏离本文 → 拒绝。
+**性质：** 一期 `DATA_DICTIONARY.md` **零修改**；本文为 append-only 增量（**9 张新表**：7 业务表 + `llm_reservations` 账本 + `llm_reservation_tombstones` 永久幂等墓碑）。字段级定义以本文为准；实现 PR 偏离本文 → 拒绝。
 
 **通用约定：** 沿用一期（uuid PK 由 gen_random_uuid()；时间戳 timestamptz；状态列 CHECK 枚举；外键显式 ON DELETE）。时区语义沿一期（站点本地日）。
 
@@ -131,8 +131,7 @@ append-only：触发器禁止 UPDATE/DELETE。
 | verify_status | text | yes | null；CHECK in (verified, partial, unverified) |
 | context_fingerprint | text | yes | null |
 | client_request_id | uuid | yes | null | **复合唯一 (site_id, session_id, client_request_id)（幂等键，作用域=站点×会话）** |
-| logical_request_id | uuid | yes | null | **首次接受请求时生成并持久化**；同 `client_request_id` 重发**必须复用**该值（映射冻结，见 `CHAT_CONTEXT_CONTRACT.md` §4）；与 `llm_reservations` 账本 UK 对应 |
-| llm_logical_request_id | uuid | yes | null |
+| logical_request_id | uuid | yes | null | **唯一权威映射字段**：首次接受请求时生成并持久化；同 `client_request_id` 重发**必须复用**该值（见 `CHAT_CONTEXT_CONTRACT.md` §4）；与 `llm_reservations` / `llm_reservation_tombstones` 的 UK 对应。**本表不再保留第二个 logical ID 字段**（第十轮评审 P1-2） |
 | created_at | timestamptz | no | now() |
 
 ## 6. `agent_tasks`
@@ -178,7 +177,8 @@ CHECK (
 | trg_runs_snapshot_write_once | diagnosis_runs | `OLD.evidence_snapshot_json IS NULL AND NEW IS NOT NULL` 才放行该列变更；其余 UPDATE 该列 → EXCEPTION（**任何状态下禁止覆盖/清空**） |
 | trg_agent_tasks_combo | agent_tasks | 强制 §7 组合与状态迁移合法性（服务层校验之外的第二道防线） |
 | trg_findings_immutable | diagnosis_findings | run 终态后 findings 禁止 UPDATE/DELETE（用户状态变更 acknowledged/dismissed 除外，按列白名单） |
-| trg_llm_reservation_state | llm_reservations | 状态迁移仅允许 `reserved→dispatched→(succeeded\|failed\|unknown)` 与 `reserved→failed`（未发出请求的失败）；终态后禁止任何 UPDATE（含 result_ref 之外的列）；DELETE 禁止 |
+| trg_llm_reservation_state | llm_reservations | 状态迁移仅允许 `reserved→dispatched→(succeeded\|failed\|unknown)` 与 `reserved→failed`（未发出请求的失败）；终态后禁止任何 UPDATE（含 result_ref 之外的列）；DELETE 仅允许归档流程（`terminal_at < now() - interval '365 days'`，且同事务已写入墓碑） |
+| trg_llm_tombstone_insert_only | llm_reservation_tombstones | INSERT-only：UPDATE/DELETE 一律 RAISE EXCEPTION（永久幂等依据） |
 
 ## 9. 审计事件契约（复用一期 `audit_events`）
 
@@ -220,30 +220,67 @@ CHECK (
 | created_at / updated_at | timestamptz | no | now() | |
 | terminal_at | timestamptz | yes | null | 终态时间 |
 
-**UK:** `(site_id, purpose, logical_request_id)` —— **一个 logical_request_id 永久代表一次业务调用**；同 ID 重提永不成为新调用（无 TTL 复用）。  
+**UK:** `(site_id, purpose, logical_request_id)`；**永久唯一性由「账本 + 墓碑」共同保证**（账本行归档删除前必须先写墓碑，见 §11）——**一个 logical_request_id 永久代表一次业务调用**，同 ID 重提永不成为新调用。  
 **Idx:** (site_id, purpose, state)、(state, updated_at)（对账/清扫用）。
+
+**额度判定权威（冻结，第十轮评审 P0-2）：** 当日消耗数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ (reserved, dispatched, succeeded, failed[attempt_count>0], unknown)` 的行数（**PG COUNT 为权威**）；Redis `llm_quota:*` 计数仅为**快速拒绝缓存**，允许短暂偏差，由对账任务回正。**额度上限判定必须以 PG COUNT 为准**（Redis 仅在 COUNT 之前做快速拒绝）。
+
+**并发预留线性化协议（冻结，消除「败者已加 Redis 计数」竞态）：**
+1. **先 PG 后 Redis**：事务 T1 仅执行 `INSERT llm_reservations(state='reserved', quota_bucket, fingerprint)`，**不执行任何 Redis 操作**；UK 竞争确定**唯一胜者**。
+2. 败者（UK 冲突）→ 读取胜者行（`SELECT ...`，必要时等待/重试）→ 按「同 ID 再次提交」表处理；**败者从未触碰 Redis 计数**。
+3. 胜者提交 T1 后再执行：PG 侧额度判定（COUNT ≥ 上限 → 账本置 `failed`（未发出）+ 审计，**不占额**）→ 通过则执行 Redis `INCRBY +1`（缓存）。
+4. Redis 失败/不可用 → **fail-closed 拒绝调用**；账本行保持 `reserved`（`quota_bucket` 已记录），由对账任务按账本重建 Redis 计数（`reserved` 且未发出 → 退款/不计入消耗）。
+5. 因 Redis 计数非权威，PG 与 Redis 之间的任何不一致都可由对账修正，**不产生不可恢复的额度错误**。
 
 **状态机与退款（冻结）：**
 
 | 迁移 | 触发 | 额度 |
 | --- | --- | --- |
-| （新建）`reserved` | 预留成功（同事务写账本 + Redis 计数 +1） | 已占 1 次 |
+| （新建）`reserved` | 预留成功（T1 提交；额度已占） | 已占 1 次 |
 | `reserved → dispatched` | **写前提交**：在发出首个 Provider 请求**之前**提交 `state=dispatched` | 永不退款 |
 | `dispatched → succeeded` | 调用成功 | 不退款 |
 | `dispatched → failed` | 已发出请求但最终失败 | **不退款**（额度已消耗） |
 | `dispatched → unknown` | 超时/中断/结果未落库 | **不退款** |
-| `reserved → failed` | 全部 attempt 未发出（校验失败等） | **退款一次，回 `quota_bucket` 原桶** |
+| `reserved → failed` | 全部 attempt 未发出（校验失败/额度超限/Redis fail-closed） | **退款一次，回 `quota_bucket` 原桶** |
 
 **同 ID 再次提交（幂等，冻结）：**
 
-| 账本 state | 行为 |
+| 账本/墓碑 state | 行为 |
 | --- | --- |
 | `reserved` / `dispatched` | 409 `llm_request_in_progress`（不占额、不重发） |
-| `succeeded` | 返回 `result_ref` 指向的原结果（不调 Provider、不占额） |
+| `succeeded`（账本内，`result_ref` 可用） | 返回 `result_ref` 指向的原结果（不调 Provider、不占额） |
+| `succeeded`（已归档为墓碑 / `result_ref` 不可用） | **409 `llm_result_expired`**（不占额、不重调；业务须用新 ID 重新发起） |
 | `failed` / `unknown` | 返回原失败/未知状态（不占额、不重调）；**业务重试必须使用新的 logical_request_id** |
 | fingerprint 不一致（任意 state） | 409 `llm_request_conflict` |
 
 **恢复与对账：**
-1. Redis 计数/inflight 丢失 → 以账本为权威重建：消耗数 = `state ∈ (dispatched, succeeded, failed[已发出], unknown)` 的行数；`reserved` 超 10 分钟且 `attempt_count=0` → 退款并置 `failed`。
-2. 账本写入与 Redis 计数不在同一事务：先写账本（权威），再执行 Redis 计数；Redis 失败 → 回滚账本或标记待对账（对账任务兜底），**绝不出现「账本无记录但已发出请求」**（由写前提交保证）。
-3. 保留期 **≥ 365 天**（与 `llm_usage_events` 对齐），覆盖结果恢复、业务重试与对账窗口；账本行不得在保留期内删除。
+1. Redis 计数/inflight 丢失 → 以账本为权威重建（消耗数定义见上）；`reserved` 超 10 分钟且 `attempt_count=0` → 退款并置 `failed`。
+2. **绝不出现「账本无记录但已发出请求」**（写前提交保证）。
+3. 账本行保留 **≥ 365 天**；到期**归档**（同事务写墓碑 + 删除账本行，见 §11），**唯一性依据由墓碑永久保留**。
+
+## 11. `llm_reservation_tombstones`（永久幂等墓碑 · 第 9 张新表）
+
+**定位：** 账本行归档后**永久保留**的最小幂等记录，保证「一个 logical_request_id 永久代表一次业务调用」在账本清理后仍然成立（第十轮评审 P0-1）。
+
+| 字段 | 类型 | null | 默认 | 业务 |
+| --- | --- | --- | --- | --- |
+| id | uuid | no | gen | PK |
+| site_id | uuid | no | | FK sites ON DELETE CASCADE |
+| purpose | text | no | | CHECK in (chat, suggestion) |
+| logical_request_id | uuid | no | | 与账本同值 |
+| fingerprint | text | no | | 归档时复制 |
+| quota_bucket | text | no | | 归档时复制（历史对账用） |
+| terminal_state | text | no | | CHECK in (succeeded, failed, unknown) |
+| error_code | text | yes | null | 归档时复制 |
+| result_ref | text | yes | null | 归档时复制（可能已失效 → 按 `llm_result_expired` 处理） |
+| created_at / terminal_at | timestamptz | no | | 归档时复制 |
+
+**UK:** `(site_id, purpose, logical_request_id)`；**INSERT-only**（触发器禁止 UPDATE/DELETE）。  
+**唯一例外：** 站点删除时随 `sites` CASCADE 删除（站点已不存在，该站点的 ID 复用无意义）。
+
+**归档流程（`phase2_retention` 执行，单事务）：**
+1. 选取 `terminal_at < now() - interval '365 days'` 的账本行；
+2. `INSERT INTO llm_reservation_tombstones ... ON CONFLICT DO NOTHING`（墓碑已存在则跳过）；
+3. 校验墓碑行数与待归档行数一致后 `DELETE` 账本行；校验失败 → 整批回滚并告警。
+
+**幂等查询顺序（冻结）：** 账本 → 墓碑；两者都无记录才视为新调用。墓碑命中按 §10「同 ID 再次提交」表处理。
