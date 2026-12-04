@@ -1,7 +1,7 @@
 # 队列与定时任务契约 — 二期增量
 
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
-**上游依据：** 实施计划 v1.13、`DATA_DICTIONARY_PHASE2.md`（租约字段 + 预留账本/墓碑 + `cache_state`）、`AGENT_TASK_CONTRACT.md`（生成状态）  
+**上游依据：** 实施计划 v1.14、`DATA_DICTIONARY_PHASE2.md`（租约字段 + 预留账本/墓碑 + `cache_state`）、`AGENT_TASK_CONTRACT.md`（生成状态）  
 **一期关系：** 一期 `docs/ops/QUEUE_CONTRACTS.md` **零修改**；本文件定义二期新增队列与周期任务。
 
 ## 1. 一期既有语义（继承）

@@ -224,7 +224,7 @@ CHECK (
 **UK:** `(site_id, purpose, logical_request_id)`；**永久唯一性由「账本 + 墓碑」共同保证**（账本行归档删除前必须先写墓碑，见 §11）——**一个 logical_request_id 永久代表一次业务调用**，同 ID 重提永不成为新调用。  
 **Idx:** (site_id, purpose, state)、(state, updated_at)（对账/清扫用）。
 
-**额度判定权威（冻结）：** 当日占用数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ OCCUPIED` 的行数（**PG COUNT 为权威**）；Redis `llm_quota:*` 仅为**快速拒绝缓存**。
+**额度判定权威（冻结）：** 当日占用数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ OCCUPIED` 的行数（**PG COUNT 为唯一权威**）；Redis `llm_quota:*` 仅为**非权威的加速/提示缓存**，**不得独立作出最终准入或拒绝决定**——Redis 计数偏高时不得拒绝（必须回源 PG 在额度桶锁内复核，PG `<= limit` 则必须放行），偏低时也不得放行；**唯一拒绝依据是 PG 锁内 `COUNT(OCCUPIED) > limit`**（Redis 不可用/加一结果不确定的 fail-closed 属于基础设施故障降级，非缓存值判定）。
 
 **状态分类（与 `LLM_PROVIDER_CONTRACT.md` §2.1 完全一致，禁止各文档自行定义）：**
 

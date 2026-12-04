@@ -1,7 +1,7 @@
 # 出站防火墙 — 二期增量（DeepSeek LLM 出口）
 
 **状态：** 草案 v0.1（M0 评审中，**未冻结**）  
-**上游依据：** 实施计划 `docs/superpowers/plans/2026-12-04-phase2-ai-growth-engine.md`（v1.13）、`LLM_PROVIDER_CONTRACT.md`  
+**上游依据：** 实施计划 `docs/superpowers/plans/2026-12-04-phase2-ai-growth-engine.md`（v1.14）、`LLM_PROVIDER_CONTRACT.md`  
 **一期关系：** 一期 `docs/ops/egress-firewall.md` **零修改**；本文件只定义二期新增出站目标与策略。
 
 ## 1. 一期既有语义（继承，不得绕过）

@@ -59,7 +59,7 @@ Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_
 
 | 集合 | 定义 | 用途 |
 | --- | --- | --- |
-| **OCCUPIED（占用额度）** | `state ∈ {reserved, dispatched, succeeded, failed[attempt_count>0], unknown}` | **额度判定**（PG COUNT 是否 ≥ 上限）与 **Redis 缓存重建**（Redis 计数 = `COUNT(OCCUPIED)`） |
+| **OCCUPIED（占用额度）** | `state ∈ {reserved, dispatched, succeeded, failed[attempt_count>0], unknown}` | **额度判定**（额度桶锁内 PG `COUNT(OCCUPIED)`：**允许条件 `COUNT(OCCUPIED) <= limit`，仅 `> limit` 才拒绝**；计数含自身 `reserved` 行，故 `= limit` 仍须放行，**禁止写成 `>= limit`**）与 **Redis 缓存重建**（Redis 计数 = `COUNT(OCCUPIED)`） |
 | **CONSUMED（已消耗）** | `OCCUPIED \ {reserved}` | 报表/成本与「已真实发出请求」统计（**不用于额度判定**） |
 | **REFUNDABLE（可退款）** | `state = reserved AND attempt_count = 0` | **退款**判据；**是否执行 Redis 减一由账本 `cache_state` 决定**（`applied` 才减一；`not_applied`/`unknown` 不减，由对账重建） |
 
@@ -67,7 +67,14 @@ Provider 接口签名（冻结）：`complete(site_id, purpose, logical_request_
 - **Redis 缓存重建必须使用 OCCUPIED（含 reserved）**，不得使用 CONSUMED——否则缓存低于真实占用，导致超卖。
 - **所有恢复与对账路径以 `llm_reservations`（+墓碑）为权威**；`llm_usage_events` 仅用于成本与物理请求统计，**不得用于额度恢复或退款判定**。
 
-**额度判定权威（冻结）：** 当日占用数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ OCCUPIED` 的行数（**PG COUNT 为权威**）；Redis `llm_quota:*` 仅为**快速拒绝缓存**，允许短暂偏差并由对账回正；**上限判定必须以 PG COUNT 为准**。
+**额度判定权威（冻结）：** 当日占用数 = 账本中 `(site_id, purpose, quota_bucket)` 且 `state ∈ OCCUPIED` 的行数（**PG COUNT 为唯一权威**）；Redis `llm_quota:*` 仅为**非权威的加速/提示缓存**，允许短暂偏差并由对账回正。**Redis 缓存不得独立作出最终准入或拒绝决定**：
+
+- **不得因 Redis 计数偏高而拒绝**：Redis 显示已满但锁内 PG `COUNT(OCCUPIED) <= limit` 时**必须放行**——拒绝前必须回源 PG 在额度桶 advisory lock 内复核，缓存偏差**不得造成错误拒绝**；
+- **不得因 Redis 计数偏低而放行**：Redis 未满不构成准入依据，最终准入仍须 PG 锁内判定（防超卖）；
+- **唯一拒绝依据**：PG 锁内 `COUNT(OCCUPIED) > limit`；
+- 缓存偏差只由对账**重建**回正，不参与任何准入决策。
+
+（唯一例外：Redis 不可用 / 加一结果不确定 → 沿用 **fail-closed** 拒绝；这属于基础设施故障降级，**不是**依据缓存值作出的额度判定。）
 
 Redis 侧保留 `llm_inflight:{site_id}:{purpose}:{logical_request_id}` 作为**缓存**（HASH {state, fingerprint}，TTL 24h），仅用于降低查库开销；**任何一致性判断以账本/墓碑为准**，缓存缺失/过期一律回源。
 
