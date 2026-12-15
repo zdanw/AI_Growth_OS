@@ -1,7 +1,7 @@
 # Reddit Campaign 第三期修订开发文档（评审落地）
 
-> **Version:** v1.2（2026-12-15）——三轮：R1 核实证据字段 + 审计 FK/保留；R2 时间窗冻结 `created_at`；R3-B 产品决策栏；R4 **全路径** Campaign 行锁协议 + Archive/Hard-delete API 分离。  
-> **评审状态：** **9.0/10，补充后冻结** — 勾选 §8 全部项后方可在 `main` 派生分支开工。  
+> **Version:** v1.3（2026-12-15）——四轮：恢复 review_events **完整字段表**；RESTRICT↔清理/硬删生命周期；锁序 **Campaign→Action→Attempt**；`request_started_at` 按 execution attempt 定义；permalink / confirm_not_happened 矩阵。  
+> **评审状态：** **8.6/10，仍需补充后冻结** — §8 全勾选前 **禁止**开工；`main` 仍无业务实现。  
 > **目标分支：** `AI_Growth_OS` **`main`**（Reddit Campaign / Celery 栈）  
 > **基准文档：** 仓库根目录 `重构最终方案.md` →「阶段 3：投递可靠性与审计」  
 > **存放说明：** 文件现位于 `SEO_Growth` 的 `docs/ai-growth-os-main/`，仅作跨分支交接；**实施须在 `main` 派生分支**（如 `fix/campaign-phase3-review-r1-r4`）。**禁止**把整个 `SEO_Growth` 合并进 `main`（产品栈不同）。  
@@ -43,36 +43,96 @@
 | 类型 | 已有列 | 本修订对 permalink |
 | --- | --- | --- |
 | `RedditPost` | `reddit_post_id`, `reddit_permalink`, `published_at` | 直接写入 |
-| `RedditComment` | `reddit_comment_id`, `published_at`；**无** `reddit_permalink` | **冻结默认：** 不新增列；permalink 由 `reddit_comment_id` **派生展示**（规则写入服务常量）；若产品要持久化 permalink → 另开迁移（须 §8 勾选） |
-| upvote | 无内容表「已发布」对称字段 | `confirm_done` **必须**填 evidence（见下）；不得凭目标帖存在推断成功 |
+| `RedditComment` | `reddit_comment_id`, `published_at`, `target_thing_id`, `target_post_url`；**无** permalink 列 | 见 §1.7 派生规则（须可测） |
+| upvote | 无对称「已发布」内容行 | `confirm_done` 必须 evidence；不得凭目标帖存在推断 |
 
-### 1.2 核实证据（三轮 P0 — 冻结）
+### 1.1b `confirm_not_happened` 内容状态矩阵（四轮 P1→P0 建议）
 
-`confirm_done` 请求体与 review 事件 **必填**：
+同事务内按内容当前状态迁移（实现对照真实枚举微调，但不得留「须回退」空话）：
+
+| 内容当前状态（示意） | 动作 | 结果内容状态 |
+| --- | --- | --- |
+| `posted` / 已标成功 | 清除平台 ID/permalink/`published_at`（置空） | → `approved`（可再发）或站点既有「待发布」等价态 |
+| `failed` | 保持失败诊断可查 | → `approved` 或 `draft`（允许重新入队生成/发布） |
+| `approved` / `pending_review` | 不伪造成功 | 保持；Action→pending |
+| `rejected` | 不自动复活 | 保持 rejected；Action 可 pending 但发布前仍受拒稿门禁 |
+| 无关联内容（纯 upvote） | N/A | 仅 Action→pending |
+
+矩阵终值写入服务常量测试夹具；与 `confirm_done` 对称测。
+
+### 1.2 核实证据（冻结）
 
 | 字段 | 说明 |
 | --- | --- |
-| `evidence_type` | 枚举：`platform_id`（有 reddit_*_id）/ `operator_attestation`（人工目视，**upvote 常用**）/ `external_url` / `other` |
-| `evidence_reference` | ID、URL 或短引用；可空仅当 type=`operator_attestation` 且 note 非空 |
-| `evidence_note` | 操作人判断依据；`confirm_done` **必填非空** |
+| `evidence_type` | `platform_id` / `operator_attestation` / `external_url` / `other` |
+| `evidence_reference` | 可空仅当 `operator_attestation` 且 note 非空 |
+| `evidence_note` | `confirm_done` **NOT NULL** |
 
-点赞：无权威「本账号是否已赞」查询 → 禁止静默 `confirm_done`；必须 `operator_attestation` + note。
+点赞：必须 `operator_attestation` + note。
 
-### 1.3 审计模型（独立表 + 保留/FK）
+### 1.3 `review_events` 完整字段表（四轮 P0 — 恢复并加约束）
 
-表：`reddit_campaign_action_review_events`（追加式）。
+表名：`reddit_campaign_action_review_events`。**业务 API 禁止 UPDATE/DELETE**（触发器或撤销权限）；仅 retention / 授权清除任务可删。
 
-- 字段：§1.1 状态字段 + `evidence_*` + `decision` + `reason` + actor/timestamps  
-- **禁止**业务 API UPDATE/DELETE 历史行（DB 角色或触发器拒绝；仅 retention job 可按策略删）  
-- **禁止**把核实混入 execution attempts  
-- FK：`action_id` / `campaign_id` → **`ON DELETE RESTRICT`**（归档/清理不得静默抹掉核实）；删站级联策略在运维文档与 attempts **分别**定义保留期（建议 review_events ≥ attempts，默认 365d 或随 actions）  
-- Campaign **archive 不得 CASCADE 清除** review_events  
+| 列 | 类型（建议） | NULL | 约束 |
+| --- | --- | --- | --- |
+| `id` | BIGSERIAL PK | 否 | |
+| `site_id` | INT FK→sites | 否 | INDEX |
+| `campaign_id` | INT FK→reddit_campaigns **ON DELETE RESTRICT** | 否 | INDEX |
+| `action_id` | INT FK→reddit_campaign_actions **ON DELETE RESTRICT** | 否 | INDEX |
+| `actor_user_id` | INT FK→users | 否 | |
+| `decision` | VARCHAR(32) | 否 | ∈ confirm_done / confirm_not_happened / still_unknown |
+| `reason` | TEXT | 否 | 非空 |
+| `evidence_type` | VARCHAR(32) | 是* | *confirm_done 时否 |
+| `evidence_reference` | VARCHAR(500) | 是 | 见上 |
+| `evidence_note` | TEXT | 是* | *confirm_done 时否 |
+| `status_before` | VARCHAR(32) | 否 | Action 状态 |
+| `status_after` | VARCHAR(32) | 否 | |
+| `content_kind` | VARCHAR(16) | 是 | `post`/`comment`/`none` |
+| `content_id` | INT | 是 | |
+| `content_status_before` | VARCHAR(32) | 是 | |
+| `content_status_after` | VARCHAR(32) | 是 | |
+| `created_at` | TIMESTAMPTZ | 否 | DEFAULT now；INDEX |
+
+索引：`(action_id, created_at DESC)`；`(campaign_id, created_at DESC)`。  
+Archive **不得** CASCADE 清本表。
+
+### 1.3b RESTRICT ↔ 清理 / 硬删生命周期（四轮 P0 — 可执行顺序）
+
+保留期默认：**review_events = 365d**；**attempts = 180d**；**终态 actions = 365d**（与现有清理对齐处写入常量）。
+
+**A. `cleanup_expired_campaign_data()` 顺序（冻结）：**
+
+1. 删除 **已到期** 的 `review_events`（`created_at < now-365d`）。  
+2. 删除已到期 attempts。  
+3. 删除已到期终态 actions（此时无未到期 review 挡住 RESTRICT）。  
+4. **若** action 仍有未到期 review → **跳过该 action**（记 metrics `cleanup_skipped_audit_retained`），不得报错整批失败。
+
+**B. Hard Delete Campaign：**
+
+1. 未结案 > 0 → 409 `open_actions`。  
+2. 存在 **任意** review_events（无论是否到期）→ **默认 409 `audit_retained`**，body 含 count + 最早/最晚 `created_at`。  
+3. **例外：** 显式二次确认 API `force_purge_audit=true` + 管理员角色 + 再写一条 **site 级** 审计「授权清除核实记录」后，**先删**该 campaign 下全部 review_events，再删 campaign（仍 RESTRICT 语义：清除是显式步骤，不是 CASCADE）。
+
+**C. 人工提前清除审计：** 仅管理员；独立端点；必填 reason；只删指定 campaign/action 的 review_events；留 site 审计。
 
 ### 1.4 并发与事务
 
-- 核实 + 内容同步 + review INSERT **同事务**  
-- Action：`UPDATE ... WHERE status='needs_review'`；0 行 → 409  
+- 核实 + 内容 + review INSERT 同事务；锁序见 §4.3  
+- Action：`WHERE status='needs_review'`；0 行 → 409  
 - 旧 retry / 批量：needs_review → 400 / skip
+
+### 1.7 Comment permalink 派生（四轮 P1）
+
+不新增 DB 列。展示/写入 review `evidence_reference` 时：
+
+```text
+优先：若 target_post_url 非空 → f"{normalize_post_url(target_post_url)}/{reddit_comment_id}/"
+否则：若 target_thing_id 可解析为帖 → 官方 reddit 评论 URL 模板（常量）+ comment_id
+否则：仅存 `t1_{reddit_comment_id}` 形式引用，UI 标「链接不完整」
+```
+
+单测覆盖三种输入；禁止「只拼 comment_id」无父帖上下文。
 
 ### 1.5 文件清单
 
@@ -238,23 +298,55 @@ R3-A 验收 **不依赖** R3-B；文档与 PR 不得声称「评论配置变更�
 | **Archive** | 永久停规划；保留历史；可仍有未结案 | **200** + `open_action_counts` |
 | **Hard Delete** | 仅未结案=0 且确认放弃保留期审计 | 未结案>0 → **409** |
 
-### 4.3 锁协议（P0）
+### 4.3 统一锁顺序（四轮 P0 — 可编码）
 
-**仅 archive 接口 FOR UPDATE 不够。** 凡创建 Action / 领取 generation|execution / tick 规划：须先锁同一 Campaign 行，或 `UPDATE ... WHERE accepting_new_work IS TRUE AND archived_at IS NULL` 校验 rowcount。归档后禁止新建/领取。
+**全局顺序（禁止反转）：`Campaign 行 → Action 行 → Attempt 行`。**
 
-Hard delete：`FOR UPDATE` → COUNT open=0 否则 409；注意 review_events **RESTRICT**。
+对照现状缺口（`main`）：`_create_campaign_post/comment` 未先锁 Campaign；`claim_due_actions_batch` 先 `FOR UPDATE SKIP LOCKED` Action；`_claim_generate/_claim_execute` 只改 Action —— 实施必须改齐。
 
-必测 TOCTOU：tick 与 hard-delete 双事务（**PostgreSQL 集成**）。
+| 路径 | 协议 |
+| --- | --- |
+| 创建 Action（post/comment/upvote 骨架） | `SELECT campaign FOR UPDATE` → 校验 `archived_at IS NULL` 且 accepting → INSERT action |
+| Tick / 规划 | 同上；或 `UPDATE campaign SET … WHERE id=? AND archived_at IS NULL` 影响行校验后再规划 |
+| **批量领取** `claim_due_actions_batch` | **先**按待领 action 所属 `campaign_id` **去重后逐个** `FOR UPDATE` Campaign（archived 则跳过该批 campaign 的 actions）→ 再对该 campaign 下 actions `FOR UPDATE SKIP LOCKED` |
+| `_claim_generate` / `_claim_execute` | 事务内：锁 Campaign（同序）→ 校验未归档 → 再条件 UPDATE Action 租约 |
+| Archive / Hard delete | `FOR UPDATE` Campaign → …；Hard delete 另见 §1.3b |
 
-### 4.4 归档后清零路径
+禁止：Worker 先锁 Action 再锁 Campaign（死锁风险）。
 
-- Cancel unsent：无 `request_started_at` → `skipped(campaign_archived)`  
-- 已发出 / reconciling / needs_review：人工核实，禁止自动假失败  
-- 否则 Hard Delete 可能长期不可用（刻意）
+Hard delete：open=0；无未清 audit → 409 `audit_retained`（§1.3b）。  
+PG 双事务测：tick vs archive；tick vs hard-delete；claim vs archive。
 
-### 4.5 测试
+### 4.4 `request_started_at` 判定对象（四轮 P0）
 
-`test_archive_200_with_open_counts` · `test_hard_delete_409` · `test_tick_blocked_after_archive` · `test_cancel_unsent_after_archive` · `test_concurrent_archive_vs_tick_pg`
+字段在 **`RedditCampaignActionAttempt`**，**不在** Action。
+
+**Cancel unsent / 「未发出可安全 skipped」当且仅当：**
+
+1. 取该 Action 下 `phase='execution'` 的 attempts；  
+2. **不存在**任一 execution attempt 满足 `request_started_at IS NOT NULL`；  
+3. generation 阶段的 AI 请求 **不算**「已发往 Reddit」——有 `phase='generation'` 且 in-flight 时：允许 generation **完成落库**，但 **禁止**进入 execution；归档后迟到的 generation worker：提交前再读 Campaign，若已 archive → 结果可落内容/generation_status，**不得**把 Action 领去执行或清掉 needs_review。
+
+伪代码意图：
+
+```text
+def is_execution_unsent(action):
+    return not exists(
+      attempts where action_id=action.id
+      and phase='execution'
+      and request_started_at is not null
+    )
+```
+
+### 4.5 归档后清零
+
+- `is_execution_unsent` → `skipped(campaign_archived)`  
+- 已有 execution `request_started_at` / reconciling / needs_review → 人工核实  
+- Hard delete 可能长期 409（刻意）
+
+### 4.6 测试
+
+含：`test_lock_order_claim_locks_campaign_first` · `test_cancel_unsent_ignores_generation_only_requests` · `test_late_generation_after_archive_no_execute` · PG 并发套件
 
 ---
 
@@ -277,53 +369,41 @@ Hard delete：`FOR UPDATE` → COUNT open=0 否则 409；注意 review_events **
 
 **项目隔离：** 本文件 = 项目 A（Reddit Reliability）。Authority & GEO = 项目 B，另任务。
 
-## 8. 可冻结检查（三轮 — 开工前）
+## 8. 可冻结检查（四轮 — 开工前）
 
-- [ ] R1：review_events + evidence_* + RESTRICT/保留期  
-- [ ] R1：post/comment 列对照；comment permalink 派生策略签字  
-- [ ] R1：upvote confirm 必须 attestation  
-- [ ] R2：互斥 SQL + **created_at 半开区间 UTC**  
-- [ ] R3-A：不用 subreddits 门控评论  
-- [ ] R3-B：勾选 **B1 或 B2**（或不做 R3-B）  
-- [ ] R4：Archive/Hard-delete API 分离  
-- [ ] R4：创建/领取/tick **全路径**锁协议 + PG 并发测计划  
-- [ ] R4：归档后 cancel unsent 流程  
-- [ ] 实施分支基于 **main**  
+- [ ] R1：§1.3 **完整字段表** + 类型/NULL/FK/索引写入迁移草案或字典  
+- [ ] R1：§1.3b 清理顺序 + hard delete `audit_retained` + 授权清除  
+- [ ] R1：§1.1b confirm_not_happened 矩阵 + §1.7 permalink  
+- [ ] R2：created_at 半开 UTC  
+- [ ] R3-A / R3-B B1|B2  
+- [ ] R4：API 分离  
+- [ ] R4：锁序 Campaign→Action→Attempt；batch claim 先锁 campaign  
+- [ ] R4：§4.4 `request_started_at` 仅 execution phase  
+- [ ] PG 并发测计划列入 PR  
+- [ ] 分支基于 **main**；不与 SEO_Growth 整树合并  
 
-**未全勾选 → 禁止大规模自动开发。**
+**未全勾选 → 禁止大规模自动开发。v1.3 仍非冻结版。**
 
 ## 9. 验收表（PR）
 
-| ID | 项 | ☐ |
-| --- | --- | --- |
-| R1.1–R1.6 | 拒重试/证据/内容同步/409/upvote/派生 permalink | |
-| R2.1–R2.3 | unknown/分母/时间窗 | |
-| R3.1–R3.2 | 评论不被误杀；发帖社区规则 | |
-| R4.1–R4.4 | archive 200；hard-delete 409；tick 阻断；PG 并发 | |
-| T | 新测全绿 | |
-
----
+| ID | 项 |
+| --- | --- |
+| R1 | 字段表/清理生命周期/证据/矩阵/permalink |
+| R2 | 统计口径+时间窗 |
+| R3 | 评论不被误杀 |
+| R4 | 锁序+cancel unsent+PG 并发 |
+| T | 全绿 |
 
 ## 10. 评审映射
 
-| 轮次意见 | 本版 |
-| --- | --- |
-| 初评 P0 needs_review 直重试 | §1 |
-| 初评 P1 统计虚高 | §2 |
-| 初评 P1 评论 subreddit | **§3 纠正为勿复用 subreddits** |
-| 初评 P1 删除级联 | §4 |
-| 复审 R1 内容同步 + 独立事件表 | §1.1–1.2 |
-| 复审 R2 SQL 边界 | §2.1 |
-| 复审 R3 业务模型 | §3 |
-| 复审 R4 并发 / 软删 | §4 |
-| 三轮 R1 evidence + RESTRICT | §1.2–1.3 |
-| 三轮 R2 created_at 时间窗 | §2.2 |
-| 三轮 R3-B B1/B2 | §3.2 |
-| 三轮 R4 全路径锁 + API 分离 | §4.2–4.3 |
-| 三轮 9.0/10 补充后冻结 | §8 |
+| 轮次 | 要点 | 本节 |
+| --- | --- | --- |
+| 四轮 | 字段表退化 | §1.3 |
+| 四轮 | RESTRICT vs cleanup | §1.3b |
+| 四轮 | 锁序反转 | §4.3 |
+| 四轮 | request_started_at | §4.4 |
+| 四轮 | 8.6/10 勿冻 | §8 |
 
----
+## 11. 任务卡（§8 全勾后）
 
-## 11. 给执行 Agent 的任务卡（§8 全勾后）
-
-> 在 **main** 派生分支按本文件 **v1.2** 实现 R1–R4。核实须 evidence + review_events（RESTRICT）；统计用 created_at 半开 UTC；评论不用 subreddits；Archive/Hard-delete 分离且 tick/领取与归档同锁协议；PG 并发测必做。TDD；PR 附 §9。与 Authority/GEO 分任务。
+> **main** 分支按 **v1.3** 实现 R1–R4。完整 review_events 迁移；清理先 review 再 action；Hard delete 遇审计 409；锁序 Campaign→Action→Attempt；cancel 仅看 execution.`request_started_at`。TDD+PG。与 Authority/GEO 分任务。

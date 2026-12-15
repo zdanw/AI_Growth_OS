@@ -1,17 +1,12 @@
 # Authority & GEO Engine（三期：外链诊断 + GEO 可见度）Implementation Plan
 
-> **Version:** v0.3（2026-12-15）——三轮：coverage scope、generation 原子发布、ValidBenchmark、GEO 输入快照与环比规则。**未冻结，禁止开工。**  
-> **文档结构：** 总执行文档 + `phase3-execution/`；设计权威 = 规格 **v0.3**。  
-> **For agentic workers（冻结后）：** 禁止与 Reddit `main` 三期混任务；禁止单 Agent 跑完 M0–M3。  
-> **流程硬门禁：** M0 冻结包 + OQ1–OQ8 关闭后才允许 T1+。
+> **Version:** v0.4（2026-12-15）——四轮：单调 generation 发布、证据按 scope、OQ5 整代冻结、零分母 null、环比去矛盾。**未冻结，禁止开工。**  
+> **设计权威：** 规格 **v0.4**。与 Reddit 项目 A 隔离；`main`↔`SEO_Growth` 无共同祖先叙事下 **禁止整树合并**。  
+> **硬门禁：** 冻结包 + 剩余 OQ 关闭后才 T1+；**禁止**先实现 generation/diagnosis。
 
-**Goal:** 外链数据面（按 generation）+ 层 6 真规则（含潜在差集机会）+ GEO 人工采集与 Mention / Citation / Competitor Mention Rate（含覆盖率门禁）；HITL 建议；不自动外联。
+**Goal:** 同前；证据与 current 指针按 scope 单调、可复算。
 
-**Architecture:** 复用 FastAPI + PostgreSQL + Redis/ARQ + React。新增 Backlink ingest、GEO collection run 状态机、R4/R5 规则、Visibility 页；诊断证据钉住扩展；Agent `task_type` 扩展。
-
-**Tech Stack:** 同一/二期。无新 LLM 供应商。GEO v1 **不**调用外部 AI 平台 API。
-
-**Spec:** `docs/superpowers/specs/2026-12-15-phase3-authority-geo-design.md`（**v0.3**）  
+**Spec:** `docs/superpowers/specs/2026-12-15-phase3-authority-geo-design.md`（**v0.4**）  
 **战略来源：** `docs/superpowers/计划.md`（外链 24–27；Citation Gap；三指标）
 
 ---
@@ -27,9 +22,9 @@
 | D5 | Mention + Citation + **Competitor Mention Rate** |
 | D6 | 总执行文档 + 子计划 |
 | D7 | HITL |
-| D8 | edges + **scope coverage** + 原子发布 + fingerprint 幂等 |
+| D8 | scope + **单调发布** + 整代 + fingerprint 幂等；证据数组按 scope |
 | D9 | P0 确定性解析 |
-| D10 | ValidBenchmark = full ∧ coverage≥τ |
+| D10 | ValidBenchmark = full ∧ coverage≥τ ∧ parsed_ok>0；零解析→指标 null |
 | D11 | GEO snapshot 钉住品牌/竞品/parser 版本 |
 
 ---
@@ -68,7 +63,7 @@
 
 | M | 内容 | 验收标准（摘要） | 状态 |
 | --- | --- | --- | --- |
-| **M0** | 设计冻结包 | OQ1–OQ8 关闭；冻结包文件入库 | **v0.3 草案（三轮 8.7/10，未冻结）** |
+| **M0** | 设计冻结包 | OQ1–4,6–8 关闭；冻结包入库 | **v0.4 草案（四轮 8.4/10，未冻结）** |
 | **M1** | 外链数据面 + R4 规则 + Diagnosis 层 6 | 导入幂等；NEED/GAP 夹具 hit/miss/blocked；真站可导入 GSC 导出并出层 6 finding；占位规则下线 | 未开始 |
 | **M2** | GEO 问题库 + 采集 run + 三指标 + Visibility | run 状态机；指标公式夹具；无 run 不伪报；Visibility 双语 | 未开始（门禁：M1 PASS） |
 | **M3** | Agent 编排打通 + Chat 上下文增量 + 可靠性矩阵执行 + 手工清单 | 新 task_type 全状态机；跨站隔离；矩阵全绿；manual checklist | 未开始（门禁：M1+M2 PASS） |
@@ -149,10 +144,10 @@ apps/web/src/pages/DataSourcesPage.tsx        # 导入入口增量
 - [ ] **OQ2** GEO platforms 枚举  
 - [ ] **OQ3** GEO findings 路径  
 - [ ] **OQ4** 竞品 CSV 最小列集  
-- [ ] **OQ5** edges 世代策略  
+- [x] **OQ5** 整代快照（已写入规格 §5.1）  
 - [ ] **OQ6** τ 默认 0.8  
-- [ ] **OQ7** export_kind 枚举 + 五类样例夹具  
-- [ ] **OQ8** 竞品 CSV 展示免责声明  
+- [ ] **OQ7** export_kind + 五类夹具  
+- [ ] **OQ8** 竞品 CSV 免责声明  
 
 ### M0 不做
 
@@ -345,7 +340,8 @@ OPEN_QUESTIONS_LEFT: ...
 | --- | --- | --- |
 | v0.1 | 2026-12-15 | 初稿 |
 | v0.2 | 2026-12-15 | 二轮补丁 |
-| v0.3 | 2026-12-15 | 三轮：scope / 原子发布 / ValidBenchmark / 输入快照 / 环比；Spec 引用修正 |
+| v0.3 | 2026-12-15 | 三轮 |
+| v0.4 | 2026-12-15 | 四轮：单调发布 / scope 证据 / OQ5 / 零分母 / 环比 |
 
 ---
 

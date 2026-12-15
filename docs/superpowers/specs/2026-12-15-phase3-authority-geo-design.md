@@ -1,7 +1,7 @@
 # AI Growth OS — Authority & GEO Engine（第三期）设计规格
 
 **日期：** 2026-12-15  
-**状态：** **草案 v0.3 — 三轮：coverage scope、generation 原子发布、ValidBenchmark 与门禁统一、GEO 输入配置快照、可比性规则；仍为 DRAFT，M0 未冻结，禁止业务代码**  
+**状态：** **草案 v0.4 — 四轮：generation 单调发布防旧盖新、证据按完整 scope 钉住、OQ5 冻结整代、ValidBenchmark/零分母、环比去矛盾；仍为 DRAFT，M0 未冻结，禁止业务代码**  
 **范围：** 子项目 C — Authority & GEO Engine（外链诊断因果链层 6 + GEO 可见度监测）  
 **上游依据：**  
 - 战略：`docs/superpowers/计划.md`（模块 G 外链 24–27；Citation Gap；Mention / Citation）  
@@ -22,7 +22,7 @@
 | D5 | GEO 指标 P0 | **AI Mention Rate + AI Citation Rate + Competitor Mention Rate**（原「Competitor Share」更名，公式不变） |
 | D6 | 文档结构 | 设计规格 + 总执行文档 + `phase3-execution/` |
 | D7 | 红线继承 | HITL；AI 零站点写入；不自动外联 |
-| D8 | 外链版本 | edge 必带 `import_job_id`+`generation`；coverage 按 **scope**（见 §5.1）；原子发布 |
+| D8 | 外链版本 | scope coverage；**单调发布**（旧 generation 不得覆盖更新的 current）；整代快照（OQ5 关闭） |
 | D9 | GEO 解析 | P0 仅确定性规则；禁止 raw→外部 LLM |
 | D10 | GEO 基准门禁 | `ValidBenchmark = (completion_type=full) ∧ (coverage_rate≥阈值)`；`complete`≠数据完整 |
 | D11 | GEO 可复现 | snapshot 钉住品牌/竞品/解析/归一化版本 |
@@ -227,14 +227,23 @@ POST /backlinks/imports（multipart CSV + source + optional competitor_key）
 
 禁止「一个 site+competitor_csv 指针代表所有竞品集」。
 
-**Generation 发布协议（P0）：**
+**Generation 发布协议（P0 — 四轮防旧盖新）：**
 
-1. 创建 import job → 分配新 generation（状态 `importing` / `pending_publish`）。  
-2. 所有 edges **写入该 generation**（失败 job 的 generation **不得**成为 current）。  
-3. 校验通过 → **同一事务**将 `backlink_coverage` 的该 scope `current_generation` 原子切换到本代。  
-4. 历史报告 / 诊断只读钉住 generation；当前 API 读 coverage.current。  
-5. **Fingerprint 幂等：** 同 scope 下相同文件 fingerprint → 不分配新 generation（返回已有 job / 409 幂等）；避免无意义堆版本。  
-6. 推荐整代替换语义：新 current 生效后旧代只读保留至 TTL（OQ5 若仍开放则与本条一并签字）。
+1. 创建 import job → 分配新 generation（`importing` / `pending_publish`）。**同 scope 同时仅允许一个 `importing|pending_publish` job**（第二导入 409 `import_in_progress`），**或**允许多 job 但发布必须过单调门（见下）——**本期冻结：两者都要**：排队单活跃导入 + 发布单调校验。  
+2. Edges 只写入本 job 的 generation；失败 job **永不**成为 current。  
+3. 发布事务（job 成功与 coverage 指针 **同事务**）：  
+   ```sql
+   UPDATE backlink_coverage
+   SET current_generation = :g, ...
+   WHERE scope_keys...
+     AND (current_generation IS NULL OR current_generation < :g)
+   ```  
+   `rowcount=0` → 本代 **作废为 superseded**（不报「成功当前」）；避免 gen10 慢任务覆盖已发布的 gen11。  
+4. 当前 API 只读 `current_generation`；诊断/历史只读钉住代。  
+5. Fingerprint 幂等：同 scope 同 fingerprint → 不新开 generation。  
+6. **OQ5 关闭（冻结）：整代快照替换**；旧代只读保留至 TTL；**不做**跨代增量 UPSERT 拼视图。
+
+**Scope 唯一约束：** `(site_id, source, export_kind, competitor_key)`；`competitor_key` 对 GSC **统一存空字符串 `''`，禁止 NULL**（避免 PG UNIQUE 多 NULL）。
 
 ### 5.2 GEO 表
 
@@ -245,15 +254,36 @@ POST /backlinks/imports（multipart CSV + source + optional competitor_key）
 | `geo_raw_answers` | 槽位 raw 文本 + 粘贴人/时间 + **测量环境**（§7.2）；write-once |
 | `geo_run_result_snapshots` | 不可变解析结果、指标、覆盖率；**输入配置钉住**（§5.4） |
 
-### 5.3 证据钉住增量（诊断 `evidence_snapshot_json`）
+### 5.3 证据钉住增量（按 **完整 scope**，四轮 P0）
 
-在二期 15 项清单上**追加**（缺一不可，若规则 gate 需要该源）：
+禁止只存「按 source 一个 generation」。冻结结构：
 
-- `backlink_coverage_generation`（按 source）  
-- `backlink_input_fingerprint`  
-- `geo_run_id` / `geo_result_snapshot_id`（仅当启用 GEO 规则时）
+```json
+"backlink_scopes": [
+  {
+    "site_id": "...",
+    "source": "gsc_export",
+    "export_kind": "top_linking_sites",
+    "competitor_key": "",
+    "generation": 11,
+    "import_job_id": "...",
+    "fingerprint": "..."
+  },
+  {
+    "source": "competitor_csv",
+    "export_kind": "",
+    "competitor_key": "comp_a",
+    "generation": 3,
+    "import_job_id": "...",
+    "fingerprint": "..."
+  }
+]
+```
 
-无外链覆盖时：R4 → `blocked(backlink_coverage_missing)`，**不得**回退为 `not_implemented`。
+`R4-LINK-GAP-001` 必须同时钉住：**本站 scope 代** + **竞品 scope 代** + `competitor_set` 元数据版本。  
+另：`geo_run_id` / `geo_result_snapshot_id`（若启用 GEO 规则）。
+
+无覆盖：R4 → `blocked(backlink_coverage_missing)`，非 `not_implemented`。
 
 ### 5.4 GEO snapshot 输入配置钉住（三轮 P1→P0 建议升 P0）
 
@@ -326,16 +356,21 @@ GEO 规则依赖最近一次 **解析完成** 的 run 快照；无 run → `bloc
 - run `status=complete` = **解析任务已完成**（不等于数据完整）。  
 - `data_quality` / `ValidBenchmark` 单独表达可信度。
 
-**ValidBenchmark（统一门禁，消除 OR/AND 冲突）：**
+**槽位与 `full`（四轮冻结）：**
+
+- `expected_slots` = 题库必答槽位数（v1：**全部** `(question, platform)` 均为必答；无「可选槽位」——若未来加可选，须另字段且 **不计入** expected/answered 分母，除非显式改契约）。  
+- `completion_type=full` **当且仅当** `answered_slots == expected_slots`（关闭采集时）。  
+- `coverage_rate = parsed_ok_slots / expected_slots`。  
+- **`parsed_ok_slots = 0`：** Mention/Citation/Competitor Mention Rate 返回 **`null`**（JSON null），`data_quality=no_parsed_slots`；**禁止**除零或伪报 `0%`。
+
+**ValidBenchmark：**
 
 \[
-\mathrm{ValidBenchmark}=(completion\_type=\mathrm{full})\land(coverage\_rate\ge\tau)
+\mathrm{ValidBenchmark}=(completion\_type=\mathrm{full})\land(coverage\_rate\ge\tau)\land(parsed\_ok\_slots>0)
 \]
 
-默认 \(\tau=0.8\)（OQ6）。  
-**仅 ValidBenchmark** 可用于正式 GEO finding `open` 与「基准」UI。  
-非基准：指标仍可返回，但强制 `data_quality=insufficient_coverage`；规则 → `insufficient_data`。  
-若未来允许「高覆盖 partial」出 finding，须**另开**规则集，禁止与本式并存为 OR。
+默认 \(\tau=0.8\)（OQ6）。仅此时 finding 可 `open`、UI 可标「基准」。  
+`status=complete` 仅表示解析跑完。
 
 **禁止：** 跨 run 混合；展示绑 `geo_run_id`。
 
@@ -352,18 +387,20 @@ GEO 规则依赖最近一次 **解析完成** 的 run 快照；无 run → `bloc
 | `collector_mode` | `manual` |
 | `session_notes` | 可选 |
 
-### 7.3 环比可比性（三轮 P1）
+### 7.3 环比可比性（四轮修正 — 去掉逻辑矛盾）
 
-两次 GEO run **允许趋势结论**当且仅当：
+**允许自动趋势结论（上升/下降）** 当且仅当 **全部**满足：
 
 - platform 一致  
 - locale/region 一致  
-- 题库可对齐（同 bank_version 或显式题目映射）  
-- `web_search_enabled` 一致（含同为 null 的策略：null≠true/false，不可比）  
-- model_label 一致 **或** UI 标「模型不可比」  
-- snapshot 内 `parser_version` + 品牌/竞品实体指纹一致或声明兼容  
+- 题库可对齐  
+- `web_search_enabled` 一致（`null` 只与 `null` 可比；null≠true/false）  
+- **`model_label` 一致且非空**（不同或缺失 → **不可**出趋势，仅并列）  
+- `parser_version` 一致  
+- **`normalization_version` 一致**  
+- 品牌/竞品实体指纹一致（或显式兼容表，v1 不做兼容表则必须一致）  
 
-否则只展示并列数字，**禁止**自动文案「可见度下降/上升」。
+模型不同时：UI 可并列展示并标注「模型不可比」，**禁止**再进入「允许趋势」分支。
 
 ---
 
@@ -431,12 +468,12 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 2. **OQ2** GEO platforms 枚举终值（建议 `chatgpt` / `gemini` / `perplexity` / `other`）  
 3. **OQ3** GEO findings 路径：推荐独立 geo 快照 + 可选生成 findings（确认或改选）  
 4. **OQ4** 竞品 CSV 最小列集 + 样例  
-5. **OQ5** edges 世代：整代替换保留旧代 vs 增量（推荐整代；与 §5.1 发布协议一并签）  
+5. ~~OQ5~~ **已关闭：** 整代快照替换，旧代只读 TTL（§5.1）  
 6. **OQ6** \(\tau\) 是否 0.8  
-7. **OQ7** GSC `export_kind` 枚举终值 + 五种样例夹具（Top Linking Sites / Top Linked Pages / Latest Links / More Sample Links / 竞品 CSV）  
-8. **OQ8** 竞品 CSV 是否允许与 GSC 同 scope 展示（文案：非 GSC 官方竞品查询）  
+7. **OQ7** export_kind 枚举 + 五类夹具  
+8. **OQ8** 竞品 CSV 免责文案  
 
-**已关闭写入正文：** Competitor Mention Rate；potential_gap；D9；ValidBenchmark 与式；coverage scope 维度；generation 原子发布；snapshot 输入钉住；环比规则。
+**已关闭：** Mention Rate 命名；potential_gap；D9；ValidBenchmark+零分母；scope；单调发布；证据按 scope；整代；环比去矛盾；输入快照。
 
 ---
 
@@ -455,7 +492,7 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 | 队列 / 保留运维增量 | |
 | 样例夹具 | backlinks + geo |
 
-**冻结条件：** OQ1–OQ8 关闭；冻结包文件入库；一/二期语义未破坏；**禁止此前写业务代码**。
+**冻结条件：** OQ1–OQ4、OQ6–OQ8 关闭；冻结包入库；**禁止此前写业务代码 / 禁止先实现 generation+diagnosis。**
 
 ---
 
@@ -463,9 +500,8 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 
 | 轮次 | 结论 | 待办 |
 | --- | --- | --- |
-| v0.1 | 草案 | — |
-| v0.2 | 8/10 | 五项补丁 |
-| v0.3 三轮 | **8.7/10，M0 继续评审** | scope/发布/ValidBenchmark/快照已写入；关 OQ + 落冻结包；**勿开工** |
+| v0.3 | 8.7/10 | |
+| v0.4 四轮 | **8.4/10，M0 未冻结** | 单调发布+scope 证据已写入；关剩余 OQ；落冻结包；**勿开工** |
 
 ---
 
