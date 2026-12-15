@@ -1,7 +1,8 @@
 # CHAT_CONTEXT_CONTRACT（M0 权威 · 二期）
 
-**日期：** 2026-12-04  
-**状态：** 草案 v0.1（M0 评审中，**未冻结**）  
+**日期：** 2026-12-09  
+**状态：** **已冻结** v0.2（2026-12-09）  
+**评审记录：** 2026-12-09 — 用户授权交叉审查通过（接入对齐 + 生产级收敛方案 A）；阻塞项已关闭（egress 矩阵 47、R1 快照字段名、API rate_limit fail-open、路径 `/api/v1`、诊断分级门禁）。  
 **配套：** 主 Spec §4.3/§5；字典增量 `DATA_DICTIONARY_PHASE2.md`（chat_sessions/chat_messages）；限额见 `LLM_PROVIDER_CONTRACT.md`
 
 ## 1. 定位与数据范围

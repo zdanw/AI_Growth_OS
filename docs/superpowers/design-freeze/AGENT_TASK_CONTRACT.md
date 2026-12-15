@@ -1,7 +1,8 @@
 # AGENT_TASK_CONTRACT（M0 权威 · 二期）
 
-**日期：** 2026-12-04  
-**状态：** 草案 v0.1（M0 评审中，**未冻结**）  
+**日期：** 2026-12-09  
+**状态：** **已冻结** v0.2（2026-12-09）  
+**评审记录：** 2026-12-09 — 用户授权交叉审查通过（接入对齐 + 生产级收敛方案 A）；阻塞项已关闭（egress 矩阵 47、R1 快照字段名、API rate_limit fail-open、路径 `/api/v1`、诊断分级门禁）。  
 **配套：** 主 Spec §4.2/§5；字典增量 `DATA_DICTIONARY_PHASE2.md`（agent_tasks 表 + 组合 CHECK）
 
 ## 1. 定位与产品语义红线
@@ -67,6 +68,15 @@ completed → （终态，不可迁移）
 - 职责：findings 按因果链排序 → 按 finding_identity 跨规则去重合并（同页面同问题合并展示）→ 产出优先级任务清单草稿（全部 proposed，待人工批准）。
 - **禁止**：否决/修改 findings 内容；跳过审批直接置 approved。
 
+### 7.1 建议生成双入口优先级（冻结）
+
+| 入口 | 用途 | 幂等 |
+| --- | --- | --- |
+| `POST /diagnosis/findings/{id}/suggestion` | 用户对**单条** finding 显式生成 | 同 finding+task_type 部分唯一索引；已有有效未完成任务 → 409 |
+| Manager 编排骨牌 | run complete 后**批量**为高优先级 findings 生成草稿 | 同 `(site_id, run_id)` 批次指纹；已由人工入口生成的 finding **跳过**，不覆盖、不重复 |
+
+人工单条入口优先于编排骨牌；编排不得重置已 `approved`/`completed`/`dismissed`/`blocked` 的任务。
+
 ## 8. 与 Chat 的边界
 
-Chat 可**读取** agent_tasks 用于上下文，但**禁止**创建/迁移任务；建议生成唯一入口为 `POST /diagnosis/findings/{id}/suggestion`（及编排骨牌）。
+Chat 可**读取** agent_tasks 用于上下文，但**禁止**创建/迁移任务。

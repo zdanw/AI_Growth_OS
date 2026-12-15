@@ -1,7 +1,8 @@
 # AI_DIAGNOSIS_RULES（M0 权威 · 二期）
 
-**日期：** 2026-12-04  
-**状态：** 草案 v0.1（M0 评审中，**未冻结**）  
+**日期：** 2026-12-09  
+**状态：** **已冻结** v0.3（2026-12-09）——含 `brand_name` 写入路径与 R1↔crawl 映射。  
+**评审记录：** 2026-12-09 — 用户授权交叉审查通过（接入对齐 + 生产级收敛方案 A）；阻塞项已关闭（egress 矩阵 47、R1 快照字段名、API rate_limit fail-open、路径 `/api/v1`、诊断分级门禁）。  
 **配套：** 主 Spec `specs/2026-12-04-ai-growth-engine-design.md`；字典增量 `DATA_DICTIONARY_PHASE2.md`  
 **冻结判定：** 本文档与字典/OpenAPI/矩阵交叉一致、无待定缺口、人工评审通过后才可冻结。
 
@@ -33,7 +34,21 @@
 }
 ```
 
-品牌词来源 = **`business_profiles.profile_json` 的 `brand_name` 键**（一期 `business_profiles` 无独立列，profile_json 为自由 JSONB，二期在此冻结该键契约）+ 配置 `brand_terms_extra` + 每规则 `brand_terms`（三者并集，小写匹配）。**降级：** `brand_name` 键缺失且未配置 `brand_terms_extra` → 品牌过滤标记 `insufficient_data`（R2 规则输出 `rule_status=blocked`，不得当作「无品牌词」放行）。
+### 1.3 品牌词契约 `brand_name`（一期接入说明）
+
+一期 `business_profiles` **无独立列**，仅有自由 JSONB `profile_json`。二期冻结键契约如下（**不改一期表结构**）：
+
+| 项 | 冻结值 |
+| --- | --- |
+| 键路径 | `business_profiles.profile_json.brand_name` |
+| 类型 | JSON string；trim 后非空；实现侧小写匹配 |
+| 写入 API | 一期既有 `PUT /api/v1/sites/{site_id}/business-profile`（body.`profile_json` 含该键） |
+| 写入 UI | `BusinessProfilePage`：二期增加「品牌名」字段（必填提示；空值允许保存，但诊断 R2 将 blocked） |
+| 种子/验收 | 真实站点验收前必须写入有效 `brand_name`，或在规则配置中提供 `brand_terms_extra` |
+
+**品牌词并集（匹配时小写）：** `profile_json.brand_name`（若存在）∪ `config_json.brand_terms_extra` ∪ 每规则 `brand_terms`。
+
+**降级（冻结）：** `brand_name` 缺失/空白 **且** `brand_terms_extra` 为空（且规则自身 `brand_terms` 也为空）→ 需要品牌过滤的 R2 规则输出 `blocked`（`blocked_reason=brand_terms_missing`），**不得**当作「无品牌词」放行过滤。仅依赖规则内硬编码 `brand_terms` 时仍可执行。
 
 ## 2. 规则通用规格（15 字段）
 
@@ -96,29 +111,36 @@
 | 字段 | 定义 |
 | --- | --- |
 | required_sources | crawl |
-| input_fields | `crawl_urls.status/fail_reason`、`money_pages.url_identity_id` |
-| query_semantics | 取每个 money page 最近一次 crawl_url 记录（按 attempted_at desc），筛选终态 failed 及其 fail_reason |
+| input_fields | `crawl_urls.status`、`crawl_urls.error`、`crawl_urls.http_status`、`crawl_urls.fetched_at`、`money_pages.url_identity_id` |
+| query_semantics | 取每个 money page 在**最近一次成功完成的 crawl job**（或站点最新 job）中对应 `crawl_urls` 行；按下方映射表分类；命中失败/拦截类则出 finding |
 | time_window | 最近 1 次 crawl job 周期 |
 | threshold | ——（终态即触发，无阈值） |
 | threshold_config | `enabled` |
 | minimum_sample | 1 |
 | data_quality_gate | crawl_no_data 门禁（§3.2） |
 | severity | money page 高 LPV（Top10）→ high；其余 → medium |
-| evidence_schema | `{crawl_url_id, final_status, fail_reason, attempted_at}` |
-| finding_identity | site + R1-TECH-001 + page(url_identity_id) |
-| suggestion_template | 「页面 {url} 最近抓取失败（{fail_reason}）：请人工确认页面可达性、robots 规则与服务器日志；记录排查结论到经验字段。」 |
-| limitations | **爬取状态五分不得混淆，且必须映射到一期真实枚举（见下表），禁止另造状态语义**：`failed_fetch`（任务/网络失败）≠ `robots_blocked`（被 robots 禁止）≠ `ssrf_blocked`（安全拦截）≠ `unreachable`（页面确实不可达）≠ `not_crawled`（从未爬取）。一期 `crawl_urls.status ∈ {skipped, failed, fetched}`（error 字段细分原因），**无法区分「任务失败」与「页面不可达」**——两者统一映射为 `crawl_task_failed` 风险信号并在 limitations 声明；仅 robots/ssrf/skipped 可精确分类 |
+| evidence_schema | `{crawl_url_id, status, error, http_status, fetched_at, mapped_class}` |
+| finding_identity | site + R1-TECH-001 + page(url_identity_id) + mapped_class |
+| suggestion_template | 「页面 {url} 最近抓取结果为 {mapped_class}（status={status}, error={error}）：请人工确认可达性、robots 与服务器日志；记录排查结论到经验字段。」 |
+| limitations | 一期**无法**区分「任务/网络失败」与「页面真实不可达」——二者均归入 `crawl_fetch_failed`；禁止把 `skipped`/`robots`/`ssrf` 与 fetch 失败混报为同一 finding_identity |
 
-**R1 五状态 → 一期枚举映射表（权威）：**
+### R1 ↔ 一期 `crawler.py` 枚举映射（权威 · 对照 `apps/api/app/services/crawler.py`）
 
-| 规则状态 | 一期 `crawl_urls` 判定 |
-| --- | --- |
-| `not_crawled` | 无行（由 R1-TECH-002 处理） |
-| `crawl_task_failed`（含页面不可达，一期无法二分） | `status='failed'` AND `error != 'ssrf_blocked'` |
-| `robots_blocked` | `status='skipped'` AND `error='robots'` |
-| `ssrf_blocked` | `status='failed'` AND `error='ssrf_blocked'` |
-| `skipped_other`（off_host / unsupported_scheme / infinite_param_trap） | `status='skipped'` AND `error IN (...)` |
-| `fetched_ok` | `status='fetched'` | |
+一期写入：`crawl_urls.status ∈ {fetched, skipped, failed}`；细分原因在 **`error` 文本**（非独立枚举列）。实现必须按本表映射，**禁止**臆造一期未写出的 status。
+
+| 映射类 `mapped_class` | 一期判定（权威） | 产出 finding？ | 说明 |
+| --- | --- | --- | --- |
+| `fetched_ok` | `status='fetched'` | 否 | 成功抓取 |
+| `robots_blocked` | `status='skipped'` AND `error='robots'` | 是（R1-TECH-001） | robots.txt 禁止 |
+| `ssrf_blocked` | `error='ssrf_blocked'`（通常 `status='failed'`，`http_status` 为空） | 是 | SafeHttp 安全拦截；**非**站点不可达 |
+| `policy_skipped` | `status='skipped'` AND `error IN ('off_host','unsupported_scheme','infinite_param_trap','duplicate_normalized')` | 是（低严重度） | 爬虫策略跳过，非 HTTP 失败 |
+| `http_client_skipped` | `status='skipped'` AND `error` ∈ {`too_large`,`non_html`} 或匹配 `http_*`（如 `http_404`） | 是 | 有 HTTP 状态的客户端侧跳过/4xx/5xx；**一期把带 http_status 的错误记为 skipped** |
+| `crawl_fetch_failed` | `status='failed'` AND `error IN ('dns_error','fetch_error')` 或（`status='failed'` 且 `error` 非 `ssrf_blocked`） | 是 | DNS/传输失败等；**与「页面不可达」不可二分** |
+| `not_crawled` | 该 money page 在相关 job 中**无** `crawl_urls` 行 | 否（改由 R1-TECH-002） | 从未入队/未记录 |
+
+**冲突消解顺序（冻结）：** 先匹配 `ssrf_blocked` → `robots` → `policy_skipped` → `http_client_skipped` → `crawl_fetch_failed` → `fetched_ok`；未识别的 `error` 一律归入 `crawl_fetch_failed` 并在 evidence 保留原始 `error` 字符串，同时写审计 `diagnosis.crawl_error_unmapped`（便于回填映射表）。
+
+**与「五态」产品措辞的关系：** 对外报告可用「未爬取 / 抓取失败 / robots 禁止 / 安全拦截 / 策略跳过」五类文案；内部以本表 `mapped_class` 为准。`unreachable` **不是**一期可判定状态，禁止作为独立 mapped_class。
 
 ### R1-TECH-002 money_page_never_crawled
 
@@ -295,7 +317,7 @@
 
 快照**只存规则所需聚合结果与关键行引用**，不复制来源表整行/整表：
 - GSC：仅命中候选 query/url 的聚合行（窗口内），非全表；
-- crawl：仅 money_pages 命中页的 `{status, fail_reason, word_count, h2_count, attempted_at}`；
+- crawl：仅 money_pages 命中页的 `{status, error, http_status, word_count, h2_count, fetched_at}`（字段名对齐一期 `crawl_urls`；**禁止**写 `fail_reason`/`attempted_at`）；
 - LPV：仅 rankable 行的 `{url_identity_id, value, rank, status}`；
 - relations：仅入度计数 + 所钉 `url_relation_version` ID（不复制边表）；
 - 上限：单 run 快照 ≤ 2MB，超出 → 装配失败（run failed，reason=snapshot_too_large），不得截断伪造。

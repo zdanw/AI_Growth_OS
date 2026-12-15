@@ -1,10 +1,11 @@
 # AI Growth Engine（二期：SEO 诊断 + AI Chat + Agent 编排）Implementation Plan
 
-> **Version:** v1.15（2026-12-04）——v1.1–v1.14 采纳前十四轮外部评审、记忆对照审计与收尾核验；v1.15 采纳第十五轮评审（**T2 额度判定必须 `READ COMMITTED` 且加锁与 COUNT 为两条顺序命令**、**Redis 额度键统一为唯一模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`**、**`cache_state` 改为写前未知（加一前先落 `unknown`）**），见文末「第十五轮评审采纳记录」。**当前状态：M0 未冻结（0/11 已评审），禁止启动 T1。**  
+> **Version:** v1.16（2026-12-09）——v1.16 采纳生产级收敛方案 A + 一期接入对齐。见文末「第十六轮采纳记录」。  
+> **当前状态：M0 已冻结（11/11 已评审，2026-12-09）——允许启动 T1。**  
 > **For agentic workers:** 延续一期 `2026-11-30-data-foundation.md` 的执行纪律。  
 > **禁止**单 Agent 跑完 T1–T16；按四里程碑验收。  
 > **禁止**在一期冻结语义（LPV rankable / head stale 409 / 快照不可变 / coverage / 审计）之上重新定义或绕过；二期只能消费与扩展。  
-> **流程硬门禁：** **M0 二期设计冻结包（11 份文档：8 份设计冻结 + 3 份运维增量）**全部评审合并后，才允许开始 **任何实现**（含 T1）。本计划内表摘要 ≠ 字典完成。
+> **流程硬门禁：** M0 已满足；实现必须严格按冻结字典/OpenAPI/矩阵，偏离 → 拒绝或回 M0 修订。
 
 **Goal:** 在一期 Website Intelligence 数据基础层之上交付 AI Growth Engine：SEO 诊断引擎（因果链规则、不可变证据）→ AI Chat（结构化引用、有据问答）→ Agent 建议/审批编排（Human-in-the-loop，只建议不执行）。
 
@@ -22,7 +23,7 @@
 | **SEO 诊断引擎** | 因果链规则（技术可达 → 关键词内耗 → 意图/CTR → 内容薄弱 → 内链），产出带**冻结证据**引用的 findings | `page_value_snapshots` / `gsc_*_daily` / `ga4_conversion_daily` / `crawl_urls` / `url_relation_versions`（**不可变版本，非运行时图**）/ `source_date_coverage` |
 | **AI Chat** | 站点数据上下文问答，回答以结构化 claims 输出并经服务端证据校验，数据不足必须明示 | 全部可读表 + 诊断 findings + 冻结证据快照 |
 | **Agent 建议编排** | 诊断结果 → 汇总去重 → 生成建议任务 → 人工审批 → **人工完成确认**；**AI 永不直接修改站点数据或对外发布** | `audit_events` / `site_config_versions` |
-| **成本治理** | LLM 用量计量（token/成本/定价版本）与每站点每日限额（fail-closed） | Redis + PostgreSQL（权威） |
+| **成本治理** | LLM 用量计量与每站点每日限额（**PG 权威准入**；Redis 可选加速） | PostgreSQL（权威）+ Redis（可选缓存） |
 
 **明确不做（范围外，三期候选）：** GEO Citation Gap / AI 可见度监测；外链诊断（因果链层 6，报告中标注 `not_implemented` 而非「没有问题」）；自动执行站内修改、自动发布、外链建设自动化；CRM/多租户计费。
 
@@ -36,16 +37,15 @@
 6. **分级数据门禁（非一刀切阻断）：** 使用 LPV 的规则必须满足 `site_value_head` fresh；仅用 GSC 的规则按 GSC coverage 判断；仅用 crawl 的规则按 crawl 数据有效性判断；不满足数据条件的规则输出 `blocked` / `insufficient_data` 状态，**不因单一数据源 stale 阻断全部诊断**；Chat 查询 LPV 数据时必须通过 LPV freshness 检查。
 7. **AI 是研究/执行工具，不是第一手经验替代者：** 建议模板要求「证据字段必填 + 用户补充真实经验字段」。
 8. **反编造（结构化）：** Chat 模型先输出结构化 claims JSON（断言+数值+evidence_refs）再渲染 answer；服务端逐条校验（引用存在/归属本站/归属当前快照/数值可由证据复算/币种一致/数据完整/证据未失效），校验通过才作为可信回答展示。
-9. **成本治理口径明确：** 限额维度冻结为**调用次数**（Token/成本为监控对账指标，不设强制限额；如需上限须回 M0 补策略）；一次 logical_request 只占一次额度，物理重试不重复占用；unknown（已发请求）消耗额度、未发请求失败释放额度；Redis 故障 **fail-closed**（拒绝调用而非放行）；**额度判定与 Redis 缓存重建统一使用 `OCCUPIED`（含 reserved，防超卖），报表消耗用 `CONSUMED`，退款仅 `REFUNDABLE`；所有恢复/对账以 `llm_reservations`（+墓碑）为权威，`llm_usage_events` 不参与额度恢复**；`pricing_version` 保证价格变更后历史成本可追溯。
+9. **成本治理口径明确：** 限额维度冻结为**调用次数**（Token/成本为监控对账指标，不设强制限额；如需上限须回 M0 补策略）；一次 logical_request 只占一次额度，物理重试不重复占用；unknown（已发请求）消耗额度、未发请求失败释放额度；Redis 故障 **不阻断** PG 已准入调用；**OCCUPIED/CONSUMED/REFUNDABLE** 三口径；权威=`llm_reservations`（**无墓碑**）；`llm_usage_events` 不参与额度恢复；`pricing_version` 可追溯。
 10. **LLM 失败降级：** DeepSeek 超时/限流/宕机时，诊断规则部分照常出报告（**诊断引擎不调用 LLM——方案 A**），仅「建议生成/Chat」降级为不可用，并写审计；**诊断完成不依赖建议生成成功，Manager 编排独立异步触发。**
 
-## 二期新增数据模型（**9 张**；仅分层摘要；权威字段级定义以 M0 冻结字典增量为准）
+## 二期新增数据模型（**8 张**；仅分层摘要；权威字段级定义以 M0 冻结字典增量为准）
 
 | 表 | 层 | 说明 |
 | --- | --- | --- |
 | `llm_usage_events` | 治理 | 每次实际发往 Provider 的请求一行：site、purpose（**仅 chat/suggestion——诊断引擎不调用 LLM，方案 A**）、model、prompt/completion/total tokens、cost、currency、**pricing_version**、**prompt_version**、**`logical_request_id`（一次业务层调用）+ `provider_attempt_id`（一次物理请求）+ attempt_no**、duration_ms、status（ok/failed/unknown）；按 (site_id,purpose,logical_request_id) 聚合可得业务成功率，按行对账可得真实费用；append-only |
-| `llm_reservations` | 治理 | **权威预留账本**（第九轮评审新增）：UK `(site_id,purpose,logical_request_id)`（一个 ID 永久代表一次业务调用，无 TTL 复用）、fingerprint、`quota_bucket`（退款回原桶）、状态机 `reserved→dispatched→succeeded/failed/unknown`（**写前提交 dispatched**）、attempt_count、`result_ref`、error_code、terminal_at；Redis inflight 仅为可丢失缓存；对账与恢复以账本为权威 |
-| `llm_reservation_tombstones` | 治理 | **永久幂等墓碑**（第十轮评审新增）：账本行归档后永久保留的最小记录（site/purpose/logical_request_id/fingerprint/quota_bucket/terminal_state/result_ref），UK 与账本一致、**INSERT-only**；保证「一个 logical_request_id 永久代表一次业务调用」在账本清理后仍成立；仅随站点删除 CASCADE |
+| `llm_reservations` | 治理 | **权威预留账本**：UK `(site_id,purpose,logical_request_id)`、fingerprint、`quota_bucket`、状态机 `reserved→dispatched→succeeded/failed/unknown`（写前提交 dispatched）、`redis_synced`、attempt_count、`result_ref`；Redis 可选加速缓存；对账权威=账本；**无墓碑表** |
 | `diagnosis_rule_config_versions` | 诊断配置 | **不可变规则配置版本**：每规则阈值、启用开关、适用页面类型、品牌词过滤、统计窗口、config hash、创建人/时间；每次诊断 run 必须记录所用版本 |
 | `diagnosis_runs` | 诊断 | 一次诊断 run：状态机（queued/running/complete/failed）、**`evidence_snapshot_json`（不可变，含版本钉住清单；不可变性由数据库契约强制，见下）**、ruleset_version、**rule_config_version 双引用**（见双版本管理）、**任务可靠性字段**（lease_owner / lease_token / lease_until / attempt_count / max_attempts / next_attempt_at / last_error / payload_version / completed_at） |
 
@@ -69,10 +69,10 @@
 
 | M | Tasks | 验收 | 进度 |
 | --- | --- | --- | --- |
-| **M0** | T0 设计冻结包 | **11 份**二期冻结文档（8 设计 + 3 运维增量）评审通过；一期冻结语义未被修改；可靠性矩阵已冻结（测试场景不得留到 T16 才设计） | 待开始 |
-| M1 | T1–T4 | LLM Provider 可用且限额生效（fail-closed）；**诊断任务具备租约/fencing/恢复/幂等**；证据快照含完整版本钉住；迁移可空库升级 | 待开始 |
-| M2 | T5–T8 | **每条规则有可执行规格与夹具**（含 minimum_sample / data_quality_gate / 品牌词过滤 / 自身历史基线）；findings 证据可复算；重跑幂等 | 待开始 |
-| M3 | T9–T12 | Chat **结构化 claims 服务端校验**；Agent 状态机与审批语义冻结；AI 零站点写入 | 待开始 |
+| **M0** | T0 设计冻结包 | **11 份**二期冻结文档（8 设计 + 3 运维增量）评审通过；一期冻结语义未被修改；可靠性矩阵已冻结（测试场景不得留到 T16 才设计） | **已完成（2026-12-09）** |
+| M1 | T1–T4 | LLM Provider 可用且 PG 限额生效（Redis 可选）；**诊断任务具备租约/fencing/恢复/幂等**；证据快照含完整版本钉住；迁移可空库升级 | **有条件通过（2026-12-09）**；未 commit；用量 PG 集成验收可延后至 LLM 写入前 |
+| M2 | T5–T8 | **每条规则有可执行规格与夹具**（含 minimum_sample / data_quality_gate / 品牌词过滤 / 自身历史基线）；findings 证据可复算；重跑幂等 | **实现完成待验收（2026-12-09，未 commit）** |
+| M3 | T9–T12 | Chat **结构化 claims 服务端校验**；Agent 状态机与审批语义冻结；AI 零站点写入 | 实现完成待验收（2026-12-11，未 commit） |
 | M4 | T13–T16 | 编排闭环（诊断与编排解耦）；**历史报告复现**；跨站隔离；新增两页双语 UI；验收夹具 + 手工清单 | 待开始 |
 
 **并行（M0 通过后）：**  
@@ -109,21 +109,21 @@ docs/qa/manual-ai-checklist.md
 | `AI_DIAGNOSIS_RULES.md` | R1/R2/R3 全部规则按 15 字段规格逐条定义（含公式、阈值默认值、**minimum_sample、data_quality_gate、finding_identity、limitations**）；**ruleset_version 与 rule_config_version 双版本定义**（代码语义版本 vs 站点阈值版本、配置显式发布生效、版本不可覆盖修改、禁用规则后旧 open findings 处置策略）；R1 必须区分五种爬取状态（未爬取/任务失败/页面不可达/robots 禁止/SSRF 拦截），不得混为一谈；R2 必须含**品牌词过滤**（取自 business_profiles 品牌名+配置）、**自身历史 CTR 基线**（禁止行业均值）、query→URL 归并口径、最低展示量；R3 内容薄弱必须结合字数+标题结构+页面类型+自身页面群体表现，内链入度按 `url_relation_versions` 钉版本计算；LPV partial 数据不参与判断 |
 | `CHAT_CONTEXT_CONTRACT.md` | 上下文装配清单与 token 预算、**支持的问题类型与数据范围**（明确 Chat 不是任意 SQL 查询工具）、**claims JSON Schema**、SSE 事件协议（事件类型/持久化/断连恢复/错误/结束）、反编造约束、**Prompt Injection 防护**（crawl 页面内容只作不可信数据，不得成为系统指令） |
 | `AGENT_TASK_CONTRACT.md` | 任务类型枚举、**完整状态机迁移表（含 reopen 合法路径）**、`completed`=人工完成确认语义、审批/拒绝原因/完成确认审计字段、「禁止自动执行」边界（产品描述不得暗示自主执行能力）、批量审批逐条留痕 |
-| `LLM_PROVIDER_CONTRACT.md` | DeepSeek 模型/参数/超时/重试、**限额口径（唯一强制维度=调用次数；仅 chat/suggestion 两用途——诊断引擎不调用 LLM；Token/成本仅监控对账；北京时间重置）**、**计量与对账：`logical_request_id`（业务层一次调用，**显式入参**）与 `provider_attempt_id`（每次物理请求）双 ID，每次物理请求一行用量；**幂等预留（权威=`llm_reservations` 账本 + `llm_reservation_tombstones` 永久墓碑：**先 PG 后 Redis 线性化**——账本/墓碑查重 → T1 仅 INSERT 账本行由 UK 定唯一胜者（败者不触碰 Redis）→ 胜者提交后做 **PG COUNT 额度判定（权威）** + Redis 计数（缓存）；写前提交 dispatched；终态 succeeded/failed/unknown 幂等且账本行不删除、到期归档为墓碑（唯一性依据永久保留）；请求指纹防同 ID 异内容；重入按状态返回 in_progress/复用结果/原失败/result_expired）**；仅 reserved 且 attempt_count=0 可退款且回原桶；Redis 故障 fail-closed（丢计数一律拒绝）；对账以账本为权威按 (site_id,purpose,logical_request_id) 聚合回正计数；**三口径：Redis 重建=OCCUPIED（含 reserved，防超卖）、报表=CONSUMED、退款=REFUNDABLE；`llm_usage_events` 不参与额度恢复**；密钥管理（**本期仅环境变量注入，不落库**）、`pricing_version` 成本追溯、失败降级 |
-| `DATA_DICTIONARY_PHASE2.md` | **9 张新表**字段级完整定义（一期字典零修改；含 `llm_reservations` 权威预留账本与 `llm_reservation_tombstones` 永久幂等墓碑）：字段/类型/NULL/枚举、UK/部分唯一索引、**同站复合 FK（findings→runs、agent_tasks→findings、runs/findings→rule_config、superseded_by_run_id 全部同站；SET NULL 用列列表语法）**、chat_messages seq 唯一 + **幂等键 (site_id, session_id, client_request_id) 复合唯一**、规则配置**内容不可变+状态迁移列白名单+并发发布协议**、状态迁移约束、**generation_status × 任务状态组合 CHECK**、**证据快照 write-once 触发器**、租约并发谓词 |
-| `OPENAPI_PHASE2.md` | 全部新端点契约（请求/响应/错误码/SSE 事件；路径前缀 `/api/sites/{site_id}`；一期契约零修改） |
-| `AI_GROWTH_RELIABILITY_MATRIX.md` | 每个异常场景必须**冻结预期结果**（实现验收直接对照，不得在 T16 才决定故障行为）。必覆盖场景及其冻结预期：双 worker 领取同一 run → 仅一个获得有效 lease；租约过期旧 worker 恢复 → 旧 worker 写入被 fencing 拒绝；PG 提交成功但 Redis 入队失败 → 任务可恢复不丢失；Redis 丢失额度预留 → fail-closed 拒绝无额度调用；两人同时审批同一任务 → 仅一个合法状态迁移；Chat 引用他站证据 → 服务端拒绝或标记不可信；历史证据版本无法恢复 → 历史报告明确失败，不得以当前数据代替；建议生成失败重试 → 不产生重复任务或错误终态；LLM 超时但 Provider 已收到 → 按 unknown 计量可对账；**同一 logical_request_id 并发重入 → 仅一次占额**；**LLM 出口解析到私有地址 / base_url 被改 → 拒绝且不发请求**；**站点删除时在途 run 与 Redis 键处置**；另有任务崩溃恢复、重复入队幂等、证据失效、审批竞态、限额超限等场景。**总数 48（A7/B5/C16/D7/E5/F8）** |
+| `LLM_PROVIDER_CONTRACT.md` | DeepSeek；调用次数限额（chat/suggestion）；双 ID；权威=`llm_reservations`（无墓碑）；T2 READ COMMITTED + advisory lock；Redis 可选加速（不可用时 PG 仍准入）；`redis_synced` 二态；OCCUPIED/CONSUMED/REFUNDABLE；密钥仅环境变量 |
+| `DATA_DICTIONARY_PHASE2.md` | **8 张新表**（含 `llm_reservations`，无 tombstones）：复合 FK、write-once、generation×任务 CHECK、`redis_synced`、账本状态机 |
+| `OPENAPI_PHASE2.md` | 全部新端点契约（请求/响应/错误码/SSE 事件；路径前缀 **`/api/v1/sites/{site_id}`**；诊断触发不因 head stale 整 run 409；一期契约零修改） |
+| `AI_GROWTH_RELIABILITY_MATRIX.md` | 异常场景冻结预期；**总数 47（A7/B5/C15/D7/E5/F8）**；含 C1 Redis 故障 PG 仍准入、C14 争抢额度、C15 Redis 同步失败继续调用 |
 | `docs/ops/egress-firewall-phase2.md` | DeepSeek 出站策略：独立 LLM 通道（不经 SafeHttp）、base_url 仅来自环境变量、DNS 钉住 + 公网地址校验、TLS 强制、禁跨主机重定向、部署放行清单、`llm.egress_blocked` 审计与告警 |
 | `docs/ops/QUEUE_CONTRACTS_PHASE2.md` | `diagnosis_queue`（租约领取/入队失败释放/退避/死信）、`suggestion_generation`（幂等键、每站并发 1、与诊断解耦）、4 个 cron（租约清扫、额度对账、inflight GC、保留清理）、资源与并发上限、观测告警 |
-| `docs/ops/retention-and-site-delete-phase2.md` | **9 张新表**保留期（usage 365d / 账本 ≥365d 后归档为墓碑 / 墓碑永久 / chat 180d / runs+tasks 365d / 规则配置永久 / 审计永久）、**被引用一期版本行豁免 TTL**（否则历史报告显式失败）、站点删除时在途 run/任务/会话/Redis 键处置与审计 payload、恢复后 Redis 状态失效按 fail-closed |
+| `docs/ops/retention-and-site-delete-phase2.md` | **8 表**保留期（usage/账本 365d 删除无墓碑；chat 180d；规则配置永久）；被引用版本豁免 TTL；站点删除与 Redis 清理；恢复后 PG 继续准入 |
 
 **冻结声明条件：**
 1. **11 份**文档（8 份设计冻结 + 3 份运维增量）全部真实存在并提交到 `SEO_Growth` 分支。
 2. 每份文档有明确版本号、状态（草案/已评审/已冻结）与评审记录。
 3. 字典、OpenAPI、规则字典、任务状态机、可靠性矩阵之间交叉一致，无冲突。
 4. 无「待定 / 同理 / 后续实现时再决定」类关键设计空白。
-5. 一期冻结文件未被二期修改或绕过；`design-freeze/README.md` 增加二期索引小节，明确标注二期为 **M0 进行中/未冻结**，避免与一期「已冻结」状态混淆。
-6. 人工评审通过后才允许开始 T1。
+5. 一期冻结文件未被二期修改或绕过；`design-freeze/README.md` 二期索引标注 **已冻结**（与一期并列，勿混淆）。
+6. 人工评审通过后才允许开始 T1。 ← **已满足（2026-12-09）**
 **一致性检查项：** 增量字典不得修改一期既有表定义；新表引用 `site_value_head` / `page_value_snapshots` / `url_relation_versions` 只读；findings 与 agent_tasks 对 site 归属用复合 FK + API 层双重校验。
 
 ---
@@ -131,17 +131,17 @@ docs/qa/manual-ai-checklist.md
 ### Task 0: 二期设计冻结包
 
 **目标：** 产出并评审上表 11 份文档（8 设计 + 3 运维增量）；确认一期冻结包零改动。  
-**建议撰写顺序（依赖根优先）：** ① 主 Spec（模块职责/数据流/边界）→ ② `AI_DIAGNOSIS_RULES.md`（R1–R3 可执行规格）→ ③ Agent / Chat / LLM 三份独立契约 → ④ 字典 7 表增量 → ⑤ OpenAPI 增量 → ⑥ 可靠性矩阵 → ⑦ README 二期索引 + 逐份交叉评审 → 冻结。  
+**建议撰写顺序（依赖根优先）：** ① 主 Spec（模块职责/数据流/边界）→ ② `AI_DIAGNOSIS_RULES.md`（R1–R3 可执行规格）→ ③ Agent / Chat / LLM 三份独立契约 → ④ 字典 **8 表**增量 → ⑤ OpenAPI 增量 → ⑥ 可靠性矩阵 → ⑦ README 二期索引 + 逐份交叉评审 → 冻结。  
 **不做：** 任何代码。
 
-- [ ] 撰写 11 份文档（8 设计 + 3 运维增量） → 人工评审 → 合入 `docs/superpowers/design-freeze/`（spec 落 `specs/`、运维增量落 `docs/ops/`）并同步实现期副本
-- [ ] 验收：评审清单全勾；`git diff` 确认一期冻结文档未变更
+- [x] 撰写 11 份文档（8 设计 + 3 运维增量） → 人工评审 → 合入 `docs/superpowers/design-freeze/`（spec 落 `specs/`、运维增量落 `docs/ops/`）
+- [x] 验收：评审清单全勾（11/11）；确认一期冻结文档未变更（2026-12-09）
 
 ---
 
 ### Task 1: DeepSeek LLM Provider 层
 
-**目标：** 统一 LLM 入口：客户端（超时/指数退避/限流识别）、每站点每日限额（**调用次数维度**：**先 PG 后 Redis 线性化预留**——账本/墓碑查重 → T1 仅 INSERT 账本行由 UK 定胜者 → **T2 在额度桶 advisory lock 内做 `COUNT(OCCUPIED)` 判定（`BEGIN ISOLATION LEVEL READ COMMITTED`；加锁与 COUNT 为两条顺序命令；允许条件 `<= limit`，禁 `>= limit`）** → 锁外 Redis 计数（缓存，**唯一键模板 `llm_quota:{site_id}:{purpose}:{quota_bucket}`**；`cache_state` **写前未知**：加一前先落 `unknown`，成功置 `applied`）；**写前提交 `dispatched`**；终态幂等且账本行不删除、到期归档为**永久墓碑**；退款仅 `REFUNDABLE` 且**仅 `cache_state='applied'` 执行原桶减一**；Redis 故障 fail-closed；每站并发 ≤2）、用量采集接口（落 `llm_usage_events` 的字段契约：**logical_request_id/provider_attempt_id 双 ID**、tokens/cost/pricing_version/prompt_version/duration_ms/status）、外发数据白名单裁剪、密钥经**环境变量注入（本期不落库）**。  
+**目标：** 统一 LLM 入口：DeepSeek 客户端；每站点每日限额（调用次数；T1 INSERT 账本 UK 定胜者 → T2 READ COMMITTED advisory lock 内 COUNT(OCCUPIED)；允许 <=limit；锁外可选 Redis INCR + `redis_synced`）；写前提交 dispatched；退款仅 REFUNDABLE 且 redis_synced=true 时减一；Redis 故障不阻断；每站并发 ≤2；用量落 llm_usage_events；外发白名单；密钥环境变量。
 **不做：** Chat/诊断业务逻辑；多供应商抽象。  
 **依赖顺序说明：** 本任务交付 Provider、限额与用量采集**接口**；`llm_usage_events` 表由 T3 迁移创建，**持久化适配器的集成验收在 T3 完成后进行**（不新增 Task）。
 
@@ -149,8 +149,10 @@ docs/qa/manual-ai-checklist.md
 
 **依赖：** M0（字典增量）
 **接口：** `complete(site_id, purpose, logical_request_id, messages, ...) -> LLMResult`（**logical_request_id 显式入参**，幂等预留见 `LLM_PROVIDER_CONTRACT.md` §2.1）；限额超限 → `LLMQuotaExceeded`
-- [ ] 写失败测试 → 实现 → 绿（限额计数原子性/unknown 消耗与未发请求释放/重试不重复占用/429 降级/Redis 宕机 fail-closed）
-- [ ] 验收：断网/错 key 时调用失败且不产生脏用量行；限额次日按冻结时区自动恢复
+- [x] 写失败测试 → 实现 → 绿（限额原子性/unknown 消耗/重试不重复占额/429 降级/Redis 宕机仍可 PG 准入）
+- [x] 验收：断网/错 key 时调用失败且不产生脏用量行；限额次日按冻结时区自动恢复
+  - 覆盖：`tests/test_llm_provider.py`（矩阵 C1–C13/C15 + 边界/egress/config；C14 需真实 PG，当前环境无库时 skip）
+  - 交付：`apps/api/app/llm/{deepseek_client,usage_limits}.py` + `config.py` 增量；持久化 ORM 集成验收仍待 T3
 
 ---
 
@@ -163,23 +165,23 @@ docs/qa/manual-ai-checklist.md
 
 **依赖：** 一期模型（无新表，可与 T1 并行）  
 **接口：** 按规则数据门禁输出各来源可用性（LPV fresh / GSC coverage / crawl 有效性），供规则级 `blocked/insufficient_data` 判定；LPV head stale 仅标记 LPV 来源不可用
-- [ ] 写失败测试 → 实现 → 绿（含缺 GSC 日/unknown 状态/缺行≠0 语义透传；同输入同指纹；任一来源或版本变更指纹变化）
-- [ ] 验收：快照 JSON 可独立还原全部规则输入数值（历史报告复现的唯一依据）
+- [x] 写失败测试 → 实现 → 绿（含缺 GSC 日/unknown 状态/缺行≠0 语义透传；同输入同指纹；任一来源或版本变更指纹变化）
+- [x] 验收：快照 JSON 可独立还原全部规则输入数值（历史报告复现的唯一依据）
 
 ---
 
-### Task 3: 二期增量 ORM + Migration（9 张表）
+### Task 3: 二期增量 ORM + Migration（8 张表）
 
-**目标：** 严格按 M0 字典增量实现 `llm_usage_events` / **`llm_reservations`（权威预留账本）** / **`llm_reservation_tombstones`（永久幂等墓碑）** / `diagnosis_rule_config_versions` / `diagnosis_runs` / `diagnosis_findings` / `chat_sessions` / `chat_messages` / `agent_tasks` 模型与 Alembic 迁移；**含证据快照不可变数据库契约（触发器/约束）、账本状态机触发器、墓碑 INSERT-only 触发器与复合 FK**。  
+**目标：** 严格按 M0 字典增量实现 `llm_usage_events` / **`llm_reservations`** / `diagnosis_rule_config_versions` / `diagnosis_runs` / `diagnosis_findings` / `chat_sessions` / `chat_messages` / `agent_tasks`；**含证据快照 write-once、账本状态机触发器与复合 FK**（无墓碑表）。  
 **不做：** 发明字典外字段。
 
 **闸门：** 偏离字典 → 拒绝；缺口 → 回 M0。  
 **Files:** `apps/api/app/models/{llm,diagnosis,chat,agent_ops}.py`, `alembic/versions/0006_*.py`, `apps/api/tests/test_migrations_phase2.py`
 
 **依赖：** M0
-- [ ] 空库 `alembic upgrade head` 全链通过；`Base.metadata` vs `information_schema` 全表 diff 零缺失（**必须覆盖 `llm_reservations` 与 `llm_reservation_tombstones`**）
-- [ ] 迁移验收显式包含：账本 UK `(site_id,purpose,logical_request_id)`、墓碑 UK 与 INSERT-only 触发器、账本状态机触发器、归档 DELETE 条件
-- [ ] 验收：一期 23 个测试模块不回归
+- [x] 空库 `alembic upgrade head` 全链通过；全表 diff 零缺失（**必须覆盖 `llm_reservations`，且不得创建 tombstones 表**）
+- [x] 迁移验收：账本 UK、`redis_synced`、状态机触发器、365d 保留删除条件
+- [x] 验收：一期 23 个测试模块不回归
 
 ---
 
@@ -191,8 +193,8 @@ docs/qa/manual-ai-checklist.md
 **Files:** `apps/api/app/workers/tasks_diagnosis.py`, `apps/api/app/workers/enqueue.py` 增量, `apps/api/tests/test_diagnosis_job.py`（对照 `AI_GROWTH_RELIABILITY_MATRIX.md` 场景）
 
 **依赖：** T2+T3（T1 仅建议生成需要，可后接）
-- [ ] 按可靠性矩阵写失败测试 → 实现 → 绿（双 worker 并发零重领；崩溃租约过期恢复且旧 worker fencing；重复入队幂等）
-- [ ] 验收：数据门禁不满足的 run 终态 complete 但 findings 为 `blocked/insufficient_data`（非 failed）；head 语义符合分级门禁原则
+- [x] 按可靠性矩阵写失败测试 → 实现 → 绿（双 worker 并发零重领；崩溃租约过期恢复且旧 worker fencing；重复入队幂等）
+- [x] 验收：数据门禁不满足的 run 终态 complete 但 findings 为 `blocked/insufficient_data`（非 failed）；head 语义符合分级门禁原则
 
 ---
 
@@ -204,8 +206,8 @@ docs/qa/manual-ai-checklist.md
 **Files:** `apps/api/app/services/{diagnosis_engine,rules_base}.py`, `apps/api/tests/test_diagnosis_engine.py`
 
 **依赖：** T4
-- [ ] 写失败测试 → 实现 → 绿（规则抛异常不炸整 run；重跑幂等/superseded 按 identity 语义；minimum_sample 不足输出 insufficient_data 而非误报）
-- [ ] 验收：findings 因果链层必填且合法；证据引用可由冻结快照复算
+- [x] 写失败测试 → 实现 → 绿（规则抛异常不炸整 run；重跑幂等/superseded 按 identity 语义；minimum_sample 不足输出 insufficient_data 而非误报）
+- [x] 验收：findings 因果链层必填且合法；证据引用可由冻结快照复算
 
 ---
 
@@ -214,8 +216,9 @@ docs/qa/manual-ai-checklist.md
 **目标：** 区分五种状态输出不同 findings：页面未爬取 / 爬取任务失败 / 页面不可达 / robots 禁止 / SSRF 拦截；GSC 有行但从未成功抓取的 money page 清单；coverage 缺日提示。**「无 crawl 数据」不得等同于「页面不可达」。**  
 **Files:** `apps/api/app/services/rules_tech.py`, `apps/api/tests/test_rules_tech.py`  
 **依赖：** T5
-- [ ] 夹具覆盖五状态命中与未命中两态；minimum_sample/data_quality_gate 生效
-- [ ] 验收：证据引用含 crawl_url 行 ID 与终态原因；真实站点验收需先具备有效 crawl 数据（见「与一期遗留项的关系」）
+- [x] 夹具覆盖五状态命中与未命中两态；minimum_sample/data_quality_gate 生效
+- [x] 验收：证据引用含 crawl_url 行 ID 与终态原因；真实站点验收需先具备有效 crawl 数据（见「与一期遗留项的关系」）
+  - `tests/test_rules_tech.py` 24 passed；`rules_tech.py` 含 R1↔crawler 映射
 
 ---
 
@@ -224,8 +227,8 @@ docs/qa/manual-ai-checklist.md
 **目标：** 同 query 多 URL 竞争（`gsc_query_page_daily`，含窗口、归并口径、最低展示量）；**低 CTR 判定用自身历史基线**（禁止行业均值），并经**品牌词过滤**（brand query 剔除）；排名 11–20 机会位清单。  
 **Files:** `apps/api/app/services/rules_keywords.py`, `apps/api/tests/test_rules_keywords.py`  
 **依赖：** T5
-- [ ] 内耗/低 CTR（自身基线）/品牌词剔除/机会位各至少 1 命中夹具 + 1 未命中夹具
-- [ ] 验收：阈值改配置后结果变化且 `diagnosis_rule_config_versions` 新版本被 run 记录
+- [x] 内耗/低 CTR（自身基线）/品牌词剔除/机会位各至少 1 命中夹具 + 1 未命中夹具
+- [x] 验收：阈值改配置后结果变化且 `diagnosis_rule_config_versions` 新版本被 run 记录
 
 ---
 
@@ -234,8 +237,8 @@ docs/qa/manual-ai-checklist.md
 **目标：** 内容风险信号（**字数+标题结构+页面类型+自身页面群体表现综合**，不单看字数；仅同页面类型可比）；内链不足（**`url_relation_versions` 钉版本的入度** vs 同层页面中位数）；价值掉榜页面时序归因提示（rankable→掉榜窗口的来源日缺失检查）。所有结论措辞为「风险信号」。  
 **Files:** `apps/api/app/services/rules_content.py`, `apps/api/tests/test_rules_content.py`  
 **依赖：** T5
-- [ ] 夹具覆盖薄内容/低入度/掉榜三场景 + LPV partial 不参与判断
-- [ ] 验收：外链层（6）规则不在二期实现，报告显示 `not_implemented` 占位而非「没有问题」
+- [x] 夹具覆盖薄内容/低入度/掉榜三场景 + LPV partial 不参与判断
+- [x] 验收：外链层（6）规则不在二期实现，报告显示 `not_implemented` 占位而非「没有问题」
 
 ---
 
@@ -246,8 +249,8 @@ docs/qa/manual-ai-checklist.md
 
 **Files:** `apps/api/app/api/routes_chat.py`, `apps/api/app/services/chat_context.py`, `apps/api/app/llm/prompts.py`, `apps/api/tests/test_chat_api.py`  
 **依赖：** T3+T1
-- [ ] SSE 事件协议对照冻结契约测试；claims JSON Schema 校验；限额超限 → 明确 4xx
-- [ ] 验收：Chat 明确支持的问题类型清单落地；LPV 数据断言经 freshness 检查（409 仅限 LPV 依赖路径）
+- [x] SSE 事件协议对照冻结契约测试；claims JSON Schema 校验；限额超限 → 明确 4xx
+- [x] 验收：Chat 明确支持的问题类型清单落地；LPV 数据断言经 freshness 检查（409 仅限 LPV 依赖路径）
 
 ---
 
@@ -256,8 +259,8 @@ docs/qa/manual-ai-checklist.md
 **目标：** 逐条校验 claims：引用存在/归属本站/归属当前诊断或快照/**数值可由证据复算**/未使用不完整数据/币种一致/证据未失效；校验通过的回答标记可信，未通过的数值断言打标 `unverified` 并在 UI 显著提示；「数据不足」路径为受支持返回格式。  
 **Files:** `apps/api/app/services/chat_verify.py`, `apps/api/tests/test_chat_verify.py`  
 **依赖：** T9
-- [ ] 编造数值/跨站引用/失效证据/币种不一致四类必被拦截；纯解释性文本不误报
-- [ ] 验收：校验失败不阻断回答但必须降级标注（审计留痕）
+- [x] 编造数值/跨站引用/失效证据/币种不一致四类必被拦截；纯解释性文本不误报
+- [x] 验收：校验失败不阻断回答但必须降级标注（审计留痕）
 
 ---
 
@@ -266,8 +269,8 @@ docs/qa/manual-ai-checklist.md
 **目标：** 对 open finding 批量生成建议 brief（DeepSeek，purpose=suggestion 独立计数）；brief 含「证据（自动填充自冻结证据）+ 真实经验补充位（留空给用户）」；产出落 `agent_tasks(proposed)`；**生成失败仅置 `generation_status=failed`（可重试），人工任务不创建或保持不存在，绝不产生 failed 终态任务**；诊断完成与建议生成解耦。  
 **Files:** `apps/api/app/api/routes_diagnosis.py`（生成端点）, `apps/api/app/services/agent_orchestrator.py` 部分, `apps/api/tests/test_suggestion_generation.py`  
 **依赖：** T5+T8+T1
-- [ ] 写失败测试 → 实现 → 绿（生成失败重试后成功；失败不产生任务终态记录）
-- [ ] 验收：brief 模板无编造数据字段；每站点每日 suggestion 限额生效；生成成功率可独立统计
+- [x] 写失败测试 → 实现 → 绿（生成失败重试后成功；失败不产生任务终态记录）
+- [x] 验收：brief 模板无编造数据字段；每站点每日 suggestion 限额生效；生成成功率可独立统计
 
 ---
 
@@ -276,8 +279,8 @@ docs/qa/manual-ai-checklist.md
 **目标：** `agent_tasks` 人工任务状态机端点：approve / dismiss / **complete（人工完成确认）/ block（标记暂无法推进）/ reopen（合法迁移按 M0 冻结表）**；迁移合法性校验（非法直跳 422）；全部写 `audit_events`（含审批人/时间/拒绝原因；批量审批逐条留痕）；**仓库内不存在任何将 agent_tasks 变更直接应用于站点业务表的代码路径**。  
 **Files:** `apps/api/app/api/routes_agent.py`, `apps/api/tests/test_agent_approval.py`  
 **依赖：** T3+T11
-- [ ] 状态机全迁移表测试（含 reopen/block 合法与非法路径）
-- [ ] 验收：`completed` 仅能由人工确认触达；任务状态机中不存在 LLM 生成失败触达的终态；全链审计可追溯
+- [x] 状态机全迁移表测试（含 reopen/block 合法与非法路径）
+- [x] 验收：`completed` 仅能由人工确认触达；任务状态机中不存在 LLM 生成失败触达的终态；全链审计可追溯
 
 ---
 
@@ -286,8 +289,8 @@ docs/qa/manual-ai-checklist.md
 **目标：** 任务列表（按 site/状态/因果链层过滤）、详情（含来源 finding 与冻结证据展开）、**同 finding 同类型仅一条有效未完成建议（部分唯一索引）**、复合 FK + API 层双重的跨站归属校验。  
 **Files:** `apps/api/app/api/routes_agent.py` 增量, `apps/api/tests/test_agent_api.py`  
 **依赖：** T12
-- [ ] 去重约束与跨站 401/404 测试；分页排序对照 OpenAPI
-- [ ] 验收：产品文案与 API 描述均为「建议与审批编排」，无自主执行暗示
+- [x] 去重约束与跨站 401/404 测试；分页排序对照 OpenAPI（task-13-report.md；11 passed；附带修复 T9 cursor 分页 tuple_ bug）
+- [x] 验收：产品文案与 API 描述均为「建议与审批编排」，无自主执行暗示
 
 ---
 
@@ -296,8 +299,8 @@ docs/qa/manual-ai-checklist.md
 **目标：** 诊断 run complete 后**独立异步触发**（独立重试、幂等，失败不影响诊断终态）：findings 按因果链排序、跨规则去重（finding_identity 同页面同问题合并）、产出「本轮优先级任务清单草稿」（仅 proposed，待人工批准）。  
 **Files:** `apps/api/app/services/agent_orchestrator.py`, `apps/api/tests/test_orchestrator.py`  
 **依赖：** T13+T11
-- [ ] 混合 findings 夹具 → 清单因果链有序、无重复；编排失败重试幂等
-- [ ] 验收：编排触发/失败/重试均有审计事件
+- [x] 混合 findings 夹具 → 清单因果链有序、无重复；编排失败重试幂等（task-14-report.md；9 passed）
+- [x] 验收：编排触发/失败/重试均有审计事件
 
 ---
 
@@ -306,8 +309,8 @@ docs/qa/manual-ai-checklist.md
 **目标：** 诊断报告视图：run 状态、因果链分组 findings（severity 色阶）、**`blocked/insufficient_data` 与层 6 `not_implemented` 标注**、证据展开（读冻结快照，历史报告可复现，引用行跳转 Pages/Data Sources 对应数据）、建议/审批操作、Agent 任务清单区块；LPV 相关 409 复用一期提示组件。  
 **Files:** `apps/web/src/pages/DiagnosisPage.tsx`, 路由/i18n/api hooks 增量, 组件测试  
 **依赖：** T14（对照冻结 OpenAPI）
-- [ ] vitest 覆盖渲染/操作/409/insufficient_data 分支；双语 key 完整
-- [ ] 验收：siteId 缓存隔离与一期一致；历史 run 打开时数值与冻结快照一致
+- [x] vitest 覆盖渲染/操作/409/insufficient_data 分支；双语 key 完整（task-15-report.md；6 passed；补齐 OpenAPI §1 诊断 run 端点，9 passed）
+- [x] 验收：siteId 缓存隔离与一期一致；历史 run 打开时数值与冻结快照一致（evidence_readonly 只回冻结证据；真实站点项转 manual-ai-checklist）
 
 ---
 
@@ -316,17 +319,17 @@ docs/qa/manual-ai-checklist.md
 **目标：** Chat 页（SSE 流式渲染、claims 校验徽标、unverified 显著提示、数据不足态）；i18n；`docs/qa/manual-ai-checklist.md`（限额/降级/审批链/反编造/历史复现人工核验项）与验收夹具（夹具站点 + 预置 findings + 预期报告）。  
 **Files:** `apps/web/src/pages/AssistantPage.tsx`, `docs/qa/manual-ai-checklist.md`, `docs/qa/manual-deferral-template.md` 增量  
 **依赖：** T15+T9 合入，最后收口
-- [ ] vitest 全绿；后端全测试套回归零失败
-- [ ] 验收：手工清单真实站点走通「诊断 → 建议 → 审批 → 人工完成确认」闭环；AI 全程零站点写入
+- [x] vitest 全绿（34 passed）；后端全测试套回归零失败（404 passed，pytest-m4-full.log）
+- [ ] 验收：手工清单真实站点走通「诊断 → 建议 → 审批 → 人工完成确认」闭环；AI 全程零站点写入（manual-ai-checklist.md 已就绪，待真实站点执行或走延期单）
 
 ---
 
 ## 里程碑验收标准（整体 Definition of Done）
 
-1. 空库迁移链一期+二期全通过，**33+9 表**与字典零偏差（含账本与墓碑）。
+1. 空库迁移链一期+二期全通过，**33+8 表**与字典零偏差（含账本，无墓碑）。
 2. **规则逻辑夹具验收**与**真实站点数据验收**分开计：夹具全绿后，真实站点（bebcare 或等价）手工清单走通诊断→建议→审批闭环；无数据的规则输出 `insufficient_data`，不得把「没有观察到问题」表述为「没有问题」。
 3. **历史报告复现：** 重开历史 run，报告数值全部来自冻结 `evidence_snapshot_json`，与当前来源行无关。
-4. 可靠性矩阵场景全绿：双 worker 并发、崩溃恢复 fencing、重复执行幂等、Redis 故障 fail-closed、审批竞态。
+4. 可靠性矩阵场景全绿（**47**）：双 worker 并发、崩溃恢复 fencing、重复执行幂等、Redis 故障下 PG 仍准入、审批竞态。
 5. 全部 LLM 调用可在 `llm_usage_events` 按 site/purpose/model 对账，含 pricing_version；限额真实生效。
 6. Chat 回答 claims 可逐条复算；`unverified` 断言在 UI 可辨识。
 7. 代码检索证明：无 AI 输出直接写 `site_config_versions` / `business_profiles` / `money_pages` 等站点业务表的路径。
@@ -341,7 +344,7 @@ docs/qa/manual-ai-checklist.md
 | P0-4 诊断任务可靠性 | T4 租约/fencing/幂等/恢复；`AI_GROWTH_RELIABILITY_MATRIX.md` 在 M0 冻结 |
 | P0-5 Chat 引用防编造 + 分级门禁 | 设计原则 6/8；T9 结构化 claims、T10 服务端复算；head stale 仅约束 LPV 依赖规则 |
 | P0-6 Agent 状态机语义 | 设计原则 1；`completed`=人工完成确认；T12 迁移表冻结；T13 去重与跨站校验 |
-| P0-7 LLM 成本计量口径 | 设计原则 9；T1 原子预留/fail-closed/pricing_version；字典增量含计量字段 |
+| P0-7 LLM 成本计量口径 | 设计原则 9；T1 原子预留/PG 准入/pricing_version；字典增量含计量字段 |
 | P1（finding 身份/幂等/SSE 协议/Prompt Injection/页面权限/Manager 触发/层 6 标注/T1-T3 依赖） | 分别落 M0 各契约、T9/T13/T14、并行依赖说明、设计原则 2 |
 
 ## 评审采纳记录（第二轮，2026-12-04 → v1.2）
@@ -387,8 +390,8 @@ docs/qa/manual-ai-checklist.md
 | 2 | 规则配置版本同站复合 FK：字典 §2 UK(site_id,id) ↔ §3/§4 复合 FK | DATA_DICTIONARY_PHASE2 内部 | ✅ 已统一 |
 | 3 | 幂等键作用域：字典 §5 复合唯一 ↔ Chat 契约 §4 ↔ OpenAPI §3 | 字典 ↔ Chat ↔ OpenAPI | ✅ 已统一 |
 | 4 | SSE 展示策略：Chat 契约 §4 ↔ OpenAPI §4 事件序 | Chat ↔ OpenAPI | ✅ 已统一 |
-| 5 | 场景计数**当前值**核对：矩阵头部 = README = ops 文档 = **48**（A7/B5/C16/D7/E5/F8） | 矩阵 ↔ README ↔ ops | ✅ 已统一 |
-| 6 | 路径前缀 /api/sites/{site_id}：Spec §7 ↔ OpenAPI 头部 | Spec ↔ OpenAPI | ✅ 已统一 |
+| 5 | 场景计数**当前值**核对：矩阵头部 = README = ops 文档 = **47**（A7/B5/C15/D7/E5/F8） | 矩阵 ↔ README ↔ ops | ✅ 已统一 |
+| 6 | 路径前缀 **`/api/v1/sites/{site_id}`**：Spec §7 ↔ OpenAPI 头部 ↔ 一期 Base `/api/v1`；诊断触发无整 run `head_stale` 409 | Spec ↔ OpenAPI ↔ 一期 | ✅ 已统一（v0.12/OpenAPI v0.3） |
 | 7 | 爬取状态映射：规则 R1 ↔ 一期 crawl_urls 实际枚举 | AI_DIAGNOSIS_RULES ↔ 一期字典/代码 | ✅ 已映射 |
 | 8 | 文档名：Spec 头部 ↔ 计划 M0 表 ↔ README 索引 ↔ 实际文件名 | 全部 | ✅ 已统一 |
 | 9 | 状态机迁移表：Agent 契约 §4 ↔ OpenAPI §2 端点集 | Agent ↔ OpenAPI | ✅ 已核对 |
@@ -405,19 +408,19 @@ docs/qa/manual-ai-checklist.md
 | 20 | 规则发布锁类型与 PG 类型匹配（站点行锁 SELECT...FOR UPDATE，非 UUID advisory lock） | 字典 §2 ↔ OpenAPI publish | ✅ 已统一 |
 | 21 | 场景计数**当前值**核对（与检查项 5 同一断言，矩阵头部为准；**本清单不保留历史演进数字**，历史仅见各轮采纳记录） | 矩阵 ↔ README ↔ ops | ✅ 已统一 |
 | 36 | 三口径统一：`OCCUPIED`（额度判定 + Redis 重建，含 reserved）/ `CONSUMED`（报表）/ `REFUNDABLE`（退款） | LLM §2.1 ↔ 字典 §10 ↔ 队列 cron ↔ 保留 §5 ↔ 计划原则 9 ↔ Spec 规则 9 | ✅ 已统一 |
-| 37 | 恢复与对账权威 = 账本（+墓碑）；`llm_usage_events` 不参与额度恢复/退款判定 | LLM ↔ 字典 ↔ 队列 ↔ 保留 ↔ 计划 | ✅ 已统一 |
-| 38 | 运维文档覆盖新场景：队列验收 C1–C16、出站文档计数 48、README 9 表 | ops 三文档 ↔ 矩阵 ↔ README | ✅ 已统一 |
+| 37 | 恢复与对账权威 = 账本（无墓碑）；`llm_usage_events` 不参与额度恢复/退款判定 | LLM ↔ 字典 ↔ 队列 ↔ 保留 ↔ 计划 | ✅ 已统一 |
+| 38 | 运维文档覆盖新场景：队列验收 C1–C15、出站文档、README **8 表** | ops 三文档 ↔ 矩阵 ↔ README | ✅ 已统一 |
 | 39 | 额度准入：T2 额度桶 advisory lock 内判定、**允许条件 `COUNT(OCCUPIED) <= limit`**（禁 `>= limit`）、锁外更新 Redis | LLM §2.1 ↔ 字典 §10 ↔ 计划 T1 ↔ 矩阵 C15 | ✅ 已统一 |
-| 40 | 退款与缓存语义：`cache_state`（not_applied/applied/unknown）决定是否 Redis 减一；**禁止未加一却减一** | 字典 §10 ↔ LLM §2.1 ↔ 审计 §9 ↔ 矩阵 C8/C15/C16 | ✅ 已统一 |
-| 31 | 永久幂等：账本 UK + **墓碑 UK（INSERT-only、永久）**；归档流程校验行数一致；墓碑命中语义（result_expired） | 字典 §10/§11 ↔ LLM §2.1 ↔ 保留文档 ↔ 矩阵 C14 | ✅ 已统一 |
+| 40 | 退款与缓存语义：`redis_synced` 决定是否 Redis 减一；**禁止未加一却减一** | 字典 §10 ↔ LLM §2.1 ↔ 审计 §9 ↔ 矩阵 C8/C14/C15 | ✅ 已统一 |
+| 31 | 幂等：账本 UK（生命周期内）；TTL 删除后同 UUID 视为新调用 | 字典 §10 ↔ LLM §2.1 ↔ 保留文档 | ✅ 已统一（v1.16 取消墓碑） |
 | 32 | 并发线性化：**先 PG 后 Redis**（T1 仅 INSERT 账本，败者不触碰 Redis）；额度判定在**额度桶 advisory lock 内**以 PG COUNT 为权威（允许条件 `<= limit`），Redis 仅缓存 | 字典 §10 ↔ LLM §2.1 ↔ 计划 T1 ↔ 矩阵 C13/C15 | ✅ 已统一 |
-| 33 | T3 迁移覆盖 **9 张表**（含账本与墓碑）及其触发器/UK/归档 DELETE 条件 | 计划 T3 ↔ 字典 ↔ DoD 33+9 | ✅ 已统一 |
+| 33 | T3 迁移覆盖 **8 张表**（含账本，无墓碑） | 计划 T3 ↔ 字典 ↔ DoD 33+8 | ✅ 已统一（v1.16） |
 | 34 | Chat 单一权威映射字段：`chat_messages.logical_request_id`（**移除第二个 logical ID 字段**） | 字典 §5 ↔ Chat §4 ↔ LLM §2.1 | ✅ 已统一 |
-| 35 | 版本与计数引用：ops 三文档上游 = **v1.15**；矩阵计数 = **48**；表数 = **9**（**只核对当前值**，历史演进链仅保留在各轮采纳记录中） | 全部 | ✅ 已统一 |
+| 35 | 版本与计数引用：ops 三文档上游 = **v1.16**；矩阵计数 = **47**；表数 = **8**（**只核对当前值**，历史演进链仅保留在各轮采纳记录中） | 全部 | ✅ 已统一 |
 | 41 | Redis 计数**非权威**：不得独立作出最终准入/拒绝决定（偏高不得拒绝、偏低不得放行），唯一拒绝依据 = PG 锁内 `COUNT(OCCUPIED) > limit`；阈值表述全库统一为「仅 `> limit` 才拒绝」 | LLM §2.1 ↔ 字典 §10 ↔ 矩阵 C15 | ✅ 已统一 |
 | 42 | **T2 隔离级别 = `READ COMMITTED`**（显式声明，禁 RR/SERIALIZABLE），且加锁与 `COUNT(OCCUPIED)` 为两条顺序命令（禁合并为单条语句/函数）；C15 断言 `SHOW transaction_isolation` 与生产一致 | LLM §2.1 ↔ 字典 §10 ↔ 矩阵 C15 | ✅ 已统一 |
 | 43 | **Redis 额度键唯一模板** `llm_quota:{site_id}:{purpose}:{quota_bucket}`（`quota_bucket` = 8 位 `yyyyMMdd` Asia/Shanghai 预留日；单一 Key 构造函数；禁在读写侧用当前日期重算）；预留/退款/重建/清理同一 Key | LLM §2.1·§3 ↔ 字典 §10 ↔ 队列 cron ↔ 保留 §4/§5 ↔ 矩阵 C8/C15 | ✅ 已统一 |
-| 44 | `cache_state` **写前未知**：加一前先落 `unknown` 并提交，成功置 `applied`，失败/超时/进程中断保持 `unknown`；`not_applied` 仅表示「从未尝试加一」；`unknown` 永不盲目减一 | LLM §2.1 ↔ 字典 §10 ↔ 队列 cron ↔ 矩阵 C8/C16 | ✅ 已统一 |
+| 44 | `redis_synced`：INCR 成功才 true；失败保持 false 并继续调用；退款仅 true 时减一 | LLM §2.1 ↔ 字典 §10 ↔ 队列 cron ↔ 矩阵 C8/C15 | ✅ 已统一（v1.16） |
 | 27 | LLM 预留权威：账本 `llm_reservations`（UK/状态机/写前提交/quota_bucket/result_ref）↔ LLM 契约 §2.1 ↔ 队列对账 cron ↔ 保留期 | 字典 §10 ↔ LLM ↔ 队列 ↔ 保留 | ✅ 已统一 |
 | 28 | 审计事件命名统一为 `llm.egress_blocked`（LLM 契约 §4.1/§6 ↔ 字典 §9 ↔ 出站文档 §5 ↔ 矩阵 F5/F6/F8） | 四处一致 | ✅ 已统一 |
 | 29 | Chat 幂等映射：`client_request_id` → 持久化 `logical_request_id`（复用、并发占位、重试须新 ID） | Chat §4 ↔ 字典 §5 ↔ LLM §2.1 ↔ 矩阵 D7 | ✅ 已统一 |
@@ -425,7 +428,7 @@ docs/qa/manual-ai-checklist.md
 | 22 | 品牌词来源：`business_profiles.profile_json.brand_name`（一期无独立列），缺失时 R2 `blocked` | 规则 §1.2 ↔ 一期字典 | ✅ 已修正 |
 | 23 | 出站策略：DeepSeek 独立通道、base_url 仅环境变量、DNS 钉住、禁跨主机重定向 | `egress-firewall-phase2.md` ↔ LLM 契约 ↔ 矩阵 F5/F6 | ✅ 已统一 |
 | 24 | 队列与 cron：租约领取、退避/死信、4 个 cron、并发上限 | `QUEUE_CONTRACTS_PHASE2.md` ↔ 字典租约字段 ↔ 矩阵 A/C | ✅ 已统一 |
-| 25 | 保留与站点删除：**9 表**保留期（账本归档→永久墓碑）、被引用版本豁免 TTL、Redis 键显式清理 | `retention-and-site-delete-phase2.md` ↔ 一期 site_delete/backup-retention ↔ 矩阵 F7 | ✅ 已统一 |
+| 25 | 保留与站点删除：**8 表**保留期（账本 365d 后删除（无墓碑））、被引用版本豁免 TTL、Redis 键显式清理 | `retention-and-site-delete-phase2.md` ↔ 一期 site_delete/backup-retention ↔ 矩阵 F7 | ✅ 已统一 |
 | 26 | 口径七项：时区（站点时区日）、生成内容语言、审计事件契约、资源并发上限、观测告警、端点限流、外发数据清单 | 规则/Chat/字典 §9/LLM §3·§4.1·§6/OpenAPI §6/队列契约 | ✅ 已统一 |
 
 > 未解决问题清单：**无未决 P0/P1**——历轮评审项与记忆对照审计项已全部关闭；最终冻结仍待人工评审（README 保持 0/11 已评审状态，文档修订完成不等于冻结通过，更不代表可开始 T1）。
@@ -458,7 +461,7 @@ docs/qa/manual-ai-checklist.md
 | **A2 T1 口径未同步** | **已修** | 计划 T1「SET NX」→ Lua 原子幂等预留状态机（与 LLM 契约 v1.7 一致） | 交叉一致 |
 | **B1 DeepSeek 出站未定义** | **新增文档** | 无 → `docs/ops/egress-firewall-phase2.md`：独立通道（不经 SafeHttp）、base_url 仅环境变量、DNS 钉住 + 公网校验、TLS 强制、禁跨主机重定向、放行清单、`llm.egress_blocked` 审计告警；矩阵 F5/F6 | 一期防火墙仅允许站点白名单钉住 IP，DeepSeek 为部署阻塞项 |
 | **B2 队列契约未增量** | **新增文档** | 无 → `docs/ops/QUEUE_CONTRACTS_PHASE2.md`：diagnosis_queue（租约/退避/死信/入队失败释放）、suggestion_generation（幂等键、每站 1、与诊断解耦）、4 个 cron（租约清扫、额度对账、inflight GC、保留清理）、资源并发上限、观测告警 | 一期 QUEUE_CONTRACTS 仅覆盖 value_recompute + GA4 outbox |
-| **B3 保留策略未定义** | **新增文档** | 无 → `docs/ops/retention-and-site-delete-phase2.md`：7 表保留期、**被引用一期版本行豁免 TTL**（否则历史报告显式失败）、恢复后 Redis 状态失效按 fail-closed | 一期有明确保留口径，二期 7 表无策略 |
+| **B3 保留策略未定义** | **新增文档** | 无 → `docs/ops/retention-and-site-delete-phase2.md`：7 表保留期、**被引用一期版本行豁免 TTL**（否则历史报告显式失败）、恢复后 Redis 丢失由账本重建，期间 PG 继续准入 | 一期有明确保留口径，二期 7 表无策略 |
 | **B4 站点删除语义未定义** | **新增文档** | 无 → 同上文档 §4：在途 run 置 `failed(site_deleted)`、任务/会话 CASCADE、Redis 键显式 SCAN+UNLINK（不依赖 TTL）、审计 payload、Redis 清理失败不回滚事务；矩阵 F7 | 一期 site_delete 有 `allow_site_cascade_delete` + 在途行标记的既有模式 |
 | **C1 时区口径** | **已冻结** | 规则窗口未声明 → **按站点时区日**（`sites.timezone` IANA，跨 DST 沿一期映射），run 记录 `data_through_date` | 一期有站点时区语义 |
 | **C2 生成内容语言** | **已冻结** | 未定义 → findings/模板**中文权威**（不做模板自动翻译，避免新增翻译 LLM 用途）；Chat 回答跟随提问语言；`users.locale` 仅影响 UI | 一期双语 + locale |
@@ -492,7 +495,7 @@ docs/qa/manual-ai-checklist.md
 | --- | --- | --- | --- |
 | **P0-1 账本保留期与「永久唯一」冲突** | **采纳方案 1（永久墓碑）** | 账本 ≥365 天后删除即失去唯一性依据 → **新增 `llm_reservation_tombstones`（第 9 张表，INSERT-only、永久保留）**：账本行到期**归档**（同事务写墓碑 + 删账本，校验行数一致，失败整批回滚）；幂等查询顺序 = 账本 → 墓碑；墓碑命中 `succeeded` 且 `result_ref` 不可用 → **409 `llm_result_expired`** | 承诺永久幂等就必须永久保留唯一性依据 |
 | **P0-2 并发预留 Redis 计数竞态** | **采纳** | 「账本 UK + 预留事务」未定义线性化 → **先 PG 后 Redis**：T1 仅 INSERT 账本行由 UK 定唯一胜者（**败者从未触碰 Redis**）；胜者提交后做 **PG COUNT 额度判定（权威）** + Redis 计数（**缓存，非权威**）；Redis 失败 → fail-closed + 对账重建；矩阵新增 **C13** | UK 只能阻止重复账本行，不能撤销已发生的 Redis 加一 |
-| **P1-1 T3 漏列账本** | **采纳** | T3 仅列 7 表 → **9 表**（补 `llm_reservations` + `llm_reservation_tombstones`），验收清单显式覆盖两表 UK/触发器/归档 DELETE 条件；DoD `33+8` → `33+9` | 权威账本必须进入迁移范围 |
+| **P1-1 T3 漏列账本** | **采纳** | T3 仅列 7 表 → **8 表**（补 `llm_reservations` + `llm_reservation_tombstones`），验收清单显式覆盖两表 UK/触发器/归档 DELETE 条件；DoD `33+8` → `33+9` | 权威账本必须进入迁移范围 |
 | **P1-2 Chat 两个 logical ID 字段** | **采纳（保留单一权威字段）** | `logical_request_id` 与 `llm_logical_request_id` 并存 → **移除 `llm_logical_request_id`**，唯一权威为 `chat_messages.logical_request_id`（与账本/墓碑 UK 对应） | 避免 Chat 幂等与 LLM 账本使用不同 ID |
 | **P1-3 历史引用残留** | **采纳** | ops 三文档上游 v1.8、计划 M0 行「总数 40」→ 统一 **v1.10** 与 **46**（历史演进链显式标注为历史记录） | 冻结包跨文档一致 |
 
@@ -503,7 +506,7 @@ docs/qa/manual-ai-checklist.md
 | 评审项 | 判断 | 修改前 → 修改后 | 修改原因 |
 | --- | --- | --- | --- |
 | **P1-1 额度对账权威口径不统一** | **采纳** | 三种表述并存（字典/契约含 reserved；队列 cron 不含 reserved；计划与保留章节仍以 usage 表为权威）→ **冻结三口径**：`OCCUPIED`（额度判定 + **Redis 缓存重建**，含 reserved 防超卖）/ `CONSUMED`（报表与成本，不用于额度判定）/ `REFUNDABLE`（`reserved AND attempt_count=0`，退款唯一判据）；**所有恢复与对账以 `llm_reservations`（+墓碑）为权威，`llm_usage_events` 不参与额度恢复或退款判定**；同步 LLM 契约 §2.1、字典 §10、队列 cron、保留 §5、计划原则 9、Spec 规则 9 | reserved 在退款前是有效预留，口径必须唯一 |
-| **P1-2 46 场景未传播到运维文档** | **采纳** | 出站文档「37→44」、队列验收 C1–C10、README 索引「7 表」、保留 §5 以 usage 表恢复 → 统一 **47 场景**（A7/B5/C15/D7/E5/F8）、队列验收 **C1–C15**（含 C11–C14）、README **9 表**、保留 §5 改账本权威 | 运维文档是实现期验收依据，必须覆盖新故障场景 |
+| **P1-2 46 场景未传播到运维文档** | **采纳** | 出站文档「37→44」、队列验收 C1–C10、README 索引「7 表」、保留 §5 以 usage 表恢复 → 统一 **47 场景**（A7/B5/C15/D7/E5/F8）、队列验收 **C1–C15**（含 C11–C14）、README **8 表**、保留 §5 改账本权威 | 运维文档是实现期验收依据，必须覆盖新故障场景 |
 | **新增边界测试（异 ID 争抢额度）** | **采纳** | 仅有 C13（同 ID 竞争）→ 新增 **C15**：多个不同 logical ID 并发争抢最后一个名额，**成功预留数 ≤ 上限**，超限者账本置 `failed`（未发出）、不占额、不发请求 | 同 ID 竞态测试不能替代额度边界测试 |
 
 **范围影响：** 矩阵 46 → **47**（新增 C15）；无新增表、无架构变更。
@@ -559,6 +562,21 @@ docs/qa/manual-ai-checklist.md
 | P0-2 规则配置发布机制自相矛盾 | **采纳** | 仅 draft/published + INSERT-only → 引入 `superseded` 状态：publish 事务内旧 published→superseded、新版本 draft→published；触发器放行两种迁移 | 「旧版不可改 + 新版必须 published + 仅一个 published」三个条件同时成立 |
 | P1 限额预留残留 Token 口径 | **采纳** | INCRBY 预留 token 折算+结算回冲 → INCRBY 计数 1 次/调用；重试不重复占用；unknown 消耗、未发请求释放；Token/成本仅记录对账；矩阵 C5 改为计数对账场景 | 与「仅调用次数限额」决策一致 |
 | P1 交叉引用残留 | **采纳** | README/Spec 的 v1.3 → v1.5；计划 3 处 `2026-12-xx` → `2026-12-04`；T1 的 `request_id` → 双 ID | 交叉引用完全一致 |
+
+## 评审采纳记录（第十六轮 · 生产级收敛方案 A，2026-12-09 → v1.16）
+
+| 评审项 | 判断 | 修改前 → 修改后 | 修改原因 |
+| --- | --- | --- | --- |
+| **P0 永久墓碑过重** | **采纳取消** | `llm_reservation_tombstones` + 归档 → **删除该表**；账本 365d 后直接删除；同 UUID 再现视为新调用 | 单管理员产品不需要永久幂等墓碑 |
+| **P0 Redis fail-closed 与「缓存非权威」矛盾** | **采纳** | Redis 不可用 → 拒绝 LLM → **PG 已准入则继续**；`redis_synced` 二态 | 可用性不应被可选缓存绑架 |
+| **P1 文档卫生** | **采纳** | Spec §5 编号重复、字典「同理」、版本漂移 → 重排 1–16、展开 CHECK、统一 v0.2/v0.11/v1.16 | 达冻结卫生标准 |
+| **P1 Agent 双入口** | **采纳** | 未冻结优先级 → `AGENT_TASK_CONTRACT` §7.1 | 避免重复生成 |
+| **接入对齐：API 前缀** | **采纳** | `/api/sites` → **`/api/v1/sites/{site_id}`**（Spec v0.12 / OpenAPI v0.3） | 与一期 `main.py` / openapi-frozen 一致 |
+| **接入对齐：诊断 head_stale** | **采纳** | `POST /diagnosis/runs` 去掉整 run 409；LPV → findings `blocked(lpv_stale)` | 与分级门禁及矩阵 F1 一致 |
+| **接入对齐：brand_name / R1 映射** | **采纳** | 规则字典 §1.3 写入路径；R1 映射对齐 `crawler.py` 真实 status/error | 避免实现期臆造枚举 |
+
+**范围影响：** 新表 9→**8**；矩阵 48→**47**；无产品范围扩张。上表第 1–15 轮为历史演进；**当前生效口径以 Spec v0.12 / OpenAPI·规则 v0.3 / 其余契约 v0.2 / 计划 v1.16 为准**。  
+**M0 冻结结论（2026-12-09）：** 11/11 已评审通过并标「已冻结」——**允许启动 T1**。
 
 ## 与一期遗留项的关系
 

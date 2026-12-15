@@ -27,22 +27,24 @@
 
 ---
 
-# 第二期设计冻结包（AI Growth Engine · M0 进行中）
+# 第二期设计冻结包（AI Growth Engine · M0 **已冻结**）
 
-**状态：** **草案 / 未冻结**（2026-12-04 起草，M0 评审中）——**与上方一期「已冻结」状态严格区分**；冻结前禁止 T1–T16 任何实现。
+**状态：** **已冻结，允许启动 T1**（2026-12-09）——与上方一期「已冻结」并列；二期实现须遵守本包，不得修改一期冻结语义。
+
+**评审记录：** 2026-12-09 用户授权交叉审查通过（生产级收敛方案 A + 一期接入对齐）。审查中关闭阻塞项：egress 矩阵计数 47、R1 快照字段名对齐 `crawl_urls.error/fetched_at`、API `rate_limited` Redis 不可用 fail-open、路径 `/api/v1`、诊断触发分级门禁（无整 run `head_stale` 409）。一期冻结文件未改动。
 
 | # | 文档 | 用途 | 状态 |
 | --- | --- | --- | --- |
-| 1 | [../specs/2026-12-04-ai-growth-engine-design.md](../specs/2026-12-04-ai-growth-engine-design.md) | 主 Spec：范围/架构/模块职责三分/数据流/业务规则 | 草案 |
-| 2 | [AI_DIAGNOSIS_RULES.md](./AI_DIAGNOSIS_RULES.md) | R1–R3 全规则 15 字段规格、双版本、数据门禁、快照裁剪 | 草案 |
-| 3 | [AGENT_TASK_CONTRACT.md](./AGENT_TASK_CONTRACT.md) | 生成/人工任务状态二分、迁移表、审计、禁止执行边界 | 草案 |
-| 4 | [CHAT_CONTEXT_CONTRACT.md](./CHAT_CONTEXT_CONTRACT.md) | 数据范围白名单、claims JSON、SSE、反编造、Prompt Injection 防护 | 草案 |
-| 5 | [LLM_PROVIDER_CONTRACT.md](./LLM_PROVIDER_CONTRACT.md) | DeepSeek 双 ID 计量、fail-closed 限额、密钥、降级 | 草案 |
-| 6 | [DATA_DICTIONARY_PHASE2.md](./DATA_DICTIONARY_PHASE2.md) | **9 张新表**字段级定义（含 `llm_reservations` 权威预留账本 + `llm_reservation_tombstones` 永久幂等墓碑）+ 触发器契约（一期字典零修改） | 草案 |
-| 7 | [OPENAPI_PHASE2.md](./OPENAPI_PHASE2.md) | 二期端点/错误码/SSE 契约（一期契约零修改） | 草案 |
-| 8 | [AI_GROWTH_RELIABILITY_MATRIX.md](./AI_GROWTH_RELIABILITY_MATRIX.md) | **48 个**可靠性场景（A7/B5/C16/D7/E5/F8）的冻结预期结果 | 草案 |
-| 9 | [../../ops/egress-firewall-phase2.md](../../ops/egress-firewall-phase2.md) | DeepSeek 出站策略：独立通道、base_url 仅环境变量、DNS 钉住、禁跨主机重定向、放行清单 | 草案 |
-| 10 | [../../ops/QUEUE_CONTRACTS_PHASE2.md](../../ops/QUEUE_CONTRACTS_PHASE2.md) | 诊断/建议队列、4 个 cron、资源并发上限、观测告警（一期队列契约零修改） | 草案 |
-| 11 | [../../ops/retention-and-site-delete-phase2.md](../../ops/retention-and-site-delete-phase2.md) | **9 表**保留期（账本归档→永久墓碑）、被引用版本豁免 TTL、站点删除时在途 run 与 Redis 键处置（一期保留策略零修改） | 草案 |
+| 1 | [../specs/2026-12-04-ai-growth-engine-design.md](../specs/2026-12-04-ai-growth-engine-design.md) | 主 Spec | **已冻结** v0.12 [x] |
+| 2 | [AI_DIAGNOSIS_RULES.md](./AI_DIAGNOSIS_RULES.md) | R1–R3、`brand_name`、R1↔crawl 映射 | **已冻结** v0.3 [x] |
+| 3 | [AGENT_TASK_CONTRACT.md](./AGENT_TASK_CONTRACT.md) | 状态机、双入口优先级 | **已冻结** v0.2 [x] |
+| 4 | [CHAT_CONTEXT_CONTRACT.md](./CHAT_CONTEXT_CONTRACT.md) | Chat 上下文/claims/SSE | **已冻结** v0.2 [x] |
+| 5 | [LLM_PROVIDER_CONTRACT.md](./LLM_PROVIDER_CONTRACT.md) | DeepSeek、PG 限额、Redis 可选 | **已冻结** v0.2 [x] |
+| 6 | [DATA_DICTIONARY_PHASE2.md](./DATA_DICTIONARY_PHASE2.md) | **8 张新表** | **已冻结** v0.2 [x] |
+| 7 | [OPENAPI_PHASE2.md](./OPENAPI_PHASE2.md) | 二期端点 `/api/v1` | **已冻结** v0.3 [x] |
+| 8 | [AI_GROWTH_RELIABILITY_MATRIX.md](./AI_GROWTH_RELIABILITY_MATRIX.md) | **47** 场景 | **已冻结** v0.2 [x] |
+| 9 | [../../ops/egress-firewall-phase2.md](../../ops/egress-firewall-phase2.md) | DeepSeek 出站 | **已冻结** v0.2 [x] |
+| 10 | [../../ops/QUEUE_CONTRACTS_PHASE2.md](../../ops/QUEUE_CONTRACTS_PHASE2.md) | 诊断/建议队列与 cron | **已冻结** v0.2 [x] |
+| 11 | [../../ops/retention-and-site-delete-phase2.md](../../ops/retention-and-site-delete-phase2.md) | 保留与删站 | **已冻结** v0.2 [x] |
 
-**冻结进度：** 0/11 已评审。冻结判定标准见实施计划 `plans/2026-12-04-phase2-ai-growth-engine.md`（v1.15）「冻结声明条件」与「跨文档一致性检查清单」。
+**冻结进度：** **11/11 已评审并冻结。** 允许按实施计划启动 **T1**（仍禁止绕过字典/契约发明字段）。

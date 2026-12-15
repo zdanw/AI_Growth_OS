@@ -1,7 +1,8 @@
 # 出站防火墙 — 二期增量（DeepSeek LLM 出口）
 
-**状态：** 草案 v0.1（M0 评审中，**未冻结**）  
-**上游依据：** 实施计划 `docs/superpowers/plans/2026-12-04-phase2-ai-growth-engine.md`（v1.15）、`LLM_PROVIDER_CONTRACT.md`  
+**状态：** **已冻结** v0.2（2026-12-09）  
+**评审记录：** 2026-12-09 — 用户授权交叉审查通过（接入对齐 + 生产级收敛方案 A）；阻塞项已关闭（egress 矩阵 47、R1 快照字段名、API rate_limit fail-open、路径 `/api/v1`、诊断分级门禁）。  
+**上游依据：** 实施计划 `docs/superpowers/plans/2026-12-04-phase2-ai-growth-engine.md`（v1.16）、`LLM_PROVIDER_CONTRACT.md`  
 **一期关系：** 一期 `docs/ops/egress-firewall.md` **零修改**；本文件只定义二期新增出站目标与策略。
 
 ## 1. 一期既有语义（继承，不得绕过）
@@ -50,4 +51,4 @@
 
 审计事件名统一为 **`llm.egress_blocked`**（与 `LLM_PROVIDER_CONTRACT.md` §4.1、`DATA_DICTIONARY_PHASE2.md` §9、矩阵 F5/F6/F8 一致）。
 
-（矩阵总数由 37 增至 **48**，F 组 4→8。）
+（矩阵总数 **47**＝A7/B5/C15/D7/E5/F8；本文件覆盖 F5/F6/F8。）
