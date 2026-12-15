@@ -298,6 +298,7 @@ def test_values_routes_require_auth(values_client: TestClient):
         f"/api/v1/sites/{site_id}/page-values",
         f"/api/v1/sites/{site_id}/dashboard",
         f"/api/v1/sites/{site_id}/data-health",
+        f"/api/v1/sites/{site_id}/search-overview",
     ):
         response = values_client.get(path)
         assert response.status_code == 401
@@ -865,7 +866,150 @@ def test_values_site_not_found(
         f"/api/v1/sites/{missing}/page-values",
         f"/api/v1/sites/{missing}/dashboard",
         f"/api/v1/sites/{missing}/data-health",
+        f"/api/v1/sites/{missing}/search-overview",
     ):
         response = values_client.get(path, headers=auth_headers)
         assert response.status_code == 404
         assert response.json()["error"]["code"] == "not_found"
+
+
+@requires_postgres
+def test_search_overview_aggregates_gsc_daily(
+    values_client: TestClient,
+    auth_headers: dict[str, str],
+):
+    from datetime import date, timedelta
+
+    from app.models import GscPageDaily, GscQueryDaily
+
+    site_id = _create_site(values_client, auth_headers)
+    today = date.today()
+    day_a = today - timedelta(days=1)
+    day_b = today - timedelta(days=2)
+    sync_batch = uuid.uuid4()
+    db = _app_db()
+    try:
+        db.add_all(
+            [
+                GscPageDaily(
+                    id=uuid.uuid4(),
+                    site_id=site_id,
+                    date=day_a,
+                    raw_url=f"https://example.com/page-1",
+                    clicks=30,
+                    impressions=1000,
+                    ctr=Decimal("0.03"),
+                    position=Decimal("5.0"),
+                    timezone_at_write="UTC",
+                    sync_batch_id=sync_batch,
+                ),
+                GscPageDaily(
+                    id=uuid.uuid4(),
+                    site_id=site_id,
+                    date=day_a,
+                    raw_url=f"https://example.com/page-2",
+                    clicks=10,
+                    impressions=500,
+                    ctr=Decimal("0.02"),
+                    position=Decimal("8.0"),
+                    timezone_at_write="UTC",
+                    sync_batch_id=sync_batch,
+                ),
+                GscPageDaily(
+                    id=uuid.uuid4(),
+                    site_id=site_id,
+                    date=day_b,
+                    raw_url=f"https://example.com/page-1",
+                    clicks=20,
+                    impressions=800,
+                    ctr=Decimal("0.025"),
+                    position=Decimal("6.0"),
+                    timezone_at_write="UTC",
+                    sync_batch_id=sync_batch,
+                ),
+                GscQueryDaily(
+                    id=uuid.uuid4(),
+                    site_id=site_id,
+                    date=day_a,
+                    query="baby monitor",
+                    clicks=25,
+                    impressions=900,
+                    ctr=Decimal("0.028"),
+                    position=Decimal("4.0"),
+                    timezone_at_write="UTC",
+                    sync_batch_id=sync_batch,
+                ),
+                GscQueryDaily(
+                    id=uuid.uuid4(),
+                    site_id=site_id,
+                    date=day_b,
+                    query="baby monitor",
+                    clicks=15,
+                    impressions=700,
+                    ctr=Decimal("0.021"),
+                    position=Decimal("5.0"),
+                    timezone_at_write="UTC",
+                    sync_batch_id=sync_batch,
+                ),
+            ]
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    response = values_client.get(
+        f"/api/v1/sites/{site_id}/search-overview",
+        headers=auth_headers,
+        params={"window_days": 28},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["schema_version"]
+    assert body["window_days"] == 28
+    assert len(body["series"]) == 28
+    by_date = {p["date"]: p for p in body["series"]}
+    assert by_date[day_a.isoformat()] == {
+        "date": day_a.isoformat(),
+        "clicks": 40,
+        "impressions": 1500,
+    }
+    assert by_date[day_b.isoformat()]["clicks"] == 20
+    # Days without data are zero-filled, not missing.
+    assert by_date[(day_b - timedelta(days=1)).isoformat()] == {
+        "date": (day_b - timedelta(days=1)).isoformat(),
+        "clicks": 0,
+        "impressions": 0,
+    }
+    assert body["totals"]["clicks"] == 60
+    assert body["totals"]["impressions"] == 2300
+    assert body["totals"]["ctr"] == 60 / 2300
+    assert body["totals"]["avg_position"] is not None
+    assert len(body["top_pages"]) == 2
+    assert body["top_pages"][0]["url"] == "https://example.com/page-1"
+    assert body["top_pages"][0]["clicks"] == 50
+    assert len(body["top_queries"]) == 1
+    assert body["top_queries"][0]["query"] == "baby monitor"
+    assert body["top_queries"][0]["clicks"] == 40
+
+
+@requires_postgres
+def test_search_overview_empty_site_returns_zero_filled_series(
+    values_client: TestClient,
+    auth_headers: dict[str, str],
+):
+    site_id = _create_site(values_client, auth_headers)
+    response = values_client.get(
+        f"/api/v1/sites/{site_id}/search-overview",
+        headers=auth_headers,
+        params={"window_days": 7},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["series"]) == 7
+    assert all(p["clicks"] == 0 and p["impressions"] == 0 for p in body["series"])
+    assert body["totals"]["clicks"] == 0
+    assert body["totals"]["impressions"] == 0
+    assert body["totals"]["ctr"] is None
+    assert body["totals"]["avg_position"] is None
+    assert body["top_pages"] == []
+    assert body["top_queries"] == []

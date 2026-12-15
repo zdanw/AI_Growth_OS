@@ -1,41 +1,57 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useCachedQuery } from "../api/hooks";
-import type { DashboardResponse, PageValuesResponse } from "../api/types";
+import type {
+  DashboardResponse,
+  DataHealthResponse,
+  SearchOverviewResponse,
+} from "../api/types";
 import { useAuth } from "../auth/AuthContext";
-import { RankingTable } from "../components/RankingTable";
+import { BarList, DonutChart, TimeSeriesChart } from "../components/charts";
 import { apiErrorMessage } from "../lib/apiErrorMessage";
-import { dashboardCacheKey, pageValuesCacheKey } from "../lib/cacheKeys";
+import {
+  dashboardCacheKey,
+  dataHealthCacheKey,
+  searchOverviewCacheKey,
+} from "../lib/cacheKeys";
 import { useSite } from "../site/SiteContext";
 
-const CHANNEL = "organic";
-const WINDOW_DAYS = 28;
+const WINDOW_OPTIONS = [7, 14, 28, 90];
+
+function formatPercent(value: number | null): string {
+  if (value == null) return "—";
+  return `${(value * 100).toFixed(2)}%`;
+}
+
+function formatPosition(value: number | null): string {
+  if (value == null) return "—";
+  return value.toFixed(1);
+}
 
 export function DashboardPage() {
   const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId } = useSite();
+  const [windowDays, setWindowDays] = useState<number>(28);
 
   const dashKey = siteId
-    ? dashboardCacheKey({ siteId, channel: CHANNEL, windowDays: WINDOW_DAYS })
+    ? dashboardCacheKey({ siteId, channel: "organic", windowDays })
     : null;
   const dashPath = siteId
-    ? `/api/v1/sites/${siteId}/dashboard?channel=${CHANNEL}&window_days=${WINDOW_DAYS}`
+    ? `/api/v1/sites/${siteId}/dashboard?channel=organic&window_days=${windowDays}`
     : null;
   const dash = useCachedQuery<DashboardResponse>(dashKey, dashPath, token);
 
-  const rankingKey = siteId
-    ? pageValuesCacheKey({
-        siteId,
-        channel: CHANNEL,
-        windowDays: WINDOW_DAYS,
-        onlyRankable: true,
-      })
+  const searchKey = siteId ? searchOverviewCacheKey(siteId, windowDays) : null;
+  const searchPath = siteId
+    ? `/api/v1/sites/${siteId}/search-overview?window_days=${windowDays}`
     : null;
-  const rankingPath = siteId
-    ? `/api/v1/sites/${siteId}/page-values?channel=${CHANNEL}&window_days=${WINDOW_DAYS}&only_rankable=true`
-    : null;
-  const ranking = useCachedQuery<PageValuesResponse>(rankingKey, rankingPath, token);
+  const search = useCachedQuery<SearchOverviewResponse>(searchKey, searchPath, token);
+
+  const healthKey = siteId ? dataHealthCacheKey(siteId) : null;
+  const healthPath = siteId ? `/api/v1/sites/${siteId}/data-health` : null;
+  const health = useCachedQuery<DataHealthResponse>(healthKey, healthPath, token);
 
   if (!siteId) {
     return (
@@ -56,53 +72,130 @@ export function DashboardPage() {
         <p className="muted">{t("dashboard.intro")}</p>
       </header>
 
-      {dash.loading ? <p className="muted">{t("common.loading")}</p> : null}
-      {dash.error ? (
-        <p className="error">{apiErrorMessage(dash.error, t)}</p>
-      ) : null}
-      {dash.data ? (
-        <div className="metric-grid">
-          <div className="metric-card">
-            <div className="metric-label">{t("dashboard.rankablePages")}</div>
-            <div className="metric-value">{dash.data.rankable_page_count}</div>
-          </div>
-          <div className="metric-card">
-            <div className="metric-label">{t("dashboard.totalRealized")}</div>
-            <div className="metric-value">
-              {dash.data.total_landing_page_realized_value ?? "—"}{" "}
-              <span style={{ fontSize: "0.85rem", fontWeight: 600, color: "var(--muted)" }}>
-                {dash.data.value_currency ?? ""}
-              </span>
-            </div>
-          </div>
-          <div className="metric-card">
-            <div className="metric-label">{t("dashboard.headStale")}</div>
-            <div className="metric-value">
-              {dash.data.head_is_stale ? t("common.yes") : t("common.no")}
-            </div>
-          </div>
-        </div>
+      <div className="toolbar">
+        <label>
+          <span>{t("pages.window")}</span>
+          <select
+            value={String(windowDays)}
+            onChange={(e) => setWindowDays(Number(e.target.value))}
+          >
+            {WINDOW_OPTIONS.map((days) => (
+              <option key={days} value={String(days)}>
+                {t("pages.windowOption", { days })}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="button" className="secondary" onClick={search.refetch}>
+          {t("common.refresh")}
+        </button>
+      </div>
+
+      {search.loading ? <p className="muted">{t("common.loading")}</p> : null}
+      {search.error ? (
+        <p className="error">{apiErrorMessage(search.error, t)}</p>
       ) : null}
 
-      {ranking.loading ? (
-        <p className="muted">{t("dashboard.loadingRanking")}</p>
+      {search.data ? (
+        <>
+          <div className="metric-grid metric-grid-4">
+            <div className="metric-card">
+              <div className="metric-label">{t("dashboard.gscClicks")}</div>
+              <div className="metric-value">{search.data.totals.clicks}</div>
+            </div>
+            <div className="metric-card">
+              <div className="metric-label">{t("dashboard.gscImpressions")}</div>
+              <div className="metric-value">{search.data.totals.impressions}</div>
+            </div>
+            <div className="metric-card">
+              <div className="metric-label">{t("dashboard.gscCtr")}</div>
+              <div className="metric-value">{formatPercent(search.data.totals.ctr)}</div>
+            </div>
+            <div className="metric-card">
+              <div className="metric-label">{t("dashboard.gscPosition")}</div>
+              <div className="metric-value">
+                {formatPosition(search.data.totals.avg_position)}
+              </div>
+            </div>
+          </div>
+
+          <section className="panel">
+            <h2>{t("dashboard.searchTrend")}</h2>
+            <TimeSeriesChart series={search.data.series} />
+          </section>
+
+          <div className="chart-two-col">
+            <section className="panel">
+              <h2>{t("dashboard.topPages")}</h2>
+              <BarList
+                items={search.data.top_pages as unknown as Array<Record<string, unknown>>}
+                valueKey="clicks"
+                labelKey="url"
+              />
+            </section>
+            <section className="panel">
+              <h2>{t("dashboard.topQueries")}</h2>
+              <BarList
+                items={search.data.top_queries as unknown as Array<Record<string, unknown>>}
+                valueKey="clicks"
+                labelKey="query"
+              />
+            </section>
+          </div>
+        </>
       ) : null}
-      {ranking.error ? (
-        <p className="error">{apiErrorMessage(ranking.error, t)}</p>
-      ) : null}
-      <RankingTable
-        title={t("dashboard.mainRanking")}
-        rows={ranking.data?.rows ?? []}
-        emptyLabel={t("dashboard.emptyRankable")}
-      />
-      {dash.data && dash.data.rankable_page_count === 0 && !ranking.loading ? (
-        <p className="muted">
-          {t("dashboard.emptyHint")}{" "}
-          <Link to="/business-profile">{t("nav.businessProfile")}</Link>
-          {" · "}
-          <Link to="/data-sources">{t("nav.dataSources")}</Link>
-        </p>
-      ) : null}
+
+      <div className="chart-two-col">
+        <section className="panel">
+          <h2>{t("dataSources.health")}</h2>
+          {health.loading ? <p className="muted">{t("common.loading")}</p> : null}
+          {health.error ? (
+            <p className="error">{apiErrorMessage(health.error, t)}</p>
+          ) : null}
+          {health.data ? (
+            <DonutChart
+              coverage={health.data.coverage}
+              partial={health.data.partial}
+              failed={health.data.failed}
+            />
+          ) : null}
+        </section>
+
+        <section className="panel">
+          <h2>{t("dashboard.summary")}</h2>
+          {dash.loading ? <p className="muted">{t("common.loading")}</p> : null}
+          {dash.error ? (
+            <p className="error">{apiErrorMessage(dash.error, t)}</p>
+          ) : null}
+          {dash.data ? (
+            <ul className="summary-list">
+              <li>
+                <span className="muted">{t("dashboard.rankablePages")}</span>
+                <strong>{dash.data.rankable_page_count}</strong>
+              </li>
+              <li>
+                <span className="muted">{t("dashboard.totalRealized")}</span>
+                <strong>
+                  {dash.data.total_landing_page_realized_value ?? "—"}{" "}
+                  {dash.data.value_currency ?? ""}
+                </strong>
+              </li>
+              <li>
+                <span className="muted">{t("dashboard.headStale")}</span>
+                <strong>{dash.data.head_is_stale ? t("common.yes") : t("common.no")}</strong>
+              </li>
+            </ul>
+          ) : null}
+          {dash.data && dash.data.rankable_page_count === 0 ? (
+            <p className="muted">
+              {t("dashboard.emptyHint")}{" "}
+              <Link to="/business-profile">{t("nav.businessProfile")}</Link>
+              {" · "}
+              <Link to="/data-sources">{t("nav.dataSources")}</Link>
+            </p>
+          ) : null}
+        </section>
+      </div>
     </div>
   );
 }

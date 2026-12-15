@@ -62,3 +62,49 @@ class DataHealthResponse(BaseModel):
     coverage: int
     partial: int
     failed: int
+
+
+class SearchSeriesPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date: str
+    clicks: int
+    impressions: int
+
+
+class SearchTotals(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clicks: int
+    impressions: int
+    ctr: float | None = None
+    avg_position: float | None = None
+
+
+class SearchTopPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    clicks: int
+    impressions: int
+    position: float | None = None
+
+
+class SearchTopQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str
+    clicks: int
+    impressions: int
+    position: float | None = None
+
+
+class SearchOverviewResponse(BaseModel):
+    schema_version: str
+    window_days: int
+    date_start: str
+    date_end: str
+    series: list[SearchSeriesPoint]
+    totals: SearchTotals
+    top_pages: list[SearchTopPage]
+    top_queries: list[SearchTopQuery]

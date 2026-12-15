@@ -15,8 +15,9 @@ from app.schemas.values import (
     DataHealthResponse,
     PageValueRowOut,
     PageValuesResponse,
+    SearchOverviewResponse,
 )
-from app.services import data_health, values_read
+from app.services import data_health, search_overview, values_read
 from app.services.page_value import normalize_reason_codes
 
 router = APIRouter(prefix="/sites/{site_id}", tags=["values"])
@@ -107,6 +108,21 @@ def get_dashboard(
         rankable_page_count=count,
         total_landing_page_realized_value=total,
         value_currency=currency,
+    )
+
+
+@router.get("/search-overview", response_model=SearchOverviewResponse)
+def get_search_overview(
+    site_id: uuid.UUID,
+    window_days: int = Query(default=28, ge=1, le=search_overview.MAX_WINDOW_DAYS),
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SearchOverviewResponse:
+    _get_site_or_404(db, site_id)
+    data = search_overview.search_overview(db, site_id=site_id, window_days=window_days)
+    return SearchOverviewResponse(
+        schema_version=VALUES_SCHEMA_VERSION,
+        **data,
     )
 
 
