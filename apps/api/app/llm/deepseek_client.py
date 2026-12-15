@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import socket
 import time
 import uuid
@@ -126,19 +125,11 @@ class _NullRedis:
         raise ConnectionError("redis not configured")
 
 
-def _is_public_ip(ip_str: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    return not (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+def _ip_allowed_for_egress(ip_str: str, *, allowlist: frozenset[str]) -> bool:
+    """Public IPs always OK; non-public OK only when explicitly allowlisted (fake-IP proxy)."""
+    from app.services.safe_http import is_blocked_ip
+
+    return not is_blocked_ip(ip_str, allowlist=allowlist or None)
 
 
 class DeepSeekLLMProvider:
@@ -159,6 +150,7 @@ class DeepSeekLLMProvider:
         result_store: Any | None = None,
         sleep: Callable[[float], None] | None = None,
         resolve_host: Callable[[str], list[str]] | None = None,
+        egress_ip_allowlist: frozenset[str] | set[str] | list[str] | None = None,
         concurrency_per_site: int = 2,
         concurrency_global: int = 8,
     ) -> None:
@@ -179,6 +171,7 @@ class DeepSeekLLMProvider:
         self.result_store = result_store or InMemoryResultStore()
         self.sleep = sleep or time.sleep
         self.resolve_host = resolve_host or self._default_resolve
+        self.egress_ip_allowlist = frozenset(egress_ip_allowlist or ())
         self.concurrency_per_site = concurrency_per_site
         self.concurrency_global = concurrency_global
         self._inflight_site: dict[uuid.UUID, int] = {}
@@ -230,7 +223,9 @@ class DeepSeekLLMProvider:
             )
             raise LLMEgressBlocked(f"host not allowlisted: {host}")
         ips = self.resolve_host(host)
-        if not ips or any(not _is_public_ip(ip) for ip in ips):
+        if not ips or any(
+            not _ip_allowed_for_egress(ip, allowlist=self.egress_ip_allowlist) for ip in ips
+        ):
             self.audit.record(
                 "llm.egress_blocked",
                 site_id=site_id,

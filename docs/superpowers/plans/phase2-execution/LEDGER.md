@@ -22,10 +22,11 @@
 
 ## Gates
 
-- **M1:** 有条件通过（2026-12-09）
-- **M2:** 通过（2026-12-11 用户验收；fresh evidence 47 passed, 8 skipped）
-- **M3:** 实现完成（T9–T12 全 DONE），等待用户验收后再开 M4
-- **M4:** 实现完成（T13–T16 全 DONE）；全量回归 **404 passed, 0 failed**（pytest-m4-full.log，2026-12-12）；真实站点手工验收（manual-ai-checklist）待执行或走延期单
+- **M1:** 有条件通过（2026-12-09；2026-12-15 复验 C14 on 5432 PASS；usage sink 集成测试仍 OPEN）
+- **M2:** 通过（2026-12-11；2026-12-15 复验 rules/engine 全绿）
+- **M3:** 手工主路径通过（2026-12-15：夹具审批链 + Chat SSE）；限额/降级/unverified 真机 PARTIAL
+- **M4:** 手工主路径通过（2026-12-15：诊断→编排→审批→完成 + 双页 UI）；见验收报告
+- **总体：** CONDITIONAL PASS（主路径已通）— 见 `PHASE2-ACCEPTANCE-REVIEW.md`；P1 审计拼写已修（`dismissed`/`blocked`/`completed`/`reopened`）
 
 ## M2 fresh test evidence (2026-12-09)
 

@@ -323,6 +323,15 @@ _TRANSITION_FIELDS = {
     "reopen": ("reopened_by", "reopened_at"),
 }
 
+# 审计 action 必须是完整英文词；禁止 `action + "d"`（dismiss→dismissd / block→blockd）。
+_AUDIT_ACTION_BY_TRANSITION = {
+    "approve": "agent.task_approved",
+    "dismiss": "agent.task_dismissed",
+    "block": "agent.task_blocked",
+    "complete": "agent.task_completed",
+    "reopen": "agent.task_reopened",
+}
+
 
 def transition_task(
     db: Session,
@@ -372,7 +381,7 @@ def transition_task(
 
     record_audit_event(
         db,
-        action=f"agent.task_{action}d" if action in {"approve", "dismiss", "block"} else f"agent.task_{action}",
+        action=_AUDIT_ACTION_BY_TRANSITION[action],
         actor_user_id=actor_user_id,
         site_id_historical=task.site_id,
         payload={

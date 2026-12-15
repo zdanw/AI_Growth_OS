@@ -50,8 +50,8 @@ class Settings(BaseSettings):
     llm_pricing_version: str = "deepseek-chat-v1"
     llm_concurrency_per_site: int = 2
     llm_concurrency_global: int = 8
-    # Comma-separated IPs or CIDR ranges the crawler may connect to even though
-    # they are non-global (e.g. 198.18.0.0/15 when a local proxy uses fake-ip DNS).
+    # Comma-separated IPs/CIDRs allowed for crawler + LLM egress DNS even when
+    # non-global (e.g. 198.18.0.0/16 under Clash fake-ip). Leave empty in production.
     crawl_ip_allowlist: str = ""
 
     @property

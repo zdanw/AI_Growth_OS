@@ -255,6 +255,39 @@ def test_every_transition_writes_audit_with_actor_and_chain(db: Session):
 
 
 @requires_postgres
+def test_audit_actions_use_full_english_past_tense_names(db: Session):
+    """Regression: never emit dismissd/blockd via naive action+'d'."""
+    from app.models import AuditEvent
+    from app.services.agent_orchestrator import transition_task
+
+    actor = uuid.uuid4()
+    t = _task(db, status="proposed")
+    transition_task(db, task_id=t.id, action="approve", actor_user_id=actor)
+    transition_task(db, task_id=t.id, action="block", actor_user_id=actor, reason="wait")
+    transition_task(db, task_id=t.id, action="complete", actor_user_id=actor)
+
+    t2 = _task(db, status="proposed")
+    transition_task(db, task_id=t2.id, action="dismiss", actor_user_id=actor, reason="nope")
+    transition_task(db, task_id=t2.id, action="reopen", actor_user_id=actor)
+
+    actions = {
+        row.action
+        for row in db.scalars(
+            select(AuditEvent).where(AuditEvent.actor_user_id == actor)
+        ).all()
+    }
+    assert actions == {
+        "agent.task_approved",
+        "agent.task_blocked",
+        "agent.task_completed",
+        "agent.task_dismissed",
+        "agent.task_reopened",
+    }
+    assert "agent.task_dismissd" not in actions
+    assert "agent.task_blockd" not in actions
+
+
+@requires_postgres
 def test_reopen_records_reopened_by_at(db: Session):
     t = _task(db, status="approved")
     _transition(db, t.id, "dismiss", reason="r")

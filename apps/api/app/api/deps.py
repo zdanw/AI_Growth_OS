@@ -93,6 +93,8 @@ def get_llm_provider():
         ledger=PostgresReservationLedger(engine),
         usage_sink=PostgresUsageSink(engine),
         audit=_DbAuditSink(),
+        # Reuse crawl fake-IP allowlist so local proxy DNS (e.g. 198.18/16) can reach DeepSeek.
+        egress_ip_allowlist=frozenset(settings.crawl_ip_allowlist_entries),
         concurrency_per_site=settings.llm_concurrency_per_site,
         concurrency_global=settings.llm_concurrency_global,
     )

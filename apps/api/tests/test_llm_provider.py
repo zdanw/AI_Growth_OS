@@ -148,6 +148,7 @@ def _make_provider(
     result_store=None,
     sleep: Callable[[float], None] | None = None,
     resolve_host: Callable[[str], list[str]] | None = None,
+    egress_ip_allowlist: frozenset[str] | None = None,
 ):
     from app.llm.usage_limits import InMemoryReservationLedger, InMemoryUsageSink, InMemoryResultStore
 
@@ -169,6 +170,7 @@ def _make_provider(
         result_store=result_store or InMemoryResultStore(),
         sleep=sleep or (lambda _s: None),
         resolve_host=resolve_host or (lambda _h: ["1.2.3.4"]),
+        egress_ip_allowlist=egress_ip_allowlist,
         concurrency_per_site=2,
         concurrency_global=8,
     )
@@ -722,6 +724,42 @@ def test_egress_base_url_non_allowlist_blocked():
             messages=[{"role": "user", "content": "hi"}],
         )
     assert getattr(exc.value, "error_code", None) == "llm_egress_blocked"
+
+
+def test_egress_fake_ip_blocked_without_allowlist():
+    audit = FakeAudit()
+    p = _make_provider(
+        redis=FakeRedis(),
+        audit=audit,
+        resolve_host=lambda _h: ["198.18.0.72"],
+        transport=ScriptedTransport([_ok_response("ok")]),
+    )
+    with pytest.raises(Exception) as exc:
+        p.complete(
+            site_id=uuid.uuid4(),
+            purpose="chat",
+            logical_request_id=uuid.uuid4(),
+            messages=[{"role": "user", "content": "hi"}],
+        )
+    assert getattr(exc.value, "error_code", None) == "llm_egress_blocked"
+    assert audit.of("llm.egress_blocked")
+
+
+def test_egress_fake_ip_allowed_with_cidr_allowlist():
+    p = _make_provider(
+        redis=FakeRedis(),
+        resolve_host=lambda _h: ["198.18.0.72"],
+        egress_ip_allowlist=frozenset({"198.18.0.0/16"}),
+        transport=ScriptedTransport([_ok_response("ok-via-proxy")]),
+    )
+    result = p.complete(
+        site_id=uuid.uuid4(),
+        purpose="chat",
+        logical_request_id=uuid.uuid4(),
+        messages=[{"role": "user", "content": "hi"}],
+    )
+    assert result.status == "ok"
+    assert result.content == "ok-via-proxy"
 
 
 def test_config_exposes_deepseek_and_quota_settings():

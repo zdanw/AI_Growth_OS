@@ -18,9 +18,10 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urldefrag, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import CrawlJob, CrawlUrl, Site
+from app.models import CrawlJob, CrawlUrl, MoneyPage, Site
 from app.services.safe_http import (
     RedirectLimitError,
     SSRFBlockedError,
@@ -115,6 +116,26 @@ def _seed_url(site: Site) -> str:
         raise ValueError(f"Site domain is not a valid URL: {site.domain!r}")
     path = parts.path or "/"
     return urlunsplit((parts.scheme or "https", parts.netloc, path, "", ""))
+
+
+def money_page_seed_urls(db: Session, *, site_id: uuid.UUID) -> list[str]:
+    """Priority seeds so money pages are crawled even when BFS hits url_limit."""
+    rows = list(
+        db.scalars(
+            select(MoneyPage.raw_url)
+            .where(MoneyPage.site_id == site_id)
+            .order_by(MoneyPage.raw_url)
+        ).all()
+    )
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in rows:
+        url = (raw or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+    return out
 
 
 def _strip_tracking(query: str) -> str:
@@ -347,7 +368,18 @@ def crawl_site(
         queued.append(url)
 
     try:
+        # Homepage first, then money pages before BFS growth so quota covers
+        # commercially important URLs (fixes R1-TECH-002 false "never crawled").
         enqueue(_seed_url(site))
+        money_seeds = money_page_seed_urls(db, site_id=site.id)
+        for url in money_seeds:
+            enqueue(url)
+        job.stats_json = {
+            **dict(job.stats_json or {}),
+            "money_page_seeds": len(money_seeds),
+        }
+        db.flush()
+        db.commit()
         with ThreadPoolExecutor(max_workers=MAX_CONCURRENCY) as pool:
             while queued:
                 batch: list[str] = []
@@ -435,4 +467,5 @@ __all__ = [
     "REQUEST_TIMEOUT_SECONDS",
     "crawl_site",
     "dedupe_key",
+    "money_page_seed_urls",
 ]

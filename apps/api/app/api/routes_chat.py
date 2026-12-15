@@ -22,6 +22,7 @@ from app.db import get_db
 from app.llm import (
     DeepSeekLLMProvider,
     LLMConcurrencyExceeded,
+    LLMEgressBlocked,
     LLMQuotaExceeded,
     LLMRequestConflict,
     LLMRequestInProgress,
@@ -138,6 +139,9 @@ def _raise_llm_http_error(exc: Exception) -> None:
         raise api_error(
             "llm_result_expired", "Original result no longer available", 409
         )
+    if isinstance(exc, LLMEgressBlocked):
+        # Fail-closed egress still surfaces as chat degradation (not a raw 500).
+        raise api_error("llm_unavailable", "LLM provider unavailable", 503)
     raise api_error("llm_unavailable", "LLM provider unavailable", 503)
 
 
@@ -517,6 +521,7 @@ def post_chat_message(
         LLMRequestConflict,
         LLMResultExpired,
         LLMUnavailable,
+        LLMEgressBlocked,
     ) as exc:
         _raise_llm_http_error(exc)
 
