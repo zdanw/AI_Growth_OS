@@ -13,8 +13,11 @@ from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes_auth import router as auth_router
+from app.api.routes_agent import router as agent_router
 from app.api.routes_business import router as business_router
+from app.api.routes_chat import router as chat_router
 from app.api.routes_crawl import router as crawl_router
+from app.api.routes_diagnosis import router as diagnosis_router
 from app.api.routes_google import fixed_router as google_fixed_router
 from app.api.routes_google import router as google_router
 from app.api.routes_sites import router as sites_router
@@ -197,3 +200,6 @@ app.include_router(business_router, prefix="/api/v1")
 app.include_router(sync_router, prefix="/api/v1")
 app.include_router(crawl_router, prefix="/api/v1")
 app.include_router(values_router, prefix="/api/v1")
+app.include_router(diagnosis_router, prefix="/api/v1")
+app.include_router(agent_router, prefix="/api/v1")
+app.include_router(chat_router, prefix="/api/v1")
