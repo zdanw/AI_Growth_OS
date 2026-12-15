@@ -35,6 +35,9 @@ class _FakeSock:
     def sendall(self, data: bytes) -> None:
         self.sent.extend(data)
 
+    def settimeout(self, value: float | None) -> None:
+        self.timeout = value
+
     def recv(self, n: int) -> bytes:
         return self._buf.read(n)
 
@@ -415,6 +418,28 @@ def test_allowlist_permits_otherwise_blocked_ip_for_tests_only():
     resp = client.request("GET", "http://lab.internal/")
     assert resp.status_code == 200
     assert calls == [("10.0.0.5", 80)]
+
+
+def test_allowlist_supports_cidr_ranges():
+    """CIDR entries (e.g. fake-ip 198.18.0.0/16 behind local proxies) permit dials."""
+    calls: list[tuple[str, int]] = []
+    client = SafeHttpClient(
+        resolver=lambda h: ["198.18.0.20"],
+        create_connection=_make_create_connection("198.18.0.20", calls=calls),
+        allowlist={"198.18.0.0/16"},
+    )
+    resp = client.request("GET", "http://becare.com/")
+    assert resp.status_code == 200
+    assert calls == [("198.18.0.20", 80)]
+
+
+def test_cidr_allowlist_still_blocks_outside_range():
+    from app.services.safe_http import is_blocked_ip
+
+    allowlist = frozenset({"198.18.0.0/16"})
+    assert is_blocked_ip("198.19.0.1", allowlist=allowlist) is True
+    assert is_blocked_ip("10.0.0.5", allowlist=allowlist) is True
+    assert is_blocked_ip("198.18.255.254", allowlist=allowlist) is False
 
 
 def test_unsupported_scheme_rejected():

@@ -12,6 +12,7 @@ import http.client
 import ipaddress
 import socket
 import ssl
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -39,6 +40,8 @@ class RedirectLimitError(SafeHttpError):
 _DEFAULT_MAX_REDIRECTS = 5
 _DEFAULT_TIMEOUT = 10.0
 _REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
+# Total wall-clock budget for reading one response body (x per-recv timeout).
+READ_DEADLINE_FACTOR = 4.0
 
 
 def default_resolve(hostname: str) -> list[str]:
@@ -100,9 +103,30 @@ def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     return None
 
 
+def _ip_allowlisted(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, allowlist: frozenset[str]) -> bool:
+    """Allowlist entries may be single IPs or CIDR ranges (e.g. 198.18.0.0/15)."""
+    for entry in allowlist:
+        try:
+            if "/" in entry:
+                if ip in ipaddress.ip_network(entry, strict=False):
+                    return True
+            elif ip == ipaddress.ip_address(entry):
+                return True
+        except ValueError:
+            # Invalid entries are ignored, never silently allow everything.
+            continue
+    return False
+
+
 def is_blocked_ip(ip_str: str, *, allowlist: frozenset[str] | None = None) -> bool:
-    if allowlist and ip_str in allowlist:
-        return False
+    if allowlist:
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise SafeHttpError(f"invalid IP address: {ip_str!r}") from exc
+        if _ip_allowlisted(ip, allowlist):
+            return False
+
     try:
         ip = ipaddress.ip_address(ip_str)
     except ValueError as exc:
@@ -266,11 +290,30 @@ class SafeHttpClient:
             conn.request(method.upper(), target.path, body=content, headers=req_headers)
             raw = conn.getresponse()
             # Read at most max_body_bytes + 1 so callers can detect oversize.
-            body = (
-                raw.read(self._max_body_bytes + 1)
-                if self._max_body_bytes is not None
-                else raw.read()
+            # Chunked with a wall-clock deadline: a slow-trickle response can
+            # otherwise reset the per-recv timeout forever and hang the caller.
+            max_len = (
+                self._max_body_bytes + 1 if self._max_body_bytes is not None else None
             )
+            read_deadline = time.monotonic() + self._timeout * READ_DEADLINE_FACTOR
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                if max_len is not None and total >= max_len:
+                    break
+                remaining = read_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise SafeHttpError(
+                        f"response read exceeded "
+                        f"{self._timeout * READ_DEADLINE_FACTOR:.0f}s deadline"
+                    )
+                sock.settimeout(min(remaining, self._timeout))
+                chunk = raw.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                chunks.append(chunk)
+            body = b"".join(chunks)
             status = raw.status
             reason = raw.reason
             resp_headers = httpx.Headers({k: v for k, v in raw.getheaders()})

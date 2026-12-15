@@ -34,6 +34,7 @@ from app.services.coverage import (
     record_coverage,
 )
 from app.services.value_recompute import mark_stale_and_enqueue
+from app.services.url_identity import IdentityResolver
 
 SEARCH_ANALYTICS_URL = (
     "https://www.googleapis.com/webmasters/v3/sites/{site}/searchAnalytics/query"
@@ -296,6 +297,7 @@ def _upsert_page_rows(
     timezone_at_write: str,
     sync_batch_id: uuid.UUID,
     rows: Sequence[dict[str, Any]],
+    identity_resolver: IdentityResolver | None = None,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     summary: list[dict[str, Any]] = []
     keep: set[str] = set()
@@ -308,7 +310,10 @@ def _upsert_page_rows(
         impressions = int(row.get("impressions") or 0)
         ctr = _metric_decimal(row.get("ctr"), "0.000001")
         position = _metric_decimal(row.get("position"), "0.0001")
-        stmt = insert(GscPageDaily).values(
+        identity_id = (
+            identity_resolver.resolve(raw_url) if identity_resolver else None
+        )
+        values: dict[str, Any] = dict(
             id=uuid.uuid4(),
             site_id=site_id,
             date=day,
@@ -320,17 +325,23 @@ def _upsert_page_rows(
             timezone_at_write=timezone_at_write,
             sync_batch_id=sync_batch_id,
         )
+        if identity_id is not None:
+            values["url_identity_id"] = identity_id
+        stmt = insert(GscPageDaily).values(**values)
+        set_: dict[str, Any] = {
+            "clicks": stmt.excluded.clicks,
+            "impressions": stmt.excluded.impressions,
+            "ctr": stmt.excluded.ctr,
+            "position": stmt.excluded.position,
+            "timezone_at_write": stmt.excluded.timezone_at_write,
+            "sync_batch_id": stmt.excluded.sync_batch_id,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        if identity_id is not None:
+            set_["url_identity_id"] = stmt.excluded.url_identity_id
         stmt = stmt.on_conflict_do_update(
             constraint="uq_gsc_page_daily_site_date_url",
-            set_={
-                "clicks": stmt.excluded.clicks,
-                "impressions": stmt.excluded.impressions,
-                "ctr": stmt.excluded.ctr,
-                "position": stmt.excluded.position,
-                "timezone_at_write": stmt.excluded.timezone_at_write,
-                "sync_batch_id": stmt.excluded.sync_batch_id,
-                "updated_at": datetime.now(timezone.utc),
-            },
+            set_=set_,
         )
         db.execute(stmt)
         keep.add(raw_url)
@@ -412,6 +423,7 @@ def _upsert_query_page_rows(
     timezone_at_write: str,
     sync_batch_id: uuid.UUID,
     rows: Sequence[dict[str, Any]],
+    identity_resolver: IdentityResolver | None = None,
 ) -> tuple[list[dict[str, Any]], set[tuple[str, str]]]:
     summary: list[dict[str, Any]] = []
     keep: set[tuple[str, str]] = set()
@@ -425,7 +437,10 @@ def _upsert_query_page_rows(
         impressions = int(row.get("impressions") or 0)
         ctr = _metric_decimal(row.get("ctr"), "0.000001")
         position = _metric_decimal(row.get("position"), "0.0001")
-        stmt = insert(GscQueryPageDaily).values(
+        identity_id = (
+            identity_resolver.resolve(raw_url) if identity_resolver else None
+        )
+        values: dict[str, Any] = dict(
             id=uuid.uuid4(),
             site_id=site_id,
             date=day,
@@ -438,17 +453,23 @@ def _upsert_query_page_rows(
             timezone_at_write=timezone_at_write,
             sync_batch_id=sync_batch_id,
         )
+        if identity_id is not None:
+            values["url_identity_id"] = identity_id
+        stmt = insert(GscQueryPageDaily).values(**values)
+        set_: dict[str, Any] = {
+            "clicks": stmt.excluded.clicks,
+            "impressions": stmt.excluded.impressions,
+            "ctr": stmt.excluded.ctr,
+            "position": stmt.excluded.position,
+            "timezone_at_write": stmt.excluded.timezone_at_write,
+            "sync_batch_id": stmt.excluded.sync_batch_id,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        if identity_id is not None:
+            set_["url_identity_id"] = stmt.excluded.url_identity_id
         stmt = stmt.on_conflict_do_update(
             constraint="uq_gsc_query_page_daily_site_date_query_url",
-            set_={
-                "clicks": stmt.excluded.clicks,
-                "impressions": stmt.excluded.impressions,
-                "ctr": stmt.excluded.ctr,
-                "position": stmt.excluded.position,
-                "timezone_at_write": stmt.excluded.timezone_at_write,
-                "sync_batch_id": stmt.excluded.sync_batch_id,
-                "updated_at": datetime.now(timezone.utc),
-            },
+            set_=set_,
         )
         db.execute(stmt)
         keep.add((query, raw_url))
@@ -612,6 +633,7 @@ def apply_gsc_slices(
     window_days: int = 28,
 ) -> dict[str, Any]:
     """Short-transaction writes: upsert, ghost-delete on complete, coverage, enqueue."""
+    resolver = IdentityResolver(db, site_id=prep.site_id)
     coverage_summary: list[dict[str, Any]] = []
     for slice_ in slices:
         status = slice_.status
@@ -626,6 +648,7 @@ def apply_gsc_slices(
                 timezone_at_write=prep.timezone,
                 sync_batch_id=sync_batch_id,
                 rows=slice_.rows,
+                identity_resolver=resolver,
             )
             if status == "complete":
                 deleted_summary = _delete_page_ghosts(
@@ -652,6 +675,7 @@ def apply_gsc_slices(
                 timezone_at_write=prep.timezone,
                 sync_batch_id=sync_batch_id,
                 rows=slice_.rows,
+                identity_resolver=resolver,
             )
             if status == "complete":
                 deleted_summary = _delete_query_page_ghosts(

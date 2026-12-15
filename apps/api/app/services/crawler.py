@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -266,10 +267,15 @@ def crawl_site(
     """Execute one crawl job; sizes are clamped to the safety defaults."""
     limit = min(max(int(job.url_limit), 1), MAX_URL_LIMIT)
     robots_mode = job.robots_mode or "respect"
+    from app.config import get_settings
+
     http = client or SafeHttpClient(
         max_redirects=int(job.max_redirects),
         timeout=REQUEST_TIMEOUT_SECONDS,
         max_body_bytes=MAX_BODY_BYTES,
+        # CIDR/IP allowlist for environments where a local proxy resolves
+        # domains into non-global addresses (fake-ip DNS mode).
+        allowlist=frozenset(get_settings().crawl_ip_allowlist_entries),
     )
     allowed = _allowed_hosts(site)
     robots = _Robots(http, mode=robots_mode)
@@ -347,8 +353,14 @@ def crawl_site(
                 batch: list[str] = []
                 while queued and len(batch) < MAX_CONCURRENCY:
                     batch.append(queued.popleft())
-                results = list(pool.map(lambda u: _fetch(http, u), batch))
-                for result in results:
+                # Bounded per-batch wait: a hung fetch thread must not stall the
+                # whole job; abandon it as timeout and keep crawling.
+                futures = [(u, pool.submit(_fetch, http, u)) for u in batch]
+                for url, fut in futures:
+                    try:
+                        result = fut.result(timeout=REQUEST_TIMEOUT_SECONDS * 2)
+                    except FuturesTimeoutError:
+                        result = _FetchResult(url, url, None, "timeout", None)
                     if result.error is not None:
                         record(
                             result.url,

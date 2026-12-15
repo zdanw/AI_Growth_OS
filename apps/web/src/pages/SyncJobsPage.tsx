@@ -25,12 +25,26 @@ type CrawlList = {
 
 const POLL_INTERVAL_MS = 5000;
 
+function defaultSyncRange(): { start: string; end: string } {
+  // 站点时区近似用本地时区取「昨天」；站点时区不同时后端仍会校验
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  const end = d.toISOString().slice(0, 10);
+  const s = new Date(d);
+  s.setDate(s.getDate() - 27);
+  const start = s.toISOString().slice(0, 10);
+  return { start, end };
+}
+
 export function SyncJobsPage() {
   const { t } = useTranslation("common");
   const { token } = useAuth();
   const { siteId } = useSite();
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const initial = defaultSyncRange();
+  const [startDate, setStartDate] = useState<string>(initial.start);
+  const [endDate, setEndDate] = useState<string>(initial.end);
 
   const syncKey = siteId ? syncJobsCacheKey(siteId) : null;
   const syncPath = siteId ? `/api/v1/sites/${siteId}/sync/jobs` : null;
@@ -58,7 +72,7 @@ export function SyncJobsPage() {
       const job = await apiFetch<SyncJob>(`/api/v1/sites/${siteId}/sync/jobs`, {
         method: "POST",
         token,
-        body: { source },
+        body: { source, start_date: startDate, end_date: endDate },
       });
       setMessage(
         t("syncJobs.createdJob", {
@@ -110,6 +124,24 @@ export function SyncJobsPage() {
       </header>
 
       <div className="toolbar">
+        <label>
+          <span>{t("syncJobs.startDate")}</span>
+          <input
+            type="date"
+            value={startDate}
+            max={endDate}
+            onChange={(e) => setStartDate(e.target.value)}
+          />
+        </label>
+        <label>
+          <span>{t("syncJobs.endDate")}</span>
+          <input
+            type="date"
+            value={endDate}
+            min={startDate}
+            onChange={(e) => setEndDate(e.target.value)}
+          />
+        </label>
         <button type="button" onClick={() => void trigger("gsc")}>
           {t("syncJobs.syncGsc")}
         </button>

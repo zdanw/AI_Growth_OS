@@ -62,6 +62,65 @@ def test_normalize_unknown_algorithm_version_raises():
         normalize_url("https://www.example.com/", DEFAULT_RULES, "norm-v999")
 
 
+V2_RULES = {
+    **DEFAULT_RULES,
+    "preferred_host": "bebcare.com",
+    "collapse_paths": ["/checkouts/", "/orders/", "/account/orders/"],
+}
+
+
+def test_normalize_v2_collapses_token_paths_to_prefix():
+    from app.services.url_identity import normalize_url
+
+    out = normalize_url(
+        "https://bebcare.com/checkouts/cn/hWNJIztACmgTKtcCbhFtX1wm/en-us",
+        V2_RULES,
+        "norm-v2",
+    )
+    assert out == "https://bebcare.com/checkouts"
+
+
+def test_normalize_v2_collapses_all_token_variants_to_same_identity():
+    from app.services.url_identity import normalize_url
+
+    a = normalize_url(
+        "https://bebcare.com/orders/e4b0e6889c31a16347d2508f7f12", V2_RULES, "norm-v2"
+    )
+    b = normalize_url(
+        "https://bebcare.com/account/orders/6df13438432ead2f", V2_RULES, "norm-v2"
+    )
+    assert a == "https://bebcare.com/orders"
+    assert b == "https://bebcare.com/account/orders"
+
+
+def test_normalize_v2_does_not_overmatch_prefix():
+    from app.services.url_identity import normalize_url
+
+    out = normalize_url(
+        "https://bebcare.com/checkouts-xyz/page", V2_RULES, "norm-v2"
+    )
+    assert out == "https://bebcare.com/checkouts-xyz/page"
+
+
+def test_normalize_v2_keeps_non_matching_paths_v1_semantics():
+    from app.services.url_identity import normalize_url
+
+    out = normalize_url(
+        "https://Example.com/products/mat/?utm_source=google",
+        V2_RULES,
+        "norm-v2",
+    )
+    assert out == "https://bebcare.com/products/mat"
+
+
+def test_normalize_v2_without_collapse_rules_equals_v1():
+    from app.services.url_identity import normalize_url
+
+    rules = {"preferred_host": "bebcare.com", "trailing_slash": "strip"}
+    raw = "https://Example.com/p/?utm_source=a"
+    assert normalize_url(raw, rules, "norm-v2") == normalize_url(raw, rules, "norm-v1")
+
+
 def test_normalize_dispatches_by_algorithm_version_not_latest_default():
     """Pinned old algorithm must keep its behavior; new code must not silent-replace."""
     from app.services import url_identity as mod

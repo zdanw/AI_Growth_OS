@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.models import (
     BusinessProfile,
+    IdentityRuleVersion,
     MoneyPage,
     Site,
     SiteConfigVersion,
@@ -136,15 +137,44 @@ def _upsert_business_profile(
 
 
 def _replace_money_pages(
-    db: Session, *, site_id: uuid.UUID, pages: list[dict[str, Any]]
+    db: Session,
+    *,
+    site_id: uuid.UUID,
+    pages: list[dict[str, Any]],
+    identity_rules_version: int,
 ) -> list[MoneyPage]:
     db.execute(delete(MoneyPage).where(MoneyPage.site_id == site_id))
     now = datetime.now(timezone.utc)
+    # Server-side identity resolution: UI payloads carry raw_url only, so
+    # money pages must be linked to url_identities here — otherwise every
+    # money-page-scoped diagnosis rule sees an empty candidate set.
+    from app.services.url_identity import upsert_identity
+
+    rules_row = db.scalar(
+        select(IdentityRuleVersion).where(
+            IdentityRuleVersion.site_id == site_id,
+            IdentityRuleVersion.version == identity_rules_version,
+        )
+    )
+    rules = dict(rules_row.rules_json or {}) if rules_row is not None else {}
+    algorithm_version = (
+        rules_row.normalization_algorithm_version if rules_row is not None else None
+    )
     rows: list[MoneyPage] = []
     for p in pages:
         identity_id = (
             uuid.UUID(p["url_identity_id"]) if p.get("url_identity_id") else None
         )
+        if identity_id is None:
+            identity = upsert_identity(
+                db,
+                site_id=site_id,
+                identity_rules_version=identity_rules_version,
+                raw_url=p["raw_url"],
+                rules=rules,
+                algorithm_version=algorithm_version,
+            )
+            identity_id = identity.id
         row = MoneyPage(
             id=uuid.uuid4(),
             site_id=site_id,
@@ -190,7 +220,12 @@ def save_site_config(
     ensure_relation_version(db, site_id=site_id)
 
     _upsert_business_profile(db, site_id=site_id, profile=profile)
-    _replace_money_pages(db, site_id=site_id, pages=pages)
+    _replace_money_pages(
+        db,
+        site_id=site_id,
+        pages=pages,
+        identity_rules_version=identity_rules_version,
+    )
 
     snapshot: dict[str, Any] = {
         "business_profile": profile,

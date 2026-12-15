@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL",
-    "postgresql+psycopg://postgres:postgres@localhost:5432/website_intelligence",
+    # 与其他测试统一：默认指向独立测试库，禁止对开发库 DROP SCHEMA
+    "postgresql+psycopg://postgres:postgres@localhost:5432/website_intelligence_test",
 )
 
 

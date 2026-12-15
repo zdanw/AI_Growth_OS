@@ -159,6 +159,71 @@ def test_sync_job_create_list_and_get(client: TestClient, auth_headers: dict[str
 
 
 @requires_postgres
+def test_sync_job_create_rejects_invalid_window_days(
+    client: TestClient, auth_headers: dict[str, str]
+):
+    site_id = _create_site(client, auth_headers)
+    for bad in (0, -7, 366):
+        resp = client.post(
+            f"/api/v1/sites/{site_id}/sync/jobs",
+            headers=auth_headers,
+            json={"source": "ga4", "window_days": bad},
+        )
+        assert resp.status_code == 422, f"window_days={bad} should be rejected"
+
+
+@requires_postgres
+def test_sync_job_create_accepts_custom_window_days(
+    client: TestClient, auth_headers: dict[str, str]
+):
+    site_id = _create_site(client, auth_headers)
+    resp = client.post(
+        f"/api/v1/sites/{site_id}/sync/jobs",
+        headers=auth_headers,
+        json={"source": "gsc", "window_days": 90},
+    )
+    assert resp.status_code == 201
+    assert resp.json()["status"] == "pending"
+
+
+@requires_postgres
+def test_sync_job_create_rejects_invalid_date_ranges(
+    client: TestClient, auth_headers: dict[str, str]
+):
+    site_id = _create_site(client, auth_headers)
+    cases = [
+        # 成对校验：只给一端
+        {"source": "gsc", "start_date": "2026-11-01"},
+        {"source": "gsc", "end_date": "2026-11-01"},
+        # 起点晚于终点
+        {"source": "gsc", "start_date": "2026-11-10", "end_date": "2026-11-01"},
+        # 结束日期晚于最后一个完整自然日（未来/今天）
+        {"source": "gsc", "start_date": "2026-11-01", "end_date": "2099-01-01"},
+        # 范围超上限
+        {"source": "gsc", "start_date": "2020-01-01", "end_date": "2026-11-01"},
+    ]
+    for body in cases:
+        resp = client.post(
+            f"/api/v1/sites/{site_id}/sync/jobs", headers=auth_headers, json=body
+        )
+        assert resp.status_code == 422, f"{body} should be rejected"
+
+
+@requires_postgres
+def test_sync_job_create_accepts_explicit_date_range(
+    client: TestClient, auth_headers: dict[str, str]
+):
+    site_id = _create_site(client, auth_headers)
+    resp = client.post(
+        f"/api/v1/sites/{site_id}/sync/jobs",
+        headers=auth_headers,
+        json={"source": "ga4", "start_date": "2026-09-01", "end_date": "2026-10-15"},
+    )
+    assert resp.status_code == 201
+    assert resp.json()["status"] == "pending"
+
+
+@requires_postgres
 def test_crawl_create_and_list(client: TestClient, auth_headers: dict[str, str]):
     site_id = _create_site(client, auth_headers)
     listed = client.get(f"/api/v1/sites/{site_id}/crawl/jobs", headers=auth_headers)

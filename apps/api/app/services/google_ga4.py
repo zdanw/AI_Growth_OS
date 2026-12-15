@@ -36,6 +36,7 @@ from app.services.dedupe_attribution import (
     reconcile_unique_scope_proofs,
 )
 from app.services.site_config import save_site_config
+from app.services.url_identity import IdentityResolver
 from app.services.value_recompute import mark_stale_and_enqueue
 
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -542,6 +543,8 @@ def _upsert_landing_rows(
     source_currency: str | None,
     sync_batch_id: uuid.UUID,
     rows: list[dict[str, Any]],
+    identity_resolver: IdentityResolver | None = None,
+    site_domain: str = "",
 ) -> tuple[list[dict[str, Any]], set[tuple[str, str, str]]]:
     keep: set[tuple[str, str, str]] = set()
     summary: list[dict[str, Any]] = []
@@ -558,37 +561,48 @@ def _upsert_landing_rows(
         actual_value = row.get("actual_value")
         if actual_value is not None and not isinstance(actual_value, Decimal):
             actual_value = Decimal(str(actual_value))
-        stmt = (
-            insert(Ga4LandingEventDaily)
-            .values(
-                id=uuid.uuid4(),
-                site_id=site_id,
-                date=day,
-                raw_path=raw_path,
-                channel_group=channel,
-                event_name=event_name,
-                ga4_binding_id=ga4_binding_id,
-                sync_batch_id=sync_batch_id,
-                sessions=sessions,
-                event_count=event_count,
-                actual_value=actual_value,
-                source_currency=source_currency,
-                timezone_at_write=timezone_at_write,
-                created_at=now,
-                updated_at=now,
+        identity_id = None
+        if identity_resolver is not None:
+            raw_url = (
+                raw_path
+                if raw_path.startswith(("http://", "https://"))
+                else f"https://{site_domain}{raw_path}"
             )
-            .on_conflict_do_update(
-                constraint="uq_ga4_landing_event_daily_dims",
-                set_={
-                    "sessions": sessions,
-                    "event_count": event_count,
-                    "actual_value": actual_value,
-                    "source_currency": source_currency,
-                    "timezone_at_write": timezone_at_write,
-                    "sync_batch_id": sync_batch_id,
-                    "updated_at": now,
-                },
-            )
+            identity_id = identity_resolver.resolve(raw_url)
+        values: dict[str, Any] = dict(
+            id=uuid.uuid4(),
+            site_id=site_id,
+            date=day,
+            raw_path=raw_path,
+            channel_group=channel,
+            event_name=event_name,
+            ga4_binding_id=ga4_binding_id,
+            sync_batch_id=sync_batch_id,
+            sessions=sessions,
+            event_count=event_count,
+            actual_value=actual_value,
+            source_currency=source_currency,
+            timezone_at_write=timezone_at_write,
+            created_at=now,
+            updated_at=now,
+        )
+        if identity_id is not None:
+            values["url_identity_id"] = identity_id
+        stmt = insert(Ga4LandingEventDaily).values(**values)
+        set_: dict[str, Any] = {
+            "sessions": stmt.excluded.sessions,
+            "event_count": stmt.excluded.event_count,
+            "actual_value": stmt.excluded.actual_value,
+            "source_currency": stmt.excluded.source_currency,
+            "timezone_at_write": stmt.excluded.timezone_at_write,
+            "sync_batch_id": stmt.excluded.sync_batch_id,
+            "updated_at": now,
+        }
+        if identity_id is not None:
+            set_["url_identity_id"] = stmt.excluded.url_identity_id
+        stmt = stmt.on_conflict_do_update(
+            constraint="uq_ga4_landing_event_daily_dims",
+            set_=set_,
         )
         db.execute(stmt)
         summary.append(
@@ -652,6 +666,11 @@ def apply_ga4_slices(
     window_days: int = 28,
 ) -> dict[str, Any]:
     """Short-txn writes: upsert daily (+ghost delete), coverage, scope proof, defs, enqueue."""
+    resolver = IdentityResolver(
+        db, site_id=prep.site_id, identity_rules_version=prep.identity_rules_version
+    )
+    site = db.get(Site, prep.site_id)
+    site_domain = (site.domain if site is not None else "") or ""
     coverage_summary: list[dict[str, Any]] = []
     batch_outbox_ids: list[uuid.UUID] = []
     slice_meta: list[tuple[Any, str, dict[str, Any], bool]] = []
@@ -670,6 +689,8 @@ def apply_ga4_slices(
             source_currency=prep.property_currency,
             sync_batch_id=sync_batch_id,
             rows=slice_.rows,
+            identity_resolver=resolver,
+            site_domain=site_domain,
         )
         deleted_summary: list[dict[str, str]] = []
         if status == "complete":

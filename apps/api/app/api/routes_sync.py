@@ -12,7 +12,7 @@ from app.api.errors import api_error
 from app.db import get_db
 from app.models import Site, SyncJob, User
 from app.schemas.sync import SyncJobCreate, SyncJobListResponse, SyncJobOut
-from app.services.site_time import sync_window
+from app.services.site_time import site_yesterday, sync_window
 from app.services.sync_lock import (
     SyncLockConflict,
     SyncLockError,
@@ -40,6 +40,44 @@ def _default_sync_range(site: Site) -> tuple[date, date]:
     return sync_window(site.timezone, DEFAULT_SYNC_WINDOW_DAYS)
 
 
+MAX_SYNC_RANGE_DAYS = 365
+
+
+def _resolve_sync_range(site: Site, body: SyncJobCreate) -> tuple[date, date]:
+    """start/end (pair) > window_days > default 28, validated for complete days.
+
+    Rules: only complete site-calendar days are synced (end <= site yesterday);
+    the pair must be given together; span is capped (GSC/GA4 history limits).
+    """
+    yesterday = site_yesterday(site.timezone)
+    if body.start_date is not None or body.end_date is not None:
+        if body.start_date is None or body.end_date is None:
+            raise api_error(
+                "validation_error",
+                "start_date and end_date must be provided together",
+                422,
+            )
+        if body.start_date > body.end_date:
+            raise api_error("validation_error", "start_date must be <= end_date", 422)
+        if body.end_date > yesterday:
+            raise api_error(
+                "validation_error",
+                f"end_date {body.end_date} is later than last complete day {yesterday} "
+                "(only complete site-calendar days are synced)",
+                422,
+            )
+        if (body.end_date - body.start_date).days + 1 > MAX_SYNC_RANGE_DAYS:
+            raise api_error(
+                "validation_error",
+                f"date range exceeds {MAX_SYNC_RANGE_DAYS} days (GSC/GA4 history limits)",
+                422,
+            )
+        return body.start_date, body.end_date
+    if body.window_days is not None:
+        return sync_window(site.timezone, body.window_days)
+    return _default_sync_range(site)
+
+
 @router.post("", response_model=SyncJobOut, status_code=201)
 async def create_sync_job(
     site_id: uuid.UUID,
@@ -48,6 +86,8 @@ async def create_sync_job(
     db: Session = Depends(get_db),
 ) -> SyncJobOut:
     site = _get_site_or_404(db, site_id)
+    # 校验必须在拿锁之前：失败的请求不得占用同步锁
+    start, end = _resolve_sync_range(site, body)
     try:
         job = acquire_sync_lock(db, site_id=site_id, source=body.source)
         db.commit()
@@ -59,7 +99,6 @@ async def create_sync_job(
         db.rollback()
         raise api_error("validation_error", str(exc), 422) from exc
 
-    start, end = _default_sync_range(site)
     try:
         await enqueue_sync_job(
             source=body.source,

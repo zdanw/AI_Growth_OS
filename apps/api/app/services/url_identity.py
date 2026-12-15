@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models import IdentityRuleVersion, Site, UrlIdentity
+from app.models import IdentityRuleVersion, Site, SiteConfigVersion, UrlIdentity
 
 Rules = Mapping[str, Any]
 NormalizeFn = Callable[[str, Rules], str]
@@ -74,8 +74,36 @@ def _normalize_v1(url: str, rules: Rules) -> str:
     return urlunsplit((scheme, netloc, path, query, ""))
 
 
+def _normalize_v2(url: str, rules: Rules) -> str:
+    """norm-v1 semantics + path-prefix collapse (norm-v2).
+
+    rules["collapse_paths"]: list of path prefixes (e.g. "/checkouts/").
+    A URL whose path equals or falls under a prefix collapses to the prefix
+    itself (query dropped), so per-request tokens (Shopify checkout/order
+    paths) map to one stable identity. Prefix matching never over-matches:
+    "/checkouts" does not match "/checkouts-xyz".
+    """
+    base = _normalize_v1(url, rules)
+    prefixes = rules.get("collapse_paths") or []
+    if not prefixes:
+        return base
+    parts = urlsplit(base)
+    path = parts.path or "/"
+    for raw_prefix in prefixes:
+        prefix = "/" + str(raw_prefix).strip().strip("/")
+        if prefix == "/":
+            continue
+        if path == prefix or path.startswith(prefix + "/"):
+            collapsed = prefix.rstrip("/") or "/"
+            if rules.get("trailing_slash", "strip") == "add" and collapsed != "/":
+                collapsed += "/"
+            return urlunsplit((parts.scheme, parts.netloc, collapsed, "", ""))
+    return base
+
+
 ALGORITHM_REGISTRY: dict[str, NormalizeFn] = {
     "norm-v1": _normalize_v1,
+    "norm-v2": _normalize_v2,
 }
 
 DEFAULT_ALGORITHM_VERSION = "norm-v1"
@@ -225,3 +253,67 @@ def upsert_identity(
     )
     assert existing is not None
     return existing
+
+
+class IdentityResolver:
+    """Per-run identity resolver for source sync.
+
+    Loads the identity rules pinned by the site's latest SiteConfigVersion
+    (or an explicit identity_rules_version) once, then resolves each raw url
+    via ``upsert_identity`` with an in-memory cache — GSC/GA4 rows carry the
+    same URLs across days, so caching keeps a full-window resync at one
+    upsert per distinct URL.
+    """
+
+    def __init__(
+        self,
+        db: Session,
+        *,
+        site_id: uuid.UUID,
+        identity_rules_version: int | None = None,
+    ):
+        self.db = db
+        self.site_id = site_id
+        if identity_rules_version is None:
+            cfg = db.scalar(
+                select(SiteConfigVersion)
+                .where(SiteConfigVersion.site_id == site_id)
+                .order_by(SiteConfigVersion.version.desc())
+                .limit(1)
+            )
+            identity_rules_version = (
+                cfg.identity_rules_version if cfg is not None else None
+            )
+        self.identity_rules_version = identity_rules_version
+
+        rules_row: IdentityRuleVersion | None = None
+        if identity_rules_version is not None:
+            rules_row = db.scalar(
+                select(IdentityRuleVersion).where(
+                    IdentityRuleVersion.site_id == site_id,
+                    IdentityRuleVersion.version == identity_rules_version,
+                )
+            )
+        self.rules: Rules = dict(rules_row.rules_json or {}) if rules_row else {}
+        self.algorithm_version: str | None = (
+            rules_row.normalization_algorithm_version if rules_row else None
+        )
+        self._cache: dict[str, uuid.UUID] = {}
+
+    def resolve(self, raw_url: str) -> uuid.UUID | None:
+        """Upsert-and-return the identity id; None when no rules are pinned."""
+        if self.identity_rules_version is None or self.algorithm_version is None:
+            return None
+        cached = self._cache.get(raw_url)
+        if cached is not None:
+            return cached
+        identity = upsert_identity(
+            self.db,
+            site_id=self.site_id,
+            identity_rules_version=self.identity_rules_version,
+            raw_url=raw_url,
+            rules=self.rules,
+            algorithm_version=self.algorithm_version,
+        )
+        self._cache[raw_url] = identity.id
+        return identity.id
