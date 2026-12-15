@@ -9,7 +9,9 @@
 - 问题库版本化 + publish  
 - 采集 run + 人工粘贴  
 - 确定性解析 + 不可变 result snapshot  
-- Mention / Citation / Competitor Share  
+- Mention / Citation / **Competitor Mention Rate** + ValidBenchmark / coverage  
+- snapshot 钉住品牌/竞品/parser 版本；环比可比性  
+
 - `VisibilityPage`  
 - 按 OQ3 接通 findings / Gap  
 

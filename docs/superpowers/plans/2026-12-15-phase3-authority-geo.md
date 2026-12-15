@@ -1,9 +1,9 @@
 # Authority & GEO Engine（三期：外链诊断 + GEO 可见度）Implementation Plan
 
-> **Version:** v0.2（2026-12-15）——吸收二轮评审：外链 generation 钉住、potential_backlink_gap、Competitor Mention Rate、GEO 覆盖率与测量环境、P0 确定性解析。**仍为草案，未冻结，禁止开工。**  
-> **文档结构（方案 2）：** 本文件 = **总执行文档**；细节在 `plans/phase3-execution/`；设计权威 = `specs/2026-12-15-phase3-authority-geo-design.md` **v0.2**。  
-> **For agentic workers（冻结后）：** 禁止单 Agent 跑完 M0–M3；禁止改一/二期冻结语义；**禁止**与 `main` Reddit 三期混实施。  
-> **流程硬门禁：** M0 冻结包 + OQ1–OQ6 关闭后才允许 T1+。
+> **Version:** v0.3（2026-12-15）——三轮：coverage scope、generation 原子发布、ValidBenchmark、GEO 输入快照与环比规则。**未冻结，禁止开工。**  
+> **文档结构：** 总执行文档 + `phase3-execution/`；设计权威 = 规格 **v0.3**。  
+> **For agentic workers（冻结后）：** 禁止与 Reddit `main` 三期混任务；禁止单 Agent 跑完 M0–M3。  
+> **流程硬门禁：** M0 冻结包 + OQ1–OQ8 关闭后才允许 T1+。
 
 **Goal:** 外链数据面（按 generation）+ 层 6 真规则（含潜在差集机会）+ GEO 人工采集与 Mention / Citation / Competitor Mention Rate（含覆盖率门禁）；HITL 建议；不自动外联。
 
@@ -11,7 +11,7 @@
 
 **Tech Stack:** 同一/二期。无新 LLM 供应商。GEO v1 **不**调用外部 AI 平台 API。
 
-**Spec:** `docs/superpowers/specs/2026-12-15-phase3-authority-geo-design.md`（v0.1）  
+**Spec:** `docs/superpowers/specs/2026-12-15-phase3-authority-geo-design.md`（**v0.3**）  
 **战略来源：** `docs/superpowers/计划.md`（外链 24–27；Citation Gap；三指标）
 
 ---
@@ -27,8 +27,10 @@
 | D5 | Mention + Citation + **Competitor Mention Rate** |
 | D6 | 总执行文档 + 子计划 |
 | D7 | HITL |
-| D8 | edges 必带 import_job_id + generation |
-| D9 | P0 解析仅确定性规则，无外部 LLM |
+| D8 | edges + **scope coverage** + 原子发布 + fingerprint 幂等 |
+| D9 | P0 确定性解析 |
+| D10 | ValidBenchmark = full ∧ coverage≥τ |
+| D11 | GEO snapshot 钉住品牌/竞品/parser 版本 |
 
 ---
 
@@ -66,7 +68,7 @@
 
 | M | 内容 | 验收标准（摘要） | 状态 |
 | --- | --- | --- | --- |
-| **M0** | 设计冻结包 | OQ1–OQ6 关闭；字典/OpenAPI/规则/导入/GEO 契约 + 矩阵 + 夹具 | **v0.2 草案（二轮 8/10，未冻结）** |
+| **M0** | 设计冻结包 | OQ1–OQ8 关闭；冻结包文件入库 | **v0.3 草案（三轮 8.7/10，未冻结）** |
 | **M1** | 外链数据面 + R4 规则 + Diagnosis 层 6 | 导入幂等；NEED/GAP 夹具 hit/miss/blocked；真站可导入 GSC 导出并出层 6 finding；占位规则下线 | 未开始 |
 | **M2** | GEO 问题库 + 采集 run + 三指标 + Visibility | run 状态机；指标公式夹具；无 run 不伪报；Visibility 双语 | 未开始（门禁：M1 PASS） |
 | **M3** | Agent 编排打通 + Chat 上下文增量 + 可靠性矩阵执行 + 手工清单 | 新 task_type 全状态机；跨站隔离；矩阵全绿；manual checklist | 未开始（门禁：M1+M2 PASS） |
@@ -147,12 +149,14 @@ apps/web/src/pages/DataSourcesPage.tsx        # 导入入口增量
 - [ ] **OQ2** GEO platforms 枚举  
 - [ ] **OQ3** GEO findings 路径  
 - [ ] **OQ4** 竞品 CSV 最小列集  
-- [ ] **OQ5** edges 世代策略（推荐整代替换保留旧代）  
-- [ ] **OQ6** coverage_rate 默认门槛（建议 0.8）  
+- [ ] **OQ5** edges 世代策略  
+- [ ] **OQ6** τ 默认 0.8  
+- [ ] **OQ7** export_kind 枚举 + 五类样例夹具  
+- [ ] **OQ8** 竞品 CSV 展示免责声明  
 
 ### M0 不做
 
-任何业务代码、迁移、UI。**文档写好 ≠ 授权开工。**
+任何业务代码。**文档写好 ≠ 授权开工。** 与 Reddit 项目 A **分仓任务**。
 
 **验收：** 设计 §13 签字冻结；本计划改为「M0 已冻结——允许启动 M1」。
 
@@ -258,7 +262,7 @@ apps/web/src/pages/DataSourcesPage.tsx        # 导入入口增量
 4. 验收对照表（映射到本文件 M1/M2 标准）  
 5. **禁止事项**复述（自动外联、改一期语义等）
 
-M0 通过后，由执行 Agent 先写 `M1-backlinks-plan.md` / `M2-geo-plan.md` 细步骤，再编码——**本 v0.1 草案阶段不要求细到「每步 2–5 分钟代码块」**，以便第三方先评范围与架构。
+M0 通过后，由执行 Agent 先写 `M1`/`M2` 细步骤再编码——**草案阶段不要求每步代码块**；冻结后按 writing-plans 粒度补全。
 
 ---
 
@@ -340,7 +344,8 @@ OPEN_QUESTIONS_LEFT: ...
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
 | v0.1 | 2026-12-15 | 初稿 |
-| v0.2 | 2026-12-15 | 二轮：generation / potential_gap / Mention Rate / 覆盖率 / 测量环境 / D9 |
+| v0.2 | 2026-12-15 | 二轮补丁 |
+| v0.3 | 2026-12-15 | 三轮：scope / 原子发布 / ValidBenchmark / 输入快照 / 环比；Spec 引用修正 |
 
 ---
 
