@@ -1,0 +1,1578 @@
+﻿diff --git a/apps/api/app/services/evidence_builder.py b/apps/api/app/services/evidence_builder.py
+new file mode 100644
+index 0000000..539f851
+--- /dev/null
++++ b/apps/api/app/services/evidence_builder.py
+@@ -0,0 +1,877 @@
++"""Evidence Builder: assemble immutable evidence_snapshot_json from phase-1 tables.
++
++Task 2 — reads only phase-1 sources (LPV / GSC / GA4 / crawl / coverage /
++``url_relation_versions``). Never reads runtime ``url_relations``. Does not
++perform rule judgments (that is the diagnosis engine).
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import uuid
++from datetime import date, datetime, timedelta
++from decimal import Decimal
++from typing import Any
++
++from sqlalchemy import select
++from sqlalchemy.orm import Session
++
++from app.models import (
++    CrawlJob,
++    CrawlUrl,
++    Ga4ConversionDaily,
++    GscPageDaily,
++    GscQueryDaily,
++    GscQueryPageDaily,
++    MoneyPage,
++    PageValueRow,
++    PageValueSnapshot,
++    Site,
++    SiteValueHead,
++    SourceDateCoverage,
++    UrlRelationVersion,
++)
++from app.services.coverage import (
++    DATASET_GA4_LANDING_EVENT,
++    DATASET_GSC_PAGE,
++    DATASET_GSC_QUERY,
++    DATASET_GSC_QUERY_PAGE,
++)
++
++SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024
++PRIMARY_WINDOW_DAYS = 28
++DEFAULT_CHANNEL = "organic"
++
++# Successful crawl job terminal statuses (phase-1 crawl_jobs.status).
++_CRAWL_SUCCESS_STATUSES = frozenset({"complete", "partial"})
++
++
++class EvidenceBuildError(Exception):
++    """Evidence assembly failure (e.g. snapshot exceeds size cap)."""
++
++    def __init__(self, reason: str, message: str = "") -> None:
++        self.reason = reason
++        super().__init__(message or reason)
++
++
++def _canonicalize(value: Any) -> Any:
++    if isinstance(value, dict):
++        return {str(k): _canonicalize(value[k]) for k in sorted(value, key=str)}
++    if isinstance(value, (list, tuple)):
++        return [_canonicalize(v) for v in value]
++    if isinstance(value, (uuid.UUID, date, datetime)):
++        return str(value)
++    if isinstance(value, Decimal):
++        return str(value)
++    return value
++
++
++def fingerprint_payload(payload: dict[str, Any]) -> str:
++    """Stable SHA-256 over canonical JSON (matches phase-1 fingerprint style)."""
++    body = json.dumps(
++        _canonicalize(payload),
++        sort_keys=True,
++        separators=(",", ":"),
++        ensure_ascii=False,
++    )
++    return hashlib.sha256(body.encode("utf-8")).hexdigest()
++
++
++def snapshot_json_size(snapshot: dict[str, Any]) -> int:
++    return len(
++        json.dumps(
++            _canonicalize(snapshot),
++            sort_keys=True,
++            separators=(",", ":"),
++            ensure_ascii=False,
++        ).encode("utf-8")
++    )
++
++
++def window_dates(*, end: date, window_days: int) -> list[date]:
++    if window_days < 1:
++        raise EvidenceBuildError("invalid_window", "window_days must be >= 1")
++    return [end - timedelta(days=i) for i in range(window_days - 1, -1, -1)]
++
++
++def inbound_counts_from_graph(graph_json: dict[str, Any] | None) -> dict[str, int]:
++    """Compute inbound degree from a pinned ``url_relation_versions.graph_json``.
++
++    Counts every edge (any relation_type) whose ``status`` is not ``conflict``.
++    Does not consult runtime ``url_relations``.
++    """
++    counts: dict[str, int] = {}
++    for edge in (graph_json or {}).get("edges") or []:
++        if edge.get("status") == "conflict":
++            continue
++        to_id = edge.get("to_identity_id")
++        if not to_id:
++            continue
++        key = str(to_id)
++        counts[key] = counts.get(key, 0) + 1
++    return counts
++
++
++def _iso(d: date | datetime | None) -> str | None:
++    if d is None:
++        return None
++    if isinstance(d, datetime):
++        return d.isoformat()
++    return d.isoformat()
++
++
++def _dec(value: Decimal | None) -> str | None:
++    if value is None:
++        return None
++    return str(value)
++
++
++def _coverage_block(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++    source: str,
++    dataset: str,
++    days: list[date],
++) -> dict[str, Any]:
++    rows = db.scalars(
++        select(SourceDateCoverage).where(
++            SourceDateCoverage.site_id == site_id,
++            SourceDateCoverage.source == source,
++            SourceDateCoverage.dataset == dataset,
++            SourceDateCoverage.date.in_(days),
++        )
++    ).all()
++    by_date = {r.date: r for r in rows}
++    day_entries: list[dict[str, Any]] = []
++    missing_dates: list[str] = []
++    generations: dict[str, int] = {}
++    for day in days:
++        key = day.isoformat()
++        row = by_date.get(day)
++        if row is None:
++            missing_dates.append(key)
++            continue
++        generations[key] = int(row.coverage_generation)
++        day_entries.append(
++            {
++                "date": key,
++                "status": row.status,  # pass-through; missing ≠ invent complete/0
++                "coverage_generation": int(row.coverage_generation),
++                "content_fingerprint": row.content_fingerprint,
++            }
++        )
++    max_gen = max(generations.values()) if generations else None
++    return {
++        "dataset": dataset,
++        "source": source,
++        "days": day_entries,
++        "missing_dates": missing_dates,
++        "generations": generations,
++        "max_generation": max_gen,
++    }
++
++
++def _load_lpv(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++    channel: str,
++    window_days: int,
++) -> tuple[SiteValueHead | None, PageValueSnapshot | None, dict[str, Any]]:
++    head = db.get(SiteValueHead, (site_id, channel, window_days))
++    if head is None or head.current_snapshot_id is None:
++        return head, None, {
++            "available": False,
++            "reason": "lpv_missing",
++            "rows": [],
++            "excluded_partial_count": 0,
++            "excluded_unknown_count": 0,
++        }
++
++    snapshot = db.get(PageValueSnapshot, head.current_snapshot_id)
++    if snapshot is None:
++        return head, None, {
++            "available": False,
++            "reason": "lpv_snapshot_missing",
++            "rows": [],
++            "excluded_partial_count": 0,
++            "excluded_unknown_count": 0,
++        }
++
++    all_rows = list(
++        db.scalars(
++            select(PageValueRow).where(PageValueRow.snapshot_id == snapshot.id)
++        ).all()
++    )
++
++    excluded_partial = 0
++    excluded_unknown = 0
++    rankable: list[PageValueRow] = []
++    for row in all_rows:
++        status = row.landing_page_realized_value_status
++        if status == "partial":
++            excluded_partial += 1
++            continue
++        if status == "unknown":
++            excluded_unknown += 1
++            continue
++        if not row.is_rankable or status != "known":
++            if status == "unknown":
++                excluded_unknown += 1
++            continue
++        rankable.append(row)
++
++    rankable.sort(
++        key=lambda r: (
++            -(r.landing_page_realized_value or Decimal("0")),
++            str(r.url_identity_id),
++        )
++    )
++    ranked_rows = [
++        {
++            "url_identity_id": str(r.url_identity_id),
++            "value": _dec(r.landing_page_realized_value),
++            "rank": idx,
++            "status": r.landing_page_realized_value_status,
++        }
++        for idx, r in enumerate(rankable, start=1)
++    ]
++
++    lpv_available = not bool(head.is_stale)
++    reason = "lpv_stale" if head.is_stale else None
++    return head, snapshot, {
++        "available": lpv_available,
++        "reason": reason,
++        "rows": ranked_rows,
++        "excluded_partial_count": excluded_partial,
++        "excluded_unknown_count": excluded_unknown,
++        "is_stale": bool(head.is_stale),
++        "stale_reason": head.stale_reason,
++    }
++
++
++def _candidate_identity_ids(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++    lpv_rows: list[dict[str, Any]],
++) -> set[uuid.UUID]:
++    ids: set[uuid.UUID] = set()
++    for row in lpv_rows:
++        ids.add(uuid.UUID(row["url_identity_id"]))
++    money = db.scalars(select(MoneyPage).where(MoneyPage.site_id == site_id)).all()
++    for mp in money:
++        if mp.url_identity_id is not None:
++            ids.add(mp.url_identity_id)
++    return ids
++
++
++def _aggregate_gsc_pages(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++    days: list[date],
++    candidate_ids: set[uuid.UUID],
++) -> list[dict[str, Any]]:
++    if not candidate_ids:
++        return []
++    rows = db.scalars(
++        select(GscPageDaily).where(
++            GscPageDaily.site_id == site_id,
++            GscPageDaily.date.in_(days),
++            GscPageDaily.url_identity_id.in_(list(candidate_ids)),
++        )
++    ).all()
++    by_id: dict[uuid.UUID, dict[date, GscPageDaily]] = {}
++    for row in rows:
++        if row.url_identity_id is None:
++            continue
++        by_id.setdefault(row.url_identity_id, {})[row.date] = row
++
++    out: list[dict[str, Any]] = []
++    for uid in sorted(candidate_ids, key=str):
++        day_map = by_id.get(uid, {})
++        daily: list[dict[str, Any]] = []
++        missing_row_dates: list[str] = []
++        clicks = 0
++        impressions = 0
++        for day in days:
++            key = day.isoformat()
++            row = day_map.get(day)
++            if row is None:
++                missing_row_dates.append(key)
++                # 缺行 ≠ 0：不写入 impressions=0
++                continue
++            clicks += int(row.clicks)
++            impressions += int(row.impressions)
++            daily.append(
++                {
++                    "date": key,
++                    "clicks": int(row.clicks),
++                    "impressions": int(row.impressions),
++                    "ctr": _dec(row.ctr),
++                    "position": _dec(row.position),
++                }
++            )
++        if not daily and not missing_row_dates:
++            continue
++        if not daily and missing_row_dates == [d.isoformat() for d in days]:
++            # No rows at all for this candidate in window — still record absence.
++            out.append(
++                {
++                    "url_identity_id": str(uid),
++                    "clicks": None,
++                    "impressions": None,
++                    "missing_row_dates": missing_row_dates,
++                    "daily": daily,
++                    "absent_entire_window": True,
++                }
++            )
++            continue
++        out.append(
++            {
++                "url_identity_id": str(uid),
++                "clicks": clicks,
++                "impressions": impressions,
++                "missing_row_dates": missing_row_dates,
++                "daily": daily,
++            }
++        )
++    return out
++
++
++def _aggregate_gsc_query_pages(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++    days: list[date],
++    candidate_ids: set[uuid.UUID],
++) -> list[dict[str, Any]]:
++    if not candidate_ids:
++        return []
++    rows = db.scalars(
++        select(GscQueryPageDaily).where(
++            GscQueryPageDaily.site_id == site_id,
++            GscQueryPageDaily.date.in_(days),
++            GscQueryPageDaily.url_identity_id.in_(list(candidate_ids)),
++        )
++    ).all()
++    # Aggregate (query, url) over window; only candidate urls.
++    buckets: dict[tuple[str, uuid.UUID], dict[str, Any]] = {}
++    for row in rows:
++        if row.url_identity_id is None:
++            continue
++        key = (row.query, row.url_identity_id)
++        bucket = buckets.get(key)
++        if bucket is None:
++            bucket = {
++                "query": row.query,
++                "url_identity_id": str(row.url_identity_id),
++                "clicks": 0,
++                "impressions": 0,
++                "position_weight": Decimal("0"),
++                "days_present": 0,
++            }
++            buckets[key] = bucket
++        bucket["clicks"] += int(row.clicks)
++        bucket["impressions"] += int(row.impressions)
++        if row.position is not None:
++            bucket["position_weight"] += Decimal(row.position) * int(row.impressions)
++        bucket["days_present"] += 1
++
++    out: list[dict[str, Any]] = []
++    for bucket in buckets.values():
++        imps = int(bucket["impressions"])
++        avg_pos = None
++        if imps > 0 and bucket["position_weight"] is not None:
++            avg_pos = str(bucket["position_weight"] / Decimal(imps))
++        out.append(
++            {
++                "query": bucket["query"],
++                "url_identity_id": bucket["url_identity_id"],
++                "clicks": int(bucket["clicks"]),
++                "impressions": imps,
++                "avg_position": avg_pos,
++                "days_present": int(bucket["days_present"]),
++            }
++        )
++    out.sort(key=lambda r: (r["query"], r["url_identity_id"]))
++    return out
++
++
++def _aggregate_gsc_queries(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++    days: list[date],
++    candidate_queries: set[str],
++) -> list[dict[str, Any]]:
++    if not candidate_queries:
++        return []
++    rows = db.scalars(
++        select(GscQueryDaily).where(
++            GscQueryDaily.site_id == site_id,
++            GscQueryDaily.date.in_(days),
++            GscQueryDaily.query.in_(list(candidate_queries)),
++        )
++    ).all()
++    buckets: dict[str, dict[str, Any]] = {}
++    for row in rows:
++        bucket = buckets.get(row.query)
++        if bucket is None:
++            bucket = {
++                "query": row.query,
++                "clicks": 0,
++                "impressions": 0,
++                "position_weight": Decimal("0"),
++            }
++            buckets[row.query] = bucket
++        bucket["clicks"] += int(row.clicks)
++        bucket["impressions"] += int(row.impressions)
++        if row.position is not None:
++            bucket["position_weight"] += Decimal(row.position) * int(row.impressions)
++    out: list[dict[str, Any]] = []
++    for bucket in buckets.values():
++        imps = int(bucket["impressions"])
++        avg_pos = None
++        if imps > 0:
++            avg_pos = str(bucket["position_weight"] / Decimal(imps))
++        out.append(
++            {
++                "query": bucket["query"],
++                "clicks": int(bucket["clicks"]),
++                "impressions": imps,
++                "avg_position": avg_pos,
++            }
++        )
++    out.sort(key=lambda r: r["query"])
++    return out
++
++
++def _load_ga4_conversions(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++    days: list[date],
++    candidate_ids: set[uuid.UUID],
++) -> list[dict[str, Any]]:
++    stmt = select(Ga4ConversionDaily).where(
++        Ga4ConversionDaily.site_id == site_id,
++        Ga4ConversionDaily.date.in_(days),
++    )
++    if candidate_ids:
++        stmt = stmt.where(
++            (Ga4ConversionDaily.url_identity_id.in_(list(candidate_ids)))
++            | (Ga4ConversionDaily.url_identity_id.is_(None))
++        )
++    rows = db.scalars(stmt).all()
++    out: list[dict[str, Any]] = []
++    for row in rows:
++        out.append(
++            {
++                "date": row.date.isoformat(),
++                "raw_path": row.raw_path,
++                "url_identity_id": str(row.url_identity_id) if row.url_identity_id else None,
++                "channel_group": row.channel_group,
++                "event_name": row.event_name,
++                "conversion_definition_id": str(row.conversion_definition_id),
++                "config_version": row.config_version,
++                "event_count": int(row.event_count),
++                "realized_value_component": _dec(row.realized_value_component),
++                "row_result_status": row.row_result_status,  # unknown pass-through
++                "source_currency": row.source_currency,
++            }
++        )
++    out.sort(
++        key=lambda r: (
++            r["date"],
++            r["raw_path"],
++            r["event_name"],
++            r["conversion_definition_id"],
++        )
++    )
++    return out
++
++
++def _load_crawl(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++) -> dict[str, Any]:
++    money_pages = list(
++        db.scalars(select(MoneyPage).where(MoneyPage.site_id == site_id)).all()
++    )
++    money_urls = {mp.raw_url for mp in money_pages}
++    money_count = len(money_pages)
++
++    job = db.scalar(
++        select(CrawlJob)
++        .where(
++            CrawlJob.site_id == site_id,
++            CrawlJob.status.in_(list(_CRAWL_SUCCESS_STATUSES)),
++        )
++        .order_by(CrawlJob.completed_at.desc().nullslast(), CrawlJob.created_at.desc())
++        .limit(1)
++    )
++    if job is None:
++        return {
++            "available": False,
++            "reason": "crawl_no_data",
++            "job_id": None,
++            "job_status": None,
++            "pages": [],
++            "coverage_ratio": 0.0,
++            "crawl_data_version": None,
++            "crawl_fingerprint": fingerprint_payload({"pages": []}),
++        }
++
++    crawl_rows = list(
++        db.scalars(select(CrawlUrl).where(CrawlUrl.job_id == job.id)).all()
++    )
++    # Trim: only money_pages hits (§10).
++    pages: list[dict[str, Any]] = []
++    covered = 0
++    for row in crawl_rows:
++        if row.url not in money_urls:
++            continue
++        covered += 1
++        pages.append(
++            {
++                "url": row.url,
++                "status": row.status,
++                "error": row.error,
++                "http_status": row.http_status,
++                # Phase-1 crawl_urls has no word_count/h2_count columns — null pass-through.
++                "word_count": None,
++                "h2_count": None,
++                "fetched_at": _iso(row.fetched_at),
++            }
++        )
++    pages.sort(key=lambda p: p["url"])
++    ratio = (covered / money_count) if money_count else 0.0
++    available = money_count == 0 or ratio >= 0.5
++    crawl_fp = fingerprint_payload({"job_id": str(job.id), "pages": pages})
++    return {
++        "available": available,
++        "reason": None if available else "crawl_no_data",
++        "job_id": str(job.id),
++        "job_status": job.status,
++        "pages": pages,
++        "coverage_ratio": ratio,
++        "crawl_data_version": str(job.id),
++        "crawl_fingerprint": crawl_fp,
++    }
++
++
++def _load_relations(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++    url_relation_version: int | None,
++) -> dict[str, Any]:
++    if url_relation_version is None:
++        # Fall back to latest pinned version for the site.
++        pinned = db.scalar(
++            select(UrlRelationVersion)
++            .where(UrlRelationVersion.site_id == site_id)
++            .order_by(UrlRelationVersion.version.desc())
++            .limit(1)
++        )
++    else:
++        pinned = db.scalar(
++            select(UrlRelationVersion).where(
++                UrlRelationVersion.site_id == site_id,
++                UrlRelationVersion.version == url_relation_version,
++            )
++        )
++    if pinned is None:
++        return {
++            "available": False,
++            "reason": "url_relation_version_missing",
++            "url_relation_version": url_relation_version,
++            "url_relation_version_id": None,
++            "inbound": [],
++            "graph_hash": None,
++        }
++
++    counts = inbound_counts_from_graph(dict(pinned.graph_json or {}))
++    inbound = [
++        {"url_identity_id": uid, "inbound_count": counts[uid]}
++        for uid in sorted(counts.keys())
++    ]
++    return {
++        "available": True,
++        "reason": None,
++        "url_relation_version": pinned.version,
++        "url_relation_version_id": str(pinned.id),
++        "inbound": inbound,
++        "graph_hash": pinned.graph_hash,
++    }
++
++
++def _gsc_availability(coverage: dict[str, Any]) -> dict[str, Any]:
++    missing = coverage.get("missing_dates") or []
++    # Default gap_tolerance_days = 0 (§9): any missing day → gsc not fully available.
++    available = len(missing) == 0 and all(
++        d.get("status") == "complete" for d in coverage.get("days") or []
++    )
++    return {
++        "available": available,
++        "reason": None if available else "gsc_coverage",
++        "missing_dates": list(missing),
++    }
++
++
++def build_evidence_snapshot(
++    db: Session,
++    *,
++    site_id: uuid.UUID,
++    data_through_date: date,
++    diagnosed_at: datetime,
++    ruleset_version: str,
++    diagnosis_rule_config_version: int | str,
++    channel: str = DEFAULT_CHANNEL,
++    window_days: int = PRIMARY_WINDOW_DAYS,
++) -> dict[str, Any]:
++    """Assemble a frozen evidence snapshot for one diagnosis run.
++
++    Returns the snapshot dict. Raises ``EvidenceBuildError`` with
++    ``reason='snapshot_too_large'`` when serialized size exceeds 2MB
++    (no truncation / forging).
++    """
++    site = db.get(Site, site_id)
++    if site is None:
++        raise EvidenceBuildError("site_not_found", f"site {site_id} not found")
++
++    days = window_dates(end=data_through_date, window_days=window_days)
++
++    head, snapshot, lpv_block = _load_lpv(
++        db, site_id=site_id, channel=channel, window_days=window_days
++    )
++
++    # Version pins prefer the LPV snapshot when present.
++    if snapshot is not None:
++        config_version = snapshot.config_version
++        identity_rules_version = snapshot.identity_rules_version
++        normalization_algorithm_version = snapshot.normalization_algorithm_version
++        url_relation_version = snapshot.url_relation_version
++        calculation_version = snapshot.calculation_version
++        page_value_snapshot_id = str(snapshot.id)
++        lpv_input_manifest = dict(snapshot.input_manifest or {})
++        lpv_input_fingerprint = snapshot.input_fingerprint
++    else:
++        config_version = None
++        identity_rules_version = None
++        normalization_algorithm_version = None
++        url_relation_version = None
++        calculation_version = None
++        page_value_snapshot_id = None
++        lpv_input_manifest = {}
++        lpv_input_fingerprint = None
++
++    candidate_ids = _candidate_identity_ids(
++        db, site_id=site_id, lpv_rows=list(lpv_block.get("rows") or [])
++    )
++
++    gsc_page_cov = _coverage_block(
++        db,
++        site_id=site_id,
++        source="gsc",
++        dataset=DATASET_GSC_PAGE,
++        days=days,
++    )
++    gsc_query_cov = _coverage_block(
++        db,
++        site_id=site_id,
++        source="gsc",
++        dataset=DATASET_GSC_QUERY,
++        days=days,
++    )
++    gsc_qp_cov = _coverage_block(
++        db,
++        site_id=site_id,
++        source="gsc",
++        dataset=DATASET_GSC_QUERY_PAGE,
++        days=days,
++    )
++    ga4_cov = _coverage_block(
++        db,
++        site_id=site_id,
++        source="ga4",
++        dataset=DATASET_GA4_LANDING_EVENT,
++        days=days,
++    )
++
++    page_aggregates = _aggregate_gsc_pages(
++        db, site_id=site_id, days=days, candidate_ids=candidate_ids
++    )
++    query_page_aggregates = _aggregate_gsc_query_pages(
++        db, site_id=site_id, days=days, candidate_ids=candidate_ids
++    )
++    candidate_queries = {r["query"] for r in query_page_aggregates}
++    query_aggregates = _aggregate_gsc_queries(
++        db, site_id=site_id, days=days, candidate_queries=candidate_queries
++    )
++
++    ga4_conversions = _load_ga4_conversions(
++        db, site_id=site_id, days=days, candidate_ids=candidate_ids
++    )
++    crawl_block = _load_crawl(db, site_id=site_id)
++    relations_block = _load_relations(
++        db, site_id=site_id, url_relation_version=url_relation_version
++    )
++
++    gsc_avail = _gsc_availability(gsc_page_cov)
++    ga4_avail = {
++        "available": len(ga4_cov["missing_dates"]) == 0
++        and all(d.get("status") == "complete" for d in ga4_cov["days"]),
++        "reason": None,
++    }
++    if not ga4_avail["available"]:
++        ga4_avail["reason"] = "ga4_coverage"
++
++    availability = {
++        "lpv": {
++            "available": bool(lpv_block.get("available")),
++            "reason": lpv_block.get("reason"),
++        },
++        "gsc": gsc_avail,
++        "ga4": ga4_avail,
++        "crawl": {
++            "available": bool(crawl_block.get("available")),
++            "reason": crawl_block.get("reason"),
++        },
++        "relations": {
++            "available": bool(relations_block.get("available")),
++            "reason": relations_block.get("reason"),
++        },
++    }
++
++    # Evidence input_manifest pins every source version + content fingerprints.
++    input_manifest: dict[str, Any] = {
++        "site_id": str(site_id),
++        "channel": channel,
++        "window_days": window_days,
++        "data_through_date": data_through_date.isoformat(),
++        "page_value_snapshot_id": page_value_snapshot_id,
++        "lpv_input_fingerprint": lpv_input_fingerprint,
++        "lpv_input_manifest": lpv_input_manifest,
++        "config_version": config_version,
++        "identity_rules_version": identity_rules_version,
++        "normalization_algorithm_version": normalization_algorithm_version,
++        "url_relation_version": relations_block.get("url_relation_version"),
++        "url_relation_version_id": relations_block.get("url_relation_version_id"),
++        "url_relation_graph_hash": relations_block.get("graph_hash"),
++        "calculation_version": calculation_version,
++        "diagnosis_rule_config_version": diagnosis_rule_config_version,
++        "ruleset_version": ruleset_version,
++        "gsc_coverage_generation": {
++            "gsc_page": gsc_page_cov.get("generations"),
++            "gsc_query": gsc_query_cov.get("generations"),
++            "gsc_query_page": gsc_qp_cov.get("generations"),
++        },
++        "ga4_coverage_generation": ga4_cov.get("generations"),
++        "crawl_data_version": crawl_block.get("crawl_data_version"),
++        "crawl_fingerprint": crawl_block.get("crawl_fingerprint"),
++        "content": {
++            "lpv_rows": lpv_block.get("rows"),
++            "gsc_page_aggregates": page_aggregates,
++            "gsc_query_aggregates": query_aggregates,
++            "gsc_query_page_aggregates": query_page_aggregates,
++            "ga4_conversions": ga4_conversions,
++            "crawl_pages": crawl_block.get("pages"),
++            "inbound": relations_block.get("inbound"),
++            "coverage": {
++                "gsc_page": {
++                    "missing_dates": gsc_page_cov["missing_dates"],
++                    "days": gsc_page_cov["days"],
++                },
++                "ga4_landing_event": {
++                    "missing_dates": ga4_cov["missing_dates"],
++                    "days": ga4_cov["days"],
++                },
++            },
++        },
++    }
++    input_fingerprint = fingerprint_payload(input_manifest)
++
++    snapshot_out: dict[str, Any] = {
++        # --- version pin checklist (verbatim keys) ---
++        "site_id": str(site_id),
++        "page_value_snapshot_id": page_value_snapshot_id,
++        "input_manifest": input_manifest,
++        "input_fingerprint": input_fingerprint,
++        "gsc_coverage_generation": {
++            "gsc_page": gsc_page_cov.get("max_generation"),
++            "gsc_query": gsc_query_cov.get("max_generation"),
++            "gsc_query_page": gsc_qp_cov.get("max_generation"),
++            "by_dataset": {
++                "gsc_page": gsc_page_cov.get("generations"),
++                "gsc_query": gsc_query_cov.get("generations"),
++                "gsc_query_page": gsc_qp_cov.get("generations"),
++            },
++        },
++        "ga4_coverage_generation": {
++            "ga4_landing_event": ga4_cov.get("max_generation"),
++            "by_dataset": {"ga4_landing_event": ga4_cov.get("generations")},
++        },
++        "crawl_data_version": crawl_block.get("crawl_data_version"),
++        "crawl_fingerprint": crawl_block.get("crawl_fingerprint"),
++        "config_version": config_version,
++        "identity_rules_version": identity_rules_version,
++        "normalization_algorithm_version": normalization_algorithm_version,
++        "url_relation_version": relations_block.get("url_relation_version"),
++        "calculation_version": calculation_version,
++        "diagnosis_rule_config_version": diagnosis_rule_config_version,
++        "ruleset_version": ruleset_version,
++        "diagnosed_at": diagnosed_at.isoformat(),
++        "data_through_date": data_through_date.isoformat(),
++        # --- assembled evidence (trimmed per §10) ---
++        "timezone": site.timezone,
++        "channel": channel,
++        "window_days": window_days,
++        "availability": availability,
++        "lpv": lpv_block,
++        "gsc": {
++            "page_aggregates": page_aggregates,
++            "query_aggregates": query_aggregates,
++            "query_page_aggregates": query_page_aggregates,
++            "window": {
++                "start": days[0].isoformat() if days else None,
++                "end": days[-1].isoformat() if days else None,
++                "days": window_days,
++            },
++        },
++        "ga4": {"conversions": ga4_conversions},
++        "crawl": crawl_block,
++        "relations": relations_block,
++        "coverage": {
++            "gsc_page": gsc_page_cov,
++            "gsc_query": gsc_query_cov,
++            "gsc_query_page": gsc_qp_cov,
++            "ga4_landing_event": ga4_cov,
++        },
++    }
++
++    size = snapshot_json_size(snapshot_out)
++    if size > SNAPSHOT_MAX_BYTES:
++        raise EvidenceBuildError(
++            "snapshot_too_large",
++            f"evidence snapshot is {size} bytes (cap {SNAPSHOT_MAX_BYTES})",
++        )
++    return snapshot_out
++
++
++__all__ = [
++    "SNAPSHOT_MAX_BYTES",
++    "PRIMARY_WINDOW_DAYS",
++    "DEFAULT_CHANNEL",
++    "EvidenceBuildError",
++    "build_evidence_snapshot",
++    "fingerprint_payload",
++    "inbound_counts_from_graph",
++    "snapshot_json_size",
++    "window_dates",
++]
+diff --git a/apps/api/tests/test_evidence_builder.py b/apps/api/tests/test_evidence_builder.py
+new file mode 100644
+index 0000000..21b784a
+--- /dev/null
++++ b/apps/api/tests/test_evidence_builder.py
+@@ -0,0 +1,689 @@
++"""Task 2: Evidence Builder — site_id → immutable evidence_snapshot_json."""
++
++from __future__ import annotations
++
++import json
++import os
++import uuid
++from datetime import date, datetime, timedelta, timezone
++from decimal import Decimal
++from typing import Any
++
++import pytest
++from sqlalchemy import create_engine, select, text
++from sqlalchemy.orm import Session, sessionmaker
++
++from tests.postgres_support import DATABASE_URL, POSTGRES_SKIP_REASON, postgres_available
++
++requires_postgres = pytest.mark.skipif(
++    not postgres_available(),
++    reason=POSTGRES_SKIP_REASON,
++)
++
++ENCRYPT_KEY = "b" * 64
++DATA_THROUGH = date(2026, 11, 20)
++DIAGNOSED_AT = datetime(2026, 11, 21, 8, 0, 0, tzinfo=timezone.utc)
++WINDOW_DAYS = 28
++CHANNEL = "organic"
++RULESET_VERSION = "ruleset-1.0.0"
++RULE_CONFIG_VERSION = 1
++
++VERSION_PIN_KEYS = (
++    "site_id",
++    "page_value_snapshot_id",
++    "input_manifest",
++    "input_fingerprint",
++    "gsc_coverage_generation",
++    "ga4_coverage_generation",
++    "crawl_data_version",
++    "crawl_fingerprint",
++    "config_version",
++    "identity_rules_version",
++    "normalization_algorithm_version",
++    "url_relation_version",
++    "calculation_version",
++    "diagnosis_rule_config_version",
++    "ruleset_version",
++    "diagnosed_at",
++    "data_through_date",
++)
++
++
++@pytest.fixture(scope="module")
++def evidence_db_engine():
++    from alembic import command
++    from alembic.config import Config
++
++    from app.config import get_settings
++
++    os.environ["DATABASE_URL"] = DATABASE_URL
++    get_settings.cache_clear()
++
++    eng = create_engine(DATABASE_URL, pool_pre_ping=True)
++    with eng.begin() as conn:
++        conn.execute(text("DROP SCHEMA public CASCADE"))
++        conn.execute(text("CREATE SCHEMA public"))
++        conn.execute(text("CREATE EXTENSION IF NOT EXISTS citext"))
++        conn.execute(text('CREATE EXTENSION IF NOT EXISTS "pgcrypto"'))
++
++    cfg = Config("alembic.ini")
++    cfg.set_main_option("sqlalchemy.url", DATABASE_URL)
++    command.upgrade(cfg, "head")
++    yield eng
++    eng.dispose()
++
++
++@pytest.fixture
++def db(evidence_db_engine) -> Session:
++    from app.config import get_settings
++    from app.db import reset_db_state
++
++    get_settings.cache_clear()
++    reset_db_state()
++    os.environ["CREDENTIAL_ENCRYPT_KEY"] = ENCRYPT_KEY
++
++    factory = sessionmaker(bind=evidence_db_engine, autoflush=False, autocommit=False)
++    session = factory()
++    session.begin()
++    try:
++        yield session
++    finally:
++        session.rollback()
++        session.close()
++        reset_db_state()
++        get_settings.cache_clear()
++
++
++def _window_dates(end: date = DATA_THROUGH, days: int = WINDOW_DAYS) -> list[date]:
++    return [end - timedelta(days=i) for i in range(days - 1, -1, -1)]
++
++
++def _seed_site_graph(db: Session) -> dict[str, Any]:
++    """Minimal site + versions + identities for evidence assembly."""
++    from app.models import (
++        CrawlJob,
++        CrawlUrl,
++        MoneyPage,
++        PageValueRow,
++        PageValueSnapshot,
++        Site,
++        SiteGoogleBinding,
++        SiteValueHead,
++        SourceDateCoverage,
++        UrlIdentity,
++        UrlRelation,
++        UrlRelationVersion,
++    )
++    from app.services.site_config import save_site_config
++    from app.services.url_identity import create_or_advance_identity_rules, upsert_identity
++    from app.services.url_relations import commit_relation_version, upsert_relation
++
++    site = Site(
++        id=uuid.uuid4(),
++        name="Evidence Site",
++        domain=f"ev-{uuid.uuid4().hex[:8]}.com",
++        timezone="UTC",
++        currency="USD",
++        allowed_hosts=["www.example.com", "example.com"],
++    )
++    db.add(site)
++    db.flush()
++
++    rules = create_or_advance_identity_rules(
++        db,
++        site_id=site.id,
++        rules={
++            "preferred_host": "www.example.com",
++            "strip_params": ["utm_source"],
++            "trailing_slash": "strip",
++        },
++        algorithm_version="norm-v1",
++    )
++    commit_relation_version(db, site_id=site.id)
++
++    binding = SiteGoogleBinding(
++        id=uuid.uuid4(),
++        site_id=site.id,
++        ga4_property_id="properties/42",
++        ga4_property_currency="USD",
++        ga4_property_timezone="UTC",
++        binding_version=1,
++    )
++    db.add(binding)
++    db.flush()
++
++    event_def_id = uuid.uuid4()
++    cfg = save_site_config(
++        db,
++        site_id=site.id,
++        business_profile={"name": "Evidence", "brand_name": "EvCo"},
++        conversion_definitions=[
++            {
++                "id": str(event_def_id),
++                "name": "lead",
++                "event_name": "generate_lead",
++                "counting_mode": "event_count",
++                "value_source": "fixed",
++                "fixed_value": 25,
++                "value_currency": "USD",
++                "necessary": True,
++                "effective_from": "2026-11-01",
++                "effective_to": None,
++            }
++        ],
++        money_pages=[],
++        identity_rules_version=rules.version,
++        ga4_binding_id=binding.id,
++        ga4_binding_version=binding.binding_version,
++    )
++
++    host = "www.example.com"
++    identities: dict[str, UrlIdentity] = {}
++    for path in ("/", "/pricing", "/blog", "/noise"):
++        identities[path] = upsert_identity(
++            db,
++            site_id=site.id,
++            identity_rules_version=rules.version,
++            raw_url=f"https://{host}{path}",
++            rules=rules.rules_json,
++            algorithm_version=rules.normalization_algorithm_version,
++        )
++    db.flush()
++
++    # Pin graph edges via versioned snapshot (builder must use this, not runtime).
++    upsert_relation(
++        db,
++        site_id=site.id,
++        from_identity_id=identities["/blog"].id,
++        to_identity_id=identities["/"].id,
++        relation_type="canonical",
++    )
++    upsert_relation(
++        db,
++        site_id=site.id,
++        from_identity_id=identities["/pricing"].id,
++        to_identity_id=identities["/"].id,
++        relation_type="redirect",
++    )
++    relation = commit_relation_version(db, site_id=site.id)
++
++    # Runtime graph diverges after pin — builder must ignore this.
++    upsert_relation(
++        db,
++        site_id=site.id,
++        from_identity_id=identities["/noise"].id,
++        to_identity_id=identities["/pricing"].id,
++        relation_type="canonical",
++    )
++
++    for path, category in (("/", "home"), ("/pricing", "product")):
++        db.add(
++            MoneyPage(
++                site_id=site.id,
++                raw_url=f"https://{host}{path}",
++                url_identity_id=identities[path].id,
++                category=category,
++            )
++        )
++    db.flush()
++
++    snapshot = PageValueSnapshot(
++        id=uuid.uuid4(),
++        site_id=site.id,
++        channel=CHANNEL,
++        window_days=WINDOW_DAYS,
++        config_version=cfg.version,
++        identity_rules_version=rules.version,
++        normalization_algorithm_version="norm-v1",
++        url_relation_version=relation.version,
++        calculation_version="lpv-v1",
++        ga4_binding_id=binding.id,
++        ga4_binding_version=binding.binding_version,
++        input_manifest={"seed": True, "window_days": WINDOW_DAYS},
++        input_fingerprint="lpv-seed-fp",
++        snapshot_hash="lpv-seed-hash",
++    )
++    db.add(snapshot)
++    db.flush()
++
++    row_specs = [
++        ("/", Decimal("100.0000"), "known", True),
++        ("/pricing", Decimal("40.0000"), "partial", False),
++        ("/blog", None, "unknown", False),
++    ]
++    for path, value, status, rankable in row_specs:
++        db.add(
++            PageValueRow(
++                snapshot_id=snapshot.id,
++                url_identity_id=identities[path].id,
++                canonical_url=f"https://{host}{path}",
++                landing_page_realized_value=value,
++                landing_page_realized_value_status=status,
++                data_completeness={"seed": True},
++                is_rankable=rankable,
++                value_currency="USD",
++                reasons=[],
++            )
++        )
++
++    db.add(
++        SiteValueHead(
++            site_id=site.id,
++            channel=CHANNEL,
++            window_days=WINDOW_DAYS,
++            current_snapshot_id=snapshot.id,
++            is_stale=False,
++            stale_reason=None,
++            expected_definition_revisions={},
++            expected_input_manifest={"seed": True},
++            expected_input_fingerprint="lpv-seed-fp",
++        )
++    )
++
++    days = _window_dates()
++    batch = uuid.uuid4()
++    # Leave one GSC day without a coverage row (missing ≠ 0).
++    missing_gsc_day = days[3]
++    for day in days:
++        if day == missing_gsc_day:
++            continue
++        status = "complete" if day != days[5] else "partial"
++        db.add(
++            SourceDateCoverage(
++                site_id=site.id,
++                source="gsc",
++                dataset="gsc_page",
++                date=day,
++                status=status,
++                coverage_generation=10 + days.index(day),
++                content_fingerprint=f"gsc-fp-{day.isoformat()}",
++                sync_batch_id=batch,
++            )
++        )
++        db.add(
++            SourceDateCoverage(
++                site_id=site.id,
++                source="gsc",
++                dataset="gsc_query",
++                date=day,
++                status="complete",
++                coverage_generation=20 + days.index(day),
++                content_fingerprint=f"gscq-fp-{day.isoformat()}",
++                sync_batch_id=batch,
++            )
++        )
++        db.add(
++            SourceDateCoverage(
++                site_id=site.id,
++                source="ga4",
++                dataset="ga4_landing_event",
++                date=day,
++                status="complete",
++                coverage_generation=30 + days.index(day),
++                content_fingerprint=f"ga4-fp-{day.isoformat()}",
++                ga4_binding_id=binding.id,
++                ga4_binding_version=binding.binding_version,
++                sync_batch_id=batch,
++            )
++        )
++
++    from app.models import Ga4ConversionDaily, GscPageDaily, GscQueryDaily, GscQueryPageDaily
++
++    # Candidate page (/) has GSC rows on most days; omit one day entirely (缺行≠0).
++    gsc_missing_row_day = days[7]
++    for day in days:
++        if day in (missing_gsc_day, gsc_missing_row_day):
++            continue
++        db.add(
++            GscPageDaily(
++                site_id=site.id,
++                date=day,
++                raw_url=f"https://{host}/",
++                url_identity_id=identities["/"].id,
++                clicks=2,
++                impressions=100,
++                ctr=Decimal("0.020000"),
++                position=Decimal("4.5000"),
++                timezone_at_write="UTC",
++                sync_batch_id=batch,
++            )
++        )
++        db.add(
++            GscQueryPageDaily(
++                site_id=site.id,
++                date=day,
++                query="evco widget",
++                raw_url=f"https://{host}/",
++                url_identity_id=identities["/"].id,
++                clicks=1,
++                impressions=50,
++                ctr=Decimal("0.020000"),
++                position=Decimal("5.0000"),
++                timezone_at_write="UTC",
++                sync_batch_id=batch,
++            )
++        )
++        db.add(
++            GscQueryDaily(
++                site_id=site.id,
++                date=day,
++                query="evco widget",
++                clicks=1,
++                impressions=50,
++                ctr=Decimal("0.020000"),
++                position=Decimal("5.0000"),
++                timezone_at_write="UTC",
++                sync_batch_id=batch,
++            )
++        )
++        # Non-candidate noise URL — must be trimmed out of snapshot.
++        db.add(
++            GscPageDaily(
++                site_id=site.id,
++                date=day,
++                raw_url=f"https://{host}/noise",
++                url_identity_id=identities["/noise"].id,
++                clicks=9,
++                impressions=999,
++                ctr=Decimal("0.009000"),
++                position=Decimal("20.0000"),
++                timezone_at_write="UTC",
++                sync_batch_id=batch,
++            )
++        )
++
++    db.add(
++        Ga4ConversionDaily(
++            site_id=site.id,
++            date=DATA_THROUGH,
++            raw_path="/",
++            channel_group="Organic Search",
++            event_name="generate_lead",
++            url_identity_id=identities["/"].id,
++            conversion_definition_id=event_def_id,
++            config_version=cfg.version,
++            event_count=3,
++            realized_value_component=Decimal("75.0000"),
++            source_currency="USD",
++            row_result_status="known",
++            aggregate_count_capability="available",
++            event_level_unique_capability="unavailable",
++            reasons=[],
++        )
++    )
++
++    crawl_job = CrawlJob(
++        id=uuid.uuid4(),
++        site_id=site.id,
++        status="complete",
++        robots_mode="respect",
++        sync_batch_id=batch,
++        stats_json={"fetched": 2},
++        completed_at=DIAGNOSED_AT,
++    )
++    db.add(crawl_job)
++    db.flush()
++    db.add(
++        CrawlUrl(
++            job_id=crawl_job.id,
++            url=f"https://{host}/",
++            status="fetched",
++            http_status=200,
++            error=None,
++            fetched_at=DIAGNOSED_AT,
++        )
++    )
++    db.add(
++        CrawlUrl(
++            job_id=crawl_job.id,
++            url=f"https://{host}/pricing",
++            status="skipped",
++            http_status=404,
++            error="http_404",
++            fetched_at=None,
++        )
++    )
++    # Non-money-page crawl row — trim.
++    db.add(
++        CrawlUrl(
++            job_id=crawl_job.id,
++            url=f"https://{host}/noise",
++            status="fetched",
++            http_status=200,
++            error=None,
++            fetched_at=DIAGNOSED_AT,
++        )
++    )
++    db.flush()
++
++    return {
++        "site": site,
++        "binding": binding,
++        "config": cfg,
++        "rules": rules,
++        "relation": relation,
++        "snapshot": snapshot,
++        "identities": identities,
++        "missing_gsc_day": missing_gsc_day,
++        "gsc_missing_row_day": gsc_missing_row_day,
++        "crawl_job": crawl_job,
++        "event_def_id": event_def_id,
++    }
++
++
++def _build(db: Session, site_id: uuid.UUID, **overrides: Any) -> dict[str, Any]:
++    from app.services.evidence_builder import build_evidence_snapshot
++
++    kwargs = {
++        "site_id": site_id,
++        "data_through_date": DATA_THROUGH,
++        "diagnosed_at": DIAGNOSED_AT,
++        "ruleset_version": RULESET_VERSION,
++        "diagnosis_rule_config_version": RULE_CONFIG_VERSION,
++        "channel": CHANNEL,
++        "window_days": WINDOW_DAYS,
++    }
++    kwargs.update(overrides)
++    return build_evidence_snapshot(db, **kwargs)
++
++
++@requires_postgres
++def test_version_pin_checklist_complete(db: Session):
++    ctx = _seed_site_graph(db)
++    snap = _build(db, ctx["site"].id)
++
++    for key in VERSION_PIN_KEYS:
++        assert key in snap, f"missing pin key {key}"
++    assert snap["site_id"] == str(ctx["site"].id)
++    assert snap["page_value_snapshot_id"] == str(ctx["snapshot"].id)
++    assert snap["ruleset_version"] == RULESET_VERSION
++    assert snap["diagnosis_rule_config_version"] == RULE_CONFIG_VERSION
++    assert snap["data_through_date"] == DATA_THROUGH.isoformat()
++    assert snap["config_version"] == ctx["config"].version
++    assert snap["identity_rules_version"] == ctx["rules"].version
++    assert snap["normalization_algorithm_version"] == "norm-v1"
++    assert snap["url_relation_version"] == ctx["relation"].version
++    assert snap["calculation_version"] == "lpv-v1"
++
++
++@requires_postgres
++def test_lpv_excludes_partial_and_unknown_keeps_rankable(db: Session):
++    ctx = _seed_site_graph(db)
++    snap = _build(db, ctx["site"].id)
++
++    lpv_rows = snap["lpv"]["rows"]
++    ids = {r["url_identity_id"] for r in lpv_rows}
++    assert str(ctx["identities"]["/"].id) in ids
++    assert str(ctx["identities"]["/pricing"].id) not in ids  # partial excluded
++    assert str(ctx["identities"]["/blog"].id) not in ids  # unknown / not rankable
++    for row in lpv_rows:
++        assert set(row.keys()) == {"url_identity_id", "value", "rank", "status"}
++        assert row["status"] != "partial"
++
++
++@requires_postgres
++def test_lpv_head_stale_only_marks_lpv_unavailable(db: Session):
++    from app.models import SiteValueHead
++
++    ctx = _seed_site_graph(db)
++    head = db.get(SiteValueHead, (ctx["site"].id, CHANNEL, WINDOW_DAYS))
++    assert head is not None
++    head.is_stale = True
++    head.stale_reason = "inputs_changed"
++    db.flush()
++
++    snap = _build(db, ctx["site"].id)
++    assert snap["availability"]["lpv"]["available"] is False
++    assert snap["availability"]["lpv"]["reason"] == "lpv_stale"
++    # Other sources still assembled / not whole-run failure.
++    assert snap["availability"]["gsc"]["available"] is not None
++    assert "crawl" in snap
++    assert "relations" in snap
++    assert snap["page_value_snapshot_id"] == str(ctx["snapshot"].id)
++
++
++@requires_postgres
++def test_missing_gsc_day_and_unknown_status_pass_through(db: Session):
++    ctx = _seed_site_graph(db)
++    snap = _build(db, ctx["site"].id)
++
++    missing = snap["coverage"]["gsc_page"]["missing_dates"]
++    assert ctx["missing_gsc_day"].isoformat() in missing
++    # Must not invent synthetic complete/zero coverage for the missing day.
++    by_date = {
++        d["date"]: d for d in snap["coverage"]["gsc_page"]["days"] if "date" in d
++    }
++    assert ctx["missing_gsc_day"].isoformat() not in by_date or by_date[
++        ctx["missing_gsc_day"].isoformat()
++    ].get("status") in (None, "missing")
++
++    # Unknown / non-rankable LPV rows are excluded from rankable list but flagged.
++    assert snap["lpv"].get("excluded_unknown_count", 0) >= 1
++    # Explicit: coverage partial status passes through, never rewritten to complete/0.
++    partial_days = [
++        d for d in snap["coverage"]["gsc_page"]["days"] if d.get("status") == "partial"
++    ]
++    assert partial_days, "partial coverage day must be visible in snapshot"
++
++
++@requires_postgres
++def test_missing_gsc_row_not_treated_as_zero(db: Session):
++    ctx = _seed_site_graph(db)
++    snap = _build(db, ctx["site"].id)
++
++    home_id = str(ctx["identities"]["/"].id)
++    page_aggs = snap["gsc"]["page_aggregates"]
++    home = next(r for r in page_aggs if r["url_identity_id"] == home_id)
++    # Days without a GSC row must appear as absent, not impressions=0.
++    assert ctx["gsc_missing_row_day"].isoformat() in home["missing_row_dates"]
++    daily = {d["date"]: d for d in home.get("daily", [])}
++    if ctx["gsc_missing_row_day"].isoformat() in daily:
++        assert daily[ctx["gsc_missing_row_day"].isoformat()].get("impressions") is None
++        assert daily[ctx["gsc_missing_row_day"].isoformat()].get("absent") is True
++
++
++@requires_postgres
++def test_same_inputs_same_fingerprint(db: Session):
++    ctx = _seed_site_graph(db)
++    a = _build(db, ctx["site"].id)
++    b = _build(db, ctx["site"].id)
++    assert a["input_fingerprint"] == b["input_fingerprint"]
++    assert a["input_fingerprint"]
++    assert len(a["input_fingerprint"]) == 64
++
++
++@requires_postgres
++def test_source_or_version_change_changes_fingerprint(db: Session):
++    from app.models import GscPageDaily
++
++    ctx = _seed_site_graph(db)
++    base = _build(db, ctx["site"].id)
++
++    # Version pin change.
++    changed_ruleset = _build(db, ctx["site"].id, ruleset_version="ruleset-1.0.1")
++    assert changed_ruleset["input_fingerprint"] != base["input_fingerprint"]
++
++    changed_cfg = _build(db, ctx["site"].id, diagnosis_rule_config_version=2)
++    assert changed_cfg["input_fingerprint"] != base["input_fingerprint"]
++
++    # Source data change (GSC impressions).
++    row = db.scalars(
++        select(GscPageDaily).where(
++            GscPageDaily.site_id == ctx["site"].id,
++            GscPageDaily.url_identity_id == ctx["identities"]["/"].id,
++        )
++    ).first()
++    assert row is not None
++    row.impressions = row.impressions + 123
++    db.flush()
++    changed_gsc = _build(db, ctx["site"].id)
++    assert changed_gsc["input_fingerprint"] != base["input_fingerprint"]
++
++
++@requires_postgres
++def test_never_reads_runtime_url_relations(db: Session):
++    from app.models import UrlRelation
++
++    ctx = _seed_site_graph(db)
++    # Runtime has extra edge to /pricing; pinned version does not.
++    runtime_edges = db.scalars(
++        select(UrlRelation).where(UrlRelation.site_id == ctx["site"].id)
++    ).all()
++    assert any(
++        e.to_identity_id == ctx["identities"]["/pricing"].id for e in runtime_edges
++    )
++
++    snap = _build(db, ctx["site"].id)
++    inbound = {
++        r["url_identity_id"]: r["inbound_count"] for r in snap["relations"]["inbound"]
++    }
++    home = str(ctx["identities"]["/"].id)
++    pricing = str(ctx["identities"]["/pricing"].id)
++    assert inbound.get(home, 0) == 2  # blog→home, pricing→home in pinned graph
++    assert inbound.get(pricing, 0) == 0  # runtime-only edge ignored
++    assert snap["relations"]["url_relation_version"] == ctx["relation"].version
++    assert snap["relations"]["url_relation_version_id"] == str(ctx["relation"].id)
++
++
++@requires_postgres
++def test_snapshot_trim_and_crawl_field_names(db: Session):
++    ctx = _seed_site_graph(db)
++    snap = _build(db, ctx["site"].id)
++
++    noise_id = str(ctx["identities"]["/noise"].id)
++    page_ids = {r["url_identity_id"] for r in snap["gsc"]["page_aggregates"]}
++    assert noise_id not in page_ids
++
++    crawl_urls = {c["url"] for c in snap["crawl"]["pages"]}
++    assert any(u.endswith("/") or u.rstrip("/").endswith("example.com") for u in crawl_urls)
++    assert not any("/noise" in u for u in crawl_urls)
++    for page in snap["crawl"]["pages"]:
++        assert "fail_reason" not in page
++        assert "attempted_at" not in page
++        for key in ("status", "error", "http_status", "word_count", "h2_count", "fetched_at"):
++            assert key in page
++
++
++@requires_postgres
++def test_snapshot_too_large_fails_without_truncation(db: Session, monkeypatch: pytest.MonkeyPatch):
++    from app.services import evidence_builder as eb
++
++    ctx = _seed_site_graph(db)
++    monkeypatch.setattr(eb, "SNAPSHOT_MAX_BYTES", 200)
++
++    with pytest.raises(eb.EvidenceBuildError) as excinfo:
++        _build(db, ctx["site"].id)
++    assert excinfo.value.reason == "snapshot_too_large"
++
++
++@requires_postgres
++def test_snapshot_json_roundtrip_restores_rule_inputs(db: Session):
++    ctx = _seed_site_graph(db)
++    snap = _build(db, ctx["site"].id)
++    restored = json.loads(json.dumps(snap))
++    assert restored["lpv"]["rows"][0]["value"] is not None
++    assert restored["gsc"]["page_aggregates"]
++    assert restored["ga4"]["conversions"]
++    assert restored["coverage"]["gsc_page"]["missing_dates"]
++    assert restored["relations"]["inbound"]
++    assert restored["crawl"]["pages"]

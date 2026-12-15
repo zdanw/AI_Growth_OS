@@ -1,0 +1,52 @@
+﻿FFFFFFFFFFF                                                              [100%]
+================================== FAILURES ===================================
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+---------------------------- Captured stderr setup ----------------------------
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 20261130_0001, ORM and migrations from frozen data dictionary.
+INFO  [alembic.runtime.migration] Running upgrade 20261130_0001 -> 20261130_0002, Immutable triggers for identity_rule_versions and url_relation_versions.
+INFO  [alembic.runtime.migration] Running upgrade 20261130_0002 -> 20261130_0003, Immutable triggers for site_config_versions.
+INFO  [alembic.runtime.migration] Running upgrade 20261130_0003 -> 20261130_0004, Allow immutable version DELETE during site cascade.
+INFO  [alembic.runtime.migration] Running upgrade 20261130_0004 -> 20261201_0005, Add users.locale for bilingual preference.
+INFO  [alembic.runtime.migration] Running upgrade 20261201_0005 -> 20261202_0006, Backfill empty url_relation_versions v1 for sites created before init hook.
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+E   ImportError: cannot import name 'evidence_builder' from 'app.services' (C:\SEO\apps\api\app\services\__init__.py)
+C:\SEO\apps\api\tests\test_evidence_builder.py:669: ImportError: cannot import name 'evidence_builder' from 'app.services' (C:\SEO\apps\api\app\services\__init__.py)
+E   ModuleNotFoundError: No module named 'app.services.evidence_builder'
+C:\SEO\apps\api\tests\test_evidence_builder.py:475: ModuleNotFoundError: No module named 'app.services.evidence_builder'
+============================== warnings summary ===============================
+tests/test_evidence_builder.py::test_version_pin_checklist_complete
+  C:\Users\gcbc\anaconda3\Lib\site-packages\alembic\config.py:604: DeprecationWarning: No path_separator found in configuration; falling back to legacy splitting on spaces, commas, and colons for prepend_sys_path.  Consider adding path_separator=os to Alembic config.
+    util.warn_deprecated(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_evidence_builder.py::test_version_pin_checklist_complete - ...
+FAILED tests/test_evidence_builder.py::test_lpv_excludes_partial_and_unknown_keeps_rankable
+FAILED tests/test_evidence_builder.py::test_lpv_head_stale_only_marks_lpv_unavailable
+FAILED tests/test_evidence_builder.py::test_missing_gsc_day_and_unknown_status_pass_through
+FAILED tests/test_evidence_builder.py::test_missing_gsc_row_not_treated_as_zero
+FAILED tests/test_evidence_builder.py::test_same_inputs_same_fingerprint - Mo...
+FAILED tests/test_evidence_builder.py::test_source_or_version_change_changes_fingerprint
+FAILED tests/test_evidence_builder.py::test_never_reads_runtime_url_relations
+FAILED tests/test_evidence_builder.py::test_snapshot_trim_and_crawl_field_names
+FAILED tests/test_evidence_builder.py::test_snapshot_too_large_fails_without_truncation
+FAILED tests/test_evidence_builder.py::test_snapshot_json_roundtrip_restores_rule_inputs
+11 failed, 1 warning in 4.28s

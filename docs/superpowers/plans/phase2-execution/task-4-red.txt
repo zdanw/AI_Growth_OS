@@ -1,0 +1,28 @@
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 20261130_0001, ORM and migrations from frozen data dictionary.
+INFO  [alembic.runtime.migration] Running upgrade 20261130_0001 -> 20261130_0002, Immutable triggers for identity_rule_versions and url_relation_versions.
+INFO  [alembic.runtime.migration] Running upgrade 20261130_0002 -> 20261130_0003, Immutable triggers for site_config_versions.
+INFO  [alembic.runtime.migration] Running upgrade 20261130_0003 -> 20261130_0004, Allow immutable version DELETE during site cascade.
+INFO  [alembic.runtime.migration] Running upgrade 20261130_0004 -> 20261201_0005, Add users.locale for bilingual preference.
+INFO  [alembic.runtime.migration] Running upgrade 20261201_0005 -> 20261202_0006, Backfill empty url_relation_versions v1 for sites created before init hook.
+INFO  [alembic.runtime.migration] Running upgrade 20261202_0006 -> 20261209_0007, Phase-2 tables + triggers (DATA_DICTIONARY_PHASE2).
+C:\SEO\apps\api\tests\test_diagnosis_job.py:131: ModuleNotFoundError: No module named 'app.workers.tasks_diagnosis'
+E   ModuleNotFoundError: No module named 'app.workers.tasks_diagnosis'
+E   ModuleNotFoundError: No module named 'app.workers.tasks_diagnosis'
+E   ModuleNotFoundError: No module named 'app.workers.tasks_diagnosis'
+E   ModuleNotFoundError: No module named 'app.workers.tasks_diagnosis'
+E   ModuleNotFoundError: No module named 'app.workers.tasks_diagnosis'
+E   ModuleNotFoundError: No module named 'app.workers.tasks_diagnosis'
+E   ModuleNotFoundError: No module named 'app.workers.tasks_diagnosis'
+E   ModuleNotFoundError: No module named 'app.workers.tasks_diagnosis'
+=========================== short test summary info ===========================
+FAILED tests/test_diagnosis_job.py::test_a1_concurrent_claim_only_one_lease
+FAILED tests/test_diagnosis_job.py::test_a2_expired_lease_reclaim_increments_attempt
+FAILED tests/test_diagnosis_job.py::test_a3_stale_token_write_is_fenced
+FAILED tests/test_diagnosis_job.py::test_a4_duplicate_site_run_raises_diagnosis_running
+FAILED tests/test_diagnosis_job.py::test_a4_claim_is_idempotent_while_lease_held
+FAILED tests/test_diagnosis_job.py::test_a5_enqueue_failure_marks_run_failed
+FAILED tests/test_diagnosis_job.py::test_acceptance_data_gate_completes_with_blocked_or_insufficient
+FAILED tests/test_diagnosis_job.py::test_acceptance_lpv_stale_uses_stub_gate_not_whole_run_fail
+8 failed, 1 warning in 3.23s
