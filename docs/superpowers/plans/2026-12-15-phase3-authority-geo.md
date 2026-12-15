@@ -1,11 +1,11 @@
 # Authority & GEO Engine（三期：外链诊断 + GEO 可见度）Implementation Plan
 
-> **Version:** v0.1（2026-12-15）——草案，供第三方 Agent / 人工评审；**未冻结，禁止当作已授权开工令。**  
-> **文档结构（方案 2）：** 本文件 = **总执行文档**；细节任务包落在 `plans/phase3-execution/`；设计权威 = `specs/2026-12-15-phase3-authority-geo-design.md`。  
-> **For agentic workers（冻结后）：** 延续一/二期纪律。**禁止**单 Agent 跑完 M0–M3；按里程碑验收。**禁止**改写一期 LPV / 二期 HITL 冻结语义。  
-> **流程硬门禁：** 仅当 M0 冻结包评审通过后才允许 T1+ 实现；偏离契约 → 拒绝或回 M0。
+> **Version:** v0.2（2026-12-15）——吸收二轮评审：外链 generation 钉住、potential_backlink_gap、Competitor Mention Rate、GEO 覆盖率与测量环境、P0 确定性解析。**仍为草案，未冻结，禁止开工。**  
+> **文档结构（方案 2）：** 本文件 = **总执行文档**；细节在 `plans/phase3-execution/`；设计权威 = `specs/2026-12-15-phase3-authority-geo-design.md` **v0.2**。  
+> **For agentic workers（冻结后）：** 禁止单 Agent 跑完 M0–M3；禁止改一/二期冻结语义；**禁止**与 `main` Reddit 三期混实施。  
+> **流程硬门禁：** M0 冻结包 + OQ1–OQ6 关闭后才允许 T1+。
 
-**Goal:** 在一/二期之上交付外链数据面与因果链层 6 真规则（本站诊断 + 竞品差集），以及 GEO 人工采集与 Mention / Citation / Competitor Share 指标；findings 进入既有 Agent 审批流；AI 不自动外联、不自动发布。
+**Goal:** 外链数据面（按 generation）+ 层 6 真规则（含潜在差集机会）+ GEO 人工采集与 Mention / Citation / Competitor Mention Rate（含覆盖率门禁）；HITL 建议；不自动外联。
 
 **Architecture:** 复用 FastAPI + PostgreSQL + Redis/ARQ + React。新增 Backlink ingest、GEO collection run 状态机、R4/R5 规则、Visibility 页；诊断证据钉住扩展；Agent `task_type` 扩展。
 
@@ -21,12 +21,14 @@
 | ID | 决策 |
 | --- | --- |
 | D1 | 外链 + GEO 同一期；M1→M2 串行可验收 |
-| D2 | 外链 = `gsc_export`（GSC UI 导出）+ 竞品 CSV；`gsc_api` 仅 P1 预留 |
-| D3 | 本站诊断 + 竞品差集；无 outreach |
-| D4 | GEO = 人工粘贴 + run 状态机预留采集器 |
-| D5 | 指标 = Mention + Citation + Competitor Share |
-| D6 | 总执行文档 + `phase3-execution/` 子计划 |
-| D7 | HITL 红线继承 |
+| D2 | `gsc_export` + 竞品 CSV；记录 export_kind / exported_at / coverage_notes；`gsc_api` P1 |
+| D3 | 本站诊断 + **potential_backlink_gap**；无 outreach |
+| D4 | GEO 人工粘贴；部分关闭暴露 coverage |
+| D5 | Mention + Citation + **Competitor Mention Rate** |
+| D6 | 总执行文档 + 子计划 |
+| D7 | HITL |
+| D8 | edges 必带 import_job_id + generation |
+| D9 | P0 解析仅确定性规则，无外部 LLM |
 
 ---
 
@@ -37,7 +39,7 @@
 | **外链数据面** | import jobs、edges、coverage、竞品集 | 一期 identity 只读映射 |
 | **层 6 诊断** | `R4-LINK-NEED-001`、`R4-LINK-GAP-001`；移除运行时 `not_implemented` 占位 | 二期 diagnosis engine / evidence_builder |
 | **GEO 采集** | 问题库版本、run、raw answers、result snapshot | 业务资料 brand + competitors |
-| **GEO 指标** | Mention / Citation / Competitor Share | complete run 快照 |
+| **GEO 指标** | Mention / Citation / Competitor Mention Rate + 覆盖率 | complete run 快照 |
 | **编排** | 新 task_type → 既有审批 | 二期 agent_orchestrator |
 | **UI** | Diagnosis 层 6；Visibility 新页；导入入口 | 二期 i18n 模式 |
 
@@ -52,11 +54,11 @@
 3. **门禁优于占位：** 无外链覆盖 → R4 `blocked`，不是 `not_implemented`「假装以后再说」。  
 4. **GEO 非 SEO 因果层：** GEO 报告独立分组；不插入为因果链层 7。  
 5. **快照不可变：** geo result snapshot、诊断 evidence 外链/GEO 钉住 write-once。  
-6. **风险信号措辞：** 禁止「缺外链导致掉量」等确定因果。  
-7. **粘贴内容不可信：** GEO raw answers 按不可信用户数据注入（防 prompt injection）。  
-8. **M1/M2 解耦：** M2 未完成不得阻塞 M1 验收。  
-9. **一/二期零语义破坏：** 仅增量字典/OpenAPI/规则。  
-10. **YAGNI：** 不做 outreach、不做付费 API、不做全自动 GEO。
+6. **风险信号措辞：** GAP 为 potential；禁止「导入集没有 = 站点没有外链」。  
+7. **粘贴内容不可信：** GEO raw 防注入；P0 解析不外发 LLM。  
+8. **覆盖率诚实：** 部分采集不得伪装完整基准。  
+9. **外链按代钉住：** 诊断不混 generation。  
+10. **M1/M2 解耦；一/二期零语义破坏；YAGNI。**
 
 ---
 
@@ -64,7 +66,7 @@
 
 | M | 内容 | 验收标准（摘要） | 状态 |
 | --- | --- | --- | --- |
-| **M0** | 设计冻结包（11 份级） | §「M0 冻结包」全部评审通过；§11 开放问题关闭；样例夹具入库 | **草案待评** |
+| **M0** | 设计冻结包 | OQ1–OQ6 关闭；字典/OpenAPI/规则/导入/GEO 契约 + 矩阵 + 夹具 | **v0.2 草案（二轮 8/10，未冻结）** |
 | **M1** | 外链数据面 + R4 规则 + Diagnosis 层 6 | 导入幂等；NEED/GAP 夹具 hit/miss/blocked；真站可导入 GSC 导出并出层 6 finding；占位规则下线 | 未开始 |
 | **M2** | GEO 问题库 + 采集 run + 三指标 + Visibility | run 状态机；指标公式夹具；无 run 不伪报；Visibility 双语 | 未开始（门禁：M1 PASS） |
 | **M3** | Agent 编排打通 + Chat 上下文增量 + 可靠性矩阵执行 + 手工清单 | 新 task_type 全状态机；跨站隔离；矩阵全绿；manual checklist | 未开始（门禁：M1+M2 PASS） |
@@ -127,7 +129,7 @@ apps/web/src/pages/DataSourcesPage.tsx        # 导入入口增量
 
 | # | 文档 | 最低通过标准 |
 | --- | --- | --- |
-| 1 | 设计规格升为 **已冻结** | 开放问题 1–4 全部勾选关闭并写入正文 |
+| 1 | 设计规格升为 **已冻结** | OQ1–OQ6 关闭并写入正文 |
 | 2 | `DATA_DICTIONARY_PHASE3.md` | 全部新表字段、UK、CHECK、write-once 触发器语义 |
 | 3 | `OPENAPI_PHASE3.md` | 请求/响应/错误码；路径前缀 `/api/v1/sites/{site_id}` |
 | 4 | `AI_DIAGNOSIS_RULES_PHASE3.md` | R4/R5 每条 15 字段；默认阈值；limitations |
@@ -139,18 +141,20 @@ apps/web/src/pages/DataSourcesPage.tsx        # 导入入口增量
 | 10 | 样例夹具 | `docs/qa/fixtures/backlinks/*`、`geo/*` |
 | 11 | `phase3-execution/M0-freeze-checklist.md` | 签字栏 |
 
-### M0 必须关闭的开放问题（从设计 §11 拷贝）
+### M0 必须关闭的开放问题
 
-- [ ] **OQ1** GSC 导出模板列映射 + 样例文件  
-- [ ] **OQ2** GEO platforms 枚举终值  
-- [ ] **OQ3** GEO findings 写入路径：推荐「独立 geo 快照 + 可选生成 findings」，确认或改选  
+- [ ] **OQ1** GSC 导出列映射 + 样例（含 export_kind）  
+- [ ] **OQ2** GEO platforms 枚举  
+- [ ] **OQ3** GEO findings 路径  
 - [ ] **OQ4** 竞品 CSV 最小列集  
+- [ ] **OQ5** edges 世代策略（推荐整代替换保留旧代）  
+- [ ] **OQ6** coverage_rate 默认门槛（建议 0.8）  
 
 ### M0 不做
 
-任何业务代码、迁移、UI。
+任何业务代码、迁移、UI。**文档写好 ≠ 授权开工。**
 
-**验收：** 评审记录写入设计 §13；本计划状态改为「M0 已冻结——允许启动 M1」。
+**验收：** 设计 §13 签字冻结；本计划改为「M0 已冻结——允许启动 M1」。
 
 ---
 
@@ -207,7 +211,7 @@ apps/web/src/pages/DataSourcesPage.tsx        # 导入入口增量
 
 ### M2 验收标准
 
-1. 指标夹具：已知回答集 → Mention/Citation/Competitor Share 与手工计算一致。  
+1. 指标夹具：Mention/Citation/Competitor Mention Rate + coverage 与手工计算一致。  
 2. 未 complete 的 run 不可返回「正式」指标（409/422 契约冻结）。  
 3. 关闭后改 answer → 拒绝（write-once）。  
 4. 无 geo run 时产品文案/规则为数据不足，非「品牌从未被 AI 提及」。  
@@ -335,7 +339,8 @@ OPEN_QUESTIONS_LEFT: ...
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
-| v0.1 | 2026-12-15 | 初稿：方案 2 总执行文档；供第三方评审 |
+| v0.1 | 2026-12-15 | 初稿 |
+| v0.2 | 2026-12-15 | 二轮：generation / potential_gap / Mention Rate / 覆盖率 / 测量环境 / D9 |
 
 ---
 

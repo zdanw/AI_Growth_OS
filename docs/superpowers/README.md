@@ -27,8 +27,9 @@
 
 | 文档 | 状态 |
 | --- | --- |
-| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.1 草案** — 供第三方 Agent 评审 |
-| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.1 草案** — M0→M1 外链→M2 GEO→M3 收口 |
-| [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist + M1/M2 子计划骨架 |
+| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.2 草案** — 二轮已吸收；OQ1–OQ6 关闭后冻结 |
+| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.2 草案** — M0→M1 外链→M2 GEO→M3 |
+| [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist + M1/M2 骨架 |
+| [Reddit 三期修订（main）](../ai-growth-os-main/2026-12-15-reddit-campaign-phase3-revision.md) | **v1.1** — 面向 `main` Campaign；**勿与上表混验收** |
 
-三期范围：外链诊断（因果链层 6，GSC 导出导入 + 竞品 CSV 差集）+ GEO（人工采集，Mention / Citation / Competitor Share）。**不做**自动外联/自动发布/付费外链库/全自动 AI 平台采集。M0 冻结前禁止实现。
+Authority & GEO：GSC 导入（带 generation）+ potential_backlink_gap + GEO（Mention / Citation / Competitor Mention Rate + 覆盖率）。M0 冻结前禁止实现。**不要**将本分支整树合并进 `main`。
