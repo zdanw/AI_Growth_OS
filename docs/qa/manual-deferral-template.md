@@ -30,6 +30,8 @@
 - [ ] Disconnect / Revoke 真机验证
 - [ ] Crawl 触发：`POST .../crawl/jobs` 入队后核对 robots/限速/`crawl_urls` 与终态
 - [ ] Sync Jobs：HTTP 触发入队与 Worker 全链路联调
+- [ ] 二期 AI：真实站点「诊断 → 建议 → 审批 → 人工完成确认」闭环（对照 `docs/qa/manual-ai-checklist.md`）
+- [ ] 二期 AI：Chat 反编造 / 限额 / 降级真机验证
 - [ ] 其它：________________________________
 
 ---

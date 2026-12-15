@@ -15,6 +15,8 @@ export function Layout() {
 
   const nav = [
     { to: "/dashboard", label: t("nav.dashboard") },
+    { to: "/diagnosis", label: t("nav.diagnosis") },
+    { to: "/assistant", label: t("nav.assistant") },
     { to: "/pages", label: t("nav.pages") },
     { to: "/data-sources", label: t("nav.dataSources") },
     { to: "/business-profile", label: t("nav.businessProfile") },

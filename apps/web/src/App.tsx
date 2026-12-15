@@ -8,8 +8,10 @@ import {
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import { Layout } from "./components/Layout";
 import { BusinessProfilePage } from "./pages/BusinessProfilePage";
+import { AssistantPage } from "./pages/AssistantPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DataSourcesPage } from "./pages/DataSourcesPage";
+import { DiagnosisPage } from "./pages/DiagnosisPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PagesPage } from "./pages/PagesPage";
 import { SitesPage } from "./pages/SitesPage";
@@ -42,6 +44,8 @@ function AppRoutes() {
       >
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<DashboardPage />} />
+        <Route path="diagnosis" element={<DiagnosisPage />} />
+        <Route path="assistant" element={<AssistantPage />} />
         <Route path="pages" element={<PagesPage />} />
         <Route path="data-sources" element={<DataSourcesPage />} />
         <Route path="business-profile" element={<BusinessProfilePage />} />
