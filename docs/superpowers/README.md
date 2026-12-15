@@ -27,9 +27,9 @@
 
 | 文档 | 状态 |
 | --- | --- |
-| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.5 草案** — 五轮；M0 未冻 |
-| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.5** — 项目 B |
+| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.6 草案** — 六轮；M0 未冻 |
+| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.6** — 项目 B |
 | [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist |
-| [Reddit 修订 · 项目 A](../ai-growth-os-main/2026-12-15-reddit-campaign-phase3-revision.md) | **v1.4** — `main`；§8 未齐勿开工 |
+| [Reddit 修订 · 项目 A](../ai-growth-os-main/2026-12-15-reddit-campaign-phase3-revision.md) | **v1.5** — `main`；§8 未齐勿开工 |
 
-分项目。冻结前禁止大规模自动开发；勿扩展功能范围，先收口事务与证据生命周期。
+分项目。冻结前禁止大规模自动开发；下一轮优先契约审查（字典/事务/测试），勿扩功能。

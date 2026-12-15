@@ -1,7 +1,9 @@
 # AI Growth OS — Authority & GEO Engine（第三期）设计规格
 
 **日期：** 2026-12-15  
-**状态：** **草案 v0.5 — 五轮：coverage 首次创建路径、scope 锁/部分唯一索引、competitor_key 统一、旧代 TTL↔证据引用；仍为 DRAFT，M0 未冻结，禁止业务代码**  
+**状态：** **草案 v0.6 — 六轮：GEO 槽位 UNIQUE + 唯一槽位计数；generation fingerprint 幂等选 A；证据引用生命周期；仍为 DRAFT，M0 未冻结，禁止业务代码**  
+（v0.5：coverage 首次创建、scope 锁、competitor_key、TTL↔证据方向。）  
+
 **范围：** 子项目 C — Authority & GEO Engine（外链诊断因果链层 6 + GEO 可见度监测）  
 **上游依据：**  
 - 战略：`docs/superpowers/计划.md`（模块 G 外链 24–27；Citation Gap；Mention / Citation）  
@@ -22,7 +24,7 @@
 | D5 | GEO 指标 P0 | **AI Mention Rate + AI Citation Rate + Competitor Mention Rate**（原「Competitor Share」更名，公式不变） |
 | D6 | 文档结构 | 设计规格 + 总执行文档 + `phase3-execution/` |
 | D7 | 红线继承 | HITL；AI 零站点写入；不自动外联 |
-| D8 | 外链版本 | scope；首次 INSERT coverage；DB 单活跃；单调发布；整代；TTL↔证据 |
+| D8 | 外链版本 | scope；首次 INSERT coverage；DB 单活跃；单调发布；整代；fingerprint **幂等选 A**；TTL↔证据生命周期 |
 | D9 | GEO 解析 | P0 仅确定性规则；禁止 raw→外部 LLM |
 | D10 | GEO 基准门禁 | `ValidBenchmark = (completion_type=full) ∧ (coverage_rate≥阈值)`；`complete`≠数据完整 |
 | D11 | GEO 可复现 | snapshot 钉住品牌/竞品/解析/归一化版本 |
@@ -225,18 +227,38 @@ POST /backlinks/imports（multipart CSV + source + optional competitor_key）
 | `competitor_key` | GSC = `''`；竞品 CSV = 非空真实 key（禁止用 `''` 表示竞品） |
 | UNIQUE | `(site_id, source, export_kind, competitor_key)` |
 
-**Generation 发布协议（P0 — 五轮）：**
+**Generation 发布协议（P0 — 五轮路径 + 六轮幂等收口）：**
 
 **A. 单活跃 + 代次（DB）：** jobs 上部分唯一索引限制同 scope `importing|pending_publish`；代次在锁住 coverage（或 scope advisory lock）下单调 `+1`。
 
 **B. 首次与后续发布：**
 
 1. `INSERT coverage … ON CONFLICT DO NOTHING` 然后 `SELECT FOR UPDATE`（**禁止**对不存在行做 UPDATE 并把 rowcount=0 当成 superseded）。  
-2. 写 edges。  
+2. 写 edges（见下「Edges 唯一键」）。  
 3. 同事务：`current_generation IS NULL OR < :g` → 发布；`>= :g` → job `superseded`。  
-4. Fingerprint 幂等；整代替换（OQ5 方案已写明）。
+4. **Fingerprint 幂等（六轮 P0 — 选 A）：** 同 scope、相同 fingerprint、且已存在 **成功发布**（job `published` 且 coverage `current_generation` 指向该代）的导入请求 → **返回原 job**（HTTP 200 + 原 `import_job_id` / generation），**不**创建新 job、**不**分配新 generation。强制重解析仅允许显式运营开关（非默认；须写审计）。  
+5. 整代替换（OQ5 方案已写明）。
 
-**C. 旧代 TTL：** 默认 365d；被未过期诊断证据引用的 generation **禁止删**；强制删则历史报告 `evidence_expired`，禁止改读 current。
+**Edges / CSV（六轮必须写入字典）：**
+
+| 规则 | 契约 |
+| --- | --- |
+| 同 generation edges 唯一键 | `UNIQUE (site_id, source, export_kind, competitor_key, generation, from_url_norm, to_url_norm)`（列名以字典为准；规范化后） |
+| CSV 内重复 URL | 导入解析阶段按唯一键 **去重保留首条**；重复行计入 job `dedupe_dropped_count`，不建第二边 |
+| 导入失败（解析/校验未达 `pending_publish`） | **不**分配 generation；job → `failed`；无 coverage 指针移动 |
+| 已 `superseded` 的 job | **禁止**重试发布；须新导入（新 fingerprint 或显式 force） |
+| 发布事务失败 | **同事务回滚** edges 插入与 coverage `current_generation` 指针；job 回可重试态或 `failed`（不得出现「edges 在、pointer 不在」或反之） |
+
+**C. 旧代 TTL + 证据引用生命周期（五轮方向 + 六轮 P1）：**
+
+| 项 | 契约 |
+| --- | --- |
+| 默认 TTL | 旧 generation edges/元数据 **365d**（自该代 `published_at`） |
+| 引用关系查询 | 诊断证据 JSON / 旁路表可检索：`backlink_scopes[]` 含 `(scope 四元组, generation)`；清理前 `EXISTS` 未过期 diagnosis_run / finding 引用该代 |
+| 引用过期时间 | 由**诊断报告保留期**决定（默认与报告 TTL 对齐，建议 365d）；报告过期后引用不再阻止 generation 物理删 |
+| 清理 Worker | 先 `SELECT … FOR UPDATE SKIP LOCKED` 候选代；与诊断生成争用时：**诊断事务锁 scope/coverage 优先**；清理遇锁则跳过本轮 |
+| `evidence_expired` | **持久化**在历史报告/finding 上（强制删或引用代被 purge 时写入）；禁止仅查询时临时计算却对外当正式态 |
+| 强制删后保留 | 保留 generation **元数据行** + fingerprint + `purged_at`；edges 可删；历史报告不得改读 `current_generation` |
 
 ### 5.2 GEO 表
 
@@ -244,8 +266,14 @@ POST /backlinks/imports（multipart CSV + source + optional competitor_key）
 | --- | --- |
 | `geo_question_bank_versions` | 不可变问题库版本：questions JSON、platforms 默认集、publish 状态、hash |
 | `geo_collection_runs` | bank_version、platforms、状态机、lease、result_snapshot_id、**expected_slots**、**completion_type** |
-| `geo_raw_answers` | 槽位 raw 文本 + 粘贴人/时间 + **测量环境**（§7.2）；write-once |
-| `geo_run_result_snapshots` | 不可变解析结果、指标、覆盖率；**输入配置钉住**（§5.4） |
+| `geo_raw_answers` | 槽位 raw + 粘贴人/时间 + **测量环境**（§7.2）；write-once；**`UNIQUE (run_id, question_id, platform)`**（六轮 P0） |
+| `geo_run_result_snapshots` | 不可变解析结果、指标、覆盖率；**输入配置钉住**（§5.4）；每槽位至多一份有效解析结果 |
+
+**GEO 槽位写入（六轮 P0）：**
+
+- DB：`UNIQUE (run_id, question_id, platform)` — 同一槽位禁止第二行 raw。  
+- 重复提交：返回 **409** `slot_already_answered`，**或**幂等返回原 raw（相同正文指纹时 200）；不得插入第二行。  
+- 解析重试：更新/重算挂在 **同一 raw 行 / 同一 snapshot 槽位**上；**禁止**为重试再建第二份「有效」解析结果导致双计。
 
 ### 5.3 证据钉住增量（按 **完整 scope**，四轮 P0）
 
@@ -334,9 +362,9 @@ GEO 规则依赖最近一次 **解析完成** 的 run 快照；无 run → `bloc
 | 符号 | 定义 |
 | --- | --- |
 | `expected_slots` | 问题数 × 选定 platforms |
-| `answered_slots` | 已提交 raw 的槽位数 |
-| `parsed_ok_slots` | `parse_status=ok` 数 = \(N\) |
-| `coverage_rate` | `parsed_ok_slots / expected_slots` |
+| `answered_slots` | **唯一槽位**已提交 raw 的个数（`COUNT(DISTINCT (question_id, platform))`，**不是** raw 行数） |
+| `parsed_ok_slots` | **唯一槽位** `parse_status=ok` 个数 = \(N\)（禁止按解析结果行数重复计） |
+| `coverage_rate` | `parsed_ok_slots / expected_slots`（有 UNIQUE 约束下应 ≤ 1；>1 视为实现缺陷） |
 | `completion_type` | `full`（关闭时全部必填槽位已答）/ `partial`（人工提前关闭） |
 
 | 指标 | 定义 |
@@ -432,14 +460,18 @@ GEO 规则依赖最近一次 **解析完成** 的 run 快照；无 run → `bloc
 
 M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场景），至少覆盖：
 
-- 导入幂等 / 坏 CSV / 超大文件拒绝  
+- 导入幂等：**同 fingerprint 已发布 → 返回原 job（方案 A）**；坏 CSV / 超大文件拒绝  
+- 发布失败：edges 与 coverage pointer **同事务回滚**  
+- 同 generation edges UNIQUE；CSV 内 URL 去重  
 - URL 规范化与 identity 未匹配  
 - 竞品 key 缺失时 GAP 规则 blocked  
 - 外链 coverage 缺失时 R4 blocked 非 not_implemented  
+- GEO：`UNIQUE(run_id,question_id,platform)`；重复提交 409/幂等；解析重试不双计  
+- `answered_slots`/`parsed_ok_slots` 按唯一槽位计；coverage 不可虚增  
 - GEO 槽位 write-once；关闭后禁止改 raw answer  
 - 部分采集 coverage 门禁；不足不得当完整基准  
 - 结果快照 write-once；指标只读快照  
-- 跨代 edges 不得混入同一诊断  
+- 跨代 edges 不得混入同一诊断；TTL 清理 vs 诊断锁竞争；`evidence_expired` 持久化  
 - GAP 文案不得断言「无外链」  
 - 跨站隔离；raw answer 不可信注入  
 - P0 解析零外部 LLM 出站  
@@ -469,7 +501,7 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 7. **OQ7** export_kind + 夹具  
 8. **OQ8** 竞品免责  
 
-**已写入正文：** 首次 coverage 创建；部分唯一+scope 锁；competitor_key/`export_kind` 空串规则；证据 TTL 引用；环比/零分母等。
+**已写入正文：** 首次 coverage 创建；部分唯一+scope 锁；competitor_key/`export_kind` 空串规则；证据 TTL 引用；环比/零分母；**六轮：** GEO 槽位 UNIQUE+唯一计数；fingerprint 幂等选 A；edges 唯一/发布回滚；证据引用生命周期。
 
 ---
 
@@ -498,13 +530,14 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 | --- | --- | --- |
 | v0.3 | 8.7/10 | |
 | v0.4 | 8.4/10 | |
-| v0.5 五轮 | **8.6/10，M0 未冻结** | 首次发布路径+DB 单活跃；勿开工；勿先实现 generation/diagnosis |
+| v0.5 五轮 | 8.6/10，M0 未冻结 | 首次发布路径+DB 单活跃 |
+| v0.6 六轮 | **8.7/10（模块），总体 8.85；M0 未冻结** | 槽位 UNIQUE；fingerprint A；证据生命周期；**仍勿开工**；下一轮做冻结前契约审查（字典/事务/测试），勿扩功能 |
 
 ---
 
 ## 14. 阅读顺序（复审）
 
-1. §1 决策表 D8–D9 → §4.1 → §5.1 版本语义 → §6–7  
-2. 总执行文档（同步 v0.2）  
+1. §1 决策表 D8–D9 → §4.1 → §5.1 版本语义 / 幂等 → §5.2 槽位 UNIQUE → §6–7  
+2. 总执行文档（同步 **v0.6**）  
 3. 确认未与 Reddit `main` 三期混淆  
 4. 输出：是否可升冻结 / 仍缺契约文件列表
