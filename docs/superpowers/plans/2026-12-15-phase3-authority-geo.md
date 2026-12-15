@@ -1,12 +1,10 @@
 # Authority & GEO Engine（三期：外链诊断 + GEO 可见度）Implementation Plan
 
-> **Version:** v0.4（2026-12-15）——四轮：单调 generation 发布、证据按 scope、OQ5 整代冻结、零分母 null、环比去矛盾。**未冻结，禁止开工。**  
-> **设计权威：** 规格 **v0.4**。与 Reddit 项目 A 隔离；`main`↔`SEO_Growth` 无共同祖先叙事下 **禁止整树合并**。  
-> **硬门禁：** 冻结包 + 剩余 OQ 关闭后才 T1+；**禁止**先实现 generation/diagnosis。
+> **Version:** v0.5（2026-12-15）——五轮：首次 coverage 创建、DB 单活跃导入、空串统一、TTL↔证据。**未冻结，禁止开工。**  
+> **设计权威：** 规格 **v0.5**。禁止整树合 `main`；禁止先实现 generation/diagnosis。  
+> **硬门禁：** 冻结包 + OQ 签字关闭后才 T1+。
 
-**Goal:** 同前；证据与 current 指针按 scope 单调、可复算。
-
-**Spec:** `docs/superpowers/specs/2026-12-15-phase3-authority-geo-design.md`（**v0.4**）  
+**Spec:** `docs/superpowers/specs/2026-12-15-phase3-authority-geo-design.md`（**v0.5**）  
 **战略来源：** `docs/superpowers/计划.md`（外链 24–27；Citation Gap；三指标）
 
 ---
@@ -63,7 +61,7 @@
 
 | M | 内容 | 验收标准（摘要） | 状态 |
 | --- | --- | --- | --- |
-| **M0** | 设计冻结包 | OQ1–4,6–8 关闭；冻结包入库 | **v0.4 草案（四轮 8.4/10，未冻结）** |
+| **M0** | 设计冻结包 | OQ 签字关闭 + 冻结包入库 | **v0.5 草案（五轮 8.6/10，未冻结）** |
 | **M1** | 外链数据面 + R4 规则 + Diagnosis 层 6 | 导入幂等；NEED/GAP 夹具 hit/miss/blocked；真站可导入 GSC 导出并出层 6 finding；占位规则下线 | 未开始 |
 | **M2** | GEO 问题库 + 采集 run + 三指标 + Visibility | run 状态机；指标公式夹具；无 run 不伪报；Visibility 双语 | 未开始（门禁：M1 PASS） |
 | **M3** | Agent 编排打通 + Chat 上下文增量 + 可靠性矩阵执行 + 手工清单 | 新 task_type 全状态机；跨站隔离；矩阵全绿；manual checklist | 未开始（门禁：M1+M2 PASS） |
@@ -144,7 +142,7 @@ apps/web/src/pages/DataSourcesPage.tsx        # 导入入口增量
 - [ ] **OQ2** GEO platforms 枚举  
 - [ ] **OQ3** GEO findings 路径  
 - [ ] **OQ4** 竞品 CSV 最小列集  
-- [x] **OQ5** 整代快照（已写入规格 §5.1）  
+- [~] **OQ5** 方案已写入；**正式签字**见 M0 checklist（未签≠Frozen）  
 - [ ] **OQ6** τ 默认 0.8  
 - [ ] **OQ7** export_kind + 五类夹具  
 - [ ] **OQ8** 竞品 CSV 免责声明  
@@ -341,7 +339,8 @@ OPEN_QUESTIONS_LEFT: ...
 | v0.1 | 2026-12-15 | 初稿 |
 | v0.2 | 2026-12-15 | 二轮补丁 |
 | v0.3 | 2026-12-15 | 三轮 |
-| v0.4 | 2026-12-15 | 四轮：单调发布 / scope 证据 / OQ5 / 零分母 / 环比 |
+| v0.4 | 2026-12-15 | 四轮 |
+| v0.5 | 2026-12-15 | 五轮：首次发布路径 / 部分唯一 / TTL 引用 |
 
 ---
 

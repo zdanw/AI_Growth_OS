@@ -1,7 +1,7 @@
 # AI Growth OS — Authority & GEO Engine（第三期）设计规格
 
 **日期：** 2026-12-15  
-**状态：** **草案 v0.4 — 四轮：generation 单调发布防旧盖新、证据按完整 scope 钉住、OQ5 冻结整代、ValidBenchmark/零分母、环比去矛盾；仍为 DRAFT，M0 未冻结，禁止业务代码**  
+**状态：** **草案 v0.5 — 五轮：coverage 首次创建路径、scope 锁/部分唯一索引、competitor_key 统一、旧代 TTL↔证据引用；仍为 DRAFT，M0 未冻结，禁止业务代码**  
 **范围：** 子项目 C — Authority & GEO Engine（外链诊断因果链层 6 + GEO 可见度监测）  
 **上游依据：**  
 - 战略：`docs/superpowers/计划.md`（模块 G 外链 24–27；Citation Gap；Mention / Citation）  
@@ -22,7 +22,7 @@
 | D5 | GEO 指标 P0 | **AI Mention Rate + AI Citation Rate + Competitor Mention Rate**（原「Competitor Share」更名，公式不变） |
 | D6 | 文档结构 | 设计规格 + 总执行文档 + `phase3-execution/` |
 | D7 | 红线继承 | HITL；AI 零站点写入；不自动外联 |
-| D8 | 外链版本 | scope coverage；**单调发布**（旧 generation 不得覆盖更新的 current）；整代快照（OQ5 关闭） |
+| D8 | 外链版本 | scope；首次 INSERT coverage；DB 单活跃；单调发布；整代；TTL↔证据 |
 | D9 | GEO 解析 | P0 仅确定性规则；禁止 raw→外部 LLM |
 | D10 | GEO 基准门禁 | `ValidBenchmark = (completion_type=full) ∧ (coverage_rate≥阈值)`；`complete`≠数据完整 |
 | D11 | GEO 可复现 | snapshot 钉住品牌/竞品/解析/归一化版本 |
@@ -210,40 +210,33 @@ POST /backlinks/imports（multipart CSV + source + optional competitor_key）
 
 | 表 | 说明 |
 | --- | --- |
-| `backlink_import_jobs` | source、export_kind、exported_at、coverage_notes、fingerprint、状态（含 **pending_publish**）、lease、**generation**（创建 job 时分配）、competitor_key nullable |
-| `backlink_edges` | 必填 site_id、import_job_id、generation、source、export_kind（GSC）、competitor_key（竞品）、from_*、to_*、raw_row_hash… |
-| `backlink_coverage` | **按 scope 一行 current**：见下表；row_count、imported_at、fingerprint、job_id |
+| `backlink_import_jobs` | source、export_kind、exported_at、coverage_notes、fingerprint、状态、lease、generation；`competitor_key NOT NULL`（GSC=`''`） |
+| `backlink_edges` | 同上 scope 键 + URLs；generation |
+| `backlink_coverage` | 每 scope 一行；`current_generation` 可 NULL（未首次发布） |
 | `backlink_competitor_sets` | competitor_key、label、generation、import_job_id |
 
-**Coverage scope 键（P0 冻结）：**
+**Coverage scope 键（一律 NOT NULL，用 `''` 占位）：**
 
-| 维度 | 何时必填 |
+| 维度 | 规则 |
 | --- | --- |
 | `site_id` | 必须 |
-| `source` | 必须（`gsc_export` / `competitor_csv` / …） |
-| `export_kind` | `gsc_export` 必须（top_linking_sites / top_linked_pages / latest_links / more_sample_links / …） |
-| `competitor_key` | `competitor_csv` 必须；GSC 为空串或 NULL 且不参与竞品 scope |
-| `generation` | coverage 行存 **current_generation**；edges/job 存具体代 |
+| `source` | 必须 |
+| `export_kind` | GSC 必填枚举；竞品 CSV = `''` |
+| `competitor_key` | GSC = `''`；竞品 CSV = 非空真实 key（禁止用 `''` 表示竞品） |
+| UNIQUE | `(site_id, source, export_kind, competitor_key)` |
 
-禁止「一个 site+competitor_csv 指针代表所有竞品集」。
+**Generation 发布协议（P0 — 五轮）：**
 
-**Generation 发布协议（P0 — 四轮防旧盖新）：**
+**A. 单活跃 + 代次（DB）：** jobs 上部分唯一索引限制同 scope `importing|pending_publish`；代次在锁住 coverage（或 scope advisory lock）下单调 `+1`。
 
-1. 创建 import job → 分配新 generation（`importing` / `pending_publish`）。**同 scope 同时仅允许一个 `importing|pending_publish` job**（第二导入 409 `import_in_progress`），**或**允许多 job 但发布必须过单调门（见下）——**本期冻结：两者都要**：排队单活跃导入 + 发布单调校验。  
-2. Edges 只写入本 job 的 generation；失败 job **永不**成为 current。  
-3. 发布事务（job 成功与 coverage 指针 **同事务**）：  
-   ```sql
-   UPDATE backlink_coverage
-   SET current_generation = :g, ...
-   WHERE scope_keys...
-     AND (current_generation IS NULL OR current_generation < :g)
-   ```  
-   `rowcount=0` → 本代 **作废为 superseded**（不报「成功当前」）；避免 gen10 慢任务覆盖已发布的 gen11。  
-4. 当前 API 只读 `current_generation`；诊断/历史只读钉住代。  
-5. Fingerprint 幂等：同 scope 同 fingerprint → 不新开 generation。  
-6. **OQ5 关闭（冻结）：整代快照替换**；旧代只读保留至 TTL；**不做**跨代增量 UPSERT 拼视图。
+**B. 首次与后续发布：**
 
-**Scope 唯一约束：** `(site_id, source, export_kind, competitor_key)`；`competitor_key` 对 GSC **统一存空字符串 `''`，禁止 NULL**（避免 PG UNIQUE 多 NULL）。
+1. `INSERT coverage … ON CONFLICT DO NOTHING` 然后 `SELECT FOR UPDATE`（**禁止**对不存在行做 UPDATE 并把 rowcount=0 当成 superseded）。  
+2. 写 edges。  
+3. 同事务：`current_generation IS NULL OR < :g` → 发布；`>= :g` → job `superseded`。  
+4. Fingerprint 幂等；整代替换（OQ5 方案已写明）。
+
+**C. 旧代 TTL：** 默认 365d；被未过期诊断证据引用的 generation **禁止删**；强制删则历史报告 `evidence_expired`，禁止改读 current。
 
 ### 5.2 GEO 表
 
@@ -261,24 +254,27 @@ POST /backlinks/imports（multipart CSV + source + optional competitor_key）
 ```json
 "backlink_scopes": [
   {
-    "site_id": "...",
+    "site_id": "…",
     "source": "gsc_export",
     "export_kind": "top_linking_sites",
     "competitor_key": "",
     "generation": 11,
-    "import_job_id": "...",
-    "fingerprint": "..."
+    "import_job_id": "…",
+    "fingerprint": "…"
   },
   {
+    "site_id": "…",
     "source": "competitor_csv",
     "export_kind": "",
     "competitor_key": "comp_a",
     "generation": 3,
-    "import_job_id": "...",
-    "fingerprint": "..."
+    "import_job_id": "…",
+    "fingerprint": "…"
   }
 ]
 ```
+
+每条证据 **必须**含完整 scope 四元组 + site_id；禁止省略。
 
 `R4-LINK-GAP-001` 必须同时钉住：**本站 scope 代** + **竞品 scope 代** + `competitor_set` 元数据版本。  
 另：`geo_run_id` / `geo_result_snapshot_id`（若启用 GEO 规则）。
@@ -468,12 +464,12 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 2. **OQ2** GEO platforms 枚举终值（建议 `chatgpt` / `gemini` / `perplexity` / `other`）  
 3. **OQ3** GEO findings 路径：推荐独立 geo 快照 + 可选生成 findings（确认或改选）  
 4. **OQ4** 竞品 CSV 最小列集 + 样例  
-5. ~~OQ5~~ **已关闭：** 整代快照替换，旧代只读 TTL（§5.1）  
-6. **OQ6** \(\tau\) 是否 0.8  
-7. **OQ7** export_kind 枚举 + 五类夹具  
-8. **OQ8** 竞品 CSV 免责文案  
+5. OQ5：**方案已写入=整代**（§5.1）；**正式产品/技术签字**见 M0 checklist「签字关闭」栏（与「方案已确定」分列）  
+6. **OQ6** \(\tau\)  
+7. **OQ7** export_kind + 夹具  
+8. **OQ8** 竞品免责  
 
-**已关闭：** Mention Rate 命名；potential_gap；D9；ValidBenchmark+零分母；scope；单调发布；证据按 scope；整代；环比去矛盾；输入快照。
+**已写入正文：** 首次 coverage 创建；部分唯一+scope 锁；competitor_key/`export_kind` 空串规则；证据 TTL 引用；环比/零分母等。
 
 ---
 
@@ -501,7 +497,8 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 | 轮次 | 结论 | 待办 |
 | --- | --- | --- |
 | v0.3 | 8.7/10 | |
-| v0.4 四轮 | **8.4/10，M0 未冻结** | 单调发布+scope 证据已写入；关剩余 OQ；落冻结包；**勿开工** |
+| v0.4 | 8.4/10 | |
+| v0.5 五轮 | **8.6/10，M0 未冻结** | 首次发布路径+DB 单活跃；勿开工；勿先实现 generation/diagnosis |
 
 ---
 

@@ -1,31 +1,34 @@
-# M0 Freeze Checklist（Authority & GEO · v0.4）
+# M0 Freeze Checklist（Authority & GEO · v0.5）
 
 ## 隔离
 
 - [ ] 与 Reddit 项目 A 分任务；不整树合 `main`
 
-## OQ
+## OQ：方案已确定 vs 正式签字（分列）
 
-- [ ] OQ1–OQ4  
-- [x] OQ5 整代（规格已冻）  
-- [ ] OQ6 τ  
-- [ ] OQ7 export_kind + 夹具  
-- [ ] OQ8 竞品免责  
+| ID | 方案正文 | 产品/技术签字关闭 |
+| --- | --- | --- |
+| OQ1–OQ4 | 未 | ☐ |
+| OQ5 整代 | **已写入规格** | ☐ 签字栏 |
+| OQ6 τ | 建议 0.8 | ☐ |
+| OQ7–OQ8 | 未 | ☐ |
 
-## 四轮已写入（复核）
+勿将「方案已写明」误标为 Frozen。
 
-- [x] 单调 generation 发布（防旧盖新）+ 单活跃导入  
-- [x] 证据 `backlink_scopes[]`  
-- [x] competitor_key 空串非 NULL  
-- [x] ValidBenchmark + parsed_ok=0 → null  
-- [x] 环比：model 必须一致；normalization_version  
+## 五轮已写入（复核）
 
-## 冻结包（仍缺=不可冻）
+- [x] coverage 首次 INSERT+锁再发布  
+- [x] 部分唯一/scope 锁分配 generation  
+- [x] competitor_key / export_kind 禁 NULL  
+- [x] 旧代 TTL vs 证据引用 / evidence_expired  
 
-DATA_DICTIONARY / OPENAPI / AI_DIAGNOSIS_RULES / BACKLINK_IMPORT / GEO_COLLECTION / RELIABILITY_MATRIX / QUEUE / retention / fixtures
+## 冻结包（缺则不可冻）
+
+字典 / OpenAPI / 规则 / 导入 / GEO / 矩阵 / 队列 / 保留 / fixtures
 
 ## 签字
 
 | 轮次 | 结论 |
 | --- | --- |
-| 四轮 | 8.4/10；继续修订，**勿开工** |
+| 五轮 | 8.6/10；继续评审，**勿开工** |
+| 产品/技术 OQ5 | ☐ |
