@@ -65,3 +65,62 @@ async def enqueue_value_recompute_kick() -> str | None:
         return None if job is None else job.job_id
     finally:
         await redis.aclose()
+
+
+async def enqueue_diagnosis_job(*, run_id: str) -> str:
+    """Enqueue a diagnosis run wake-up; returns ARQ job id.
+
+    Job id is keyed by run_id so duplicate wakes are idempotent at the ARQ layer.
+    Stale result keys of finished/failed jobs are removed first — otherwise a
+    retry wake (lease sweeper) is swallowed as "duplicate" and the run strands
+    in queued forever. Diagnosis results are authoritative in the DB; nobody
+    polls the ARQ result.
+    """
+    redis = await _redis_pool()
+    try:
+        job_id = f"diagnosis:{run_id}"
+        # 仅删 result key：若任务仍在队列/执行中（arq:job:{id} 存在）则保持幂等。
+        await redis.delete(f"arq:result:{job_id}")
+        job = await redis.enqueue_job(
+            "diagnosis_job",
+            run_id,
+            _job_id=job_id,
+        )
+        if job is None:
+            # Duplicate job id while still queued/in-progress — treat as success.
+            return job_id
+        return job.job_id
+    finally:
+        await redis.aclose()
+
+
+async def enqueue_suggestion_job(*, task_id: str) -> str:
+    """Enqueue suggestion generation; job id keyed by task_id (idempotent wake)."""
+    redis = await _redis_pool()
+    try:
+        job = await redis.enqueue_job(
+            "suggestion_job",
+            task_id,
+            _job_id=f"suggestion:{task_id}",
+        )
+        if job is None:
+            return f"suggestion:{task_id}"
+        return job.job_id
+    finally:
+        await redis.aclose()
+
+
+async def enqueue_manager_job(*, run_id: str) -> str:
+    """Enqueue Manager orchestration wake (AGENT_TASK_CONTRACT §7); idempotent id."""
+    redis = await _redis_pool()
+    try:
+        job = await redis.enqueue_job(
+            "manager_orchestration_job",
+            run_id,
+            _job_id=f"manager:{run_id}",
+        )
+        if job is None:
+            return f"manager:{run_id}"
+        return job.job_id
+    finally:
+        await redis.aclose()

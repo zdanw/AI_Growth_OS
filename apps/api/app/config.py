@@ -42,6 +42,21 @@ class Settings(BaseSettings):
     login_max_failures: int = 10
     login_failure_window_seconds: int = 900
     data_retention_days: int = 90
+    # Phase 2 LLM (DeepSeek only; key never persisted to DB)
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    llm_quota_chat_daily: int = 50
+    llm_quota_suggestion_daily: int = 20
+    llm_pricing_version: str = "deepseek-chat-v1"
+    llm_concurrency_per_site: int = 2
+    llm_concurrency_global: int = 8
+    # Comma-separated IPs or CIDR ranges the crawler may connect to even though
+    # they are non-global (e.g. 198.18.0.0/15 when a local proxy uses fake-ip DNS).
+    crawl_ip_allowlist: str = ""
+
+    @property
+    def crawl_ip_allowlist_entries(self) -> list[str]:
+        return [entry.strip() for entry in self.crawl_ip_allowlist.split(",") if entry.strip()]
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -1,4 +1,4 @@
-"""SQLAlchemy models matching apps/api/docs/DATA_DICTIONARY.md."""
+"""SQLAlchemy models matching apps/api/docs/DATA_DICTIONARY.md + PHASE2."""
 
 from app.db import Base
 from app.models.core import (
@@ -38,6 +38,14 @@ from app.models.value import (
     ValueRecomputeQueue,
 )
 from app.models.ops import AuditEvent, CrawlJob, CrawlUrl, SyncJob
+from app.models.llm import LlmReservation, LlmUsageEvent
+from app.models.diagnosis import (
+    DiagnosisFinding,
+    DiagnosisRuleConfigVersion,
+    DiagnosisRun,
+)
+from app.models.chat import ChatMessage, ChatSession
+from app.models.agent_ops import AgentTask
 
 __all__ = [
     "Base",
@@ -76,4 +84,12 @@ __all__ = [
     "CrawlJob",
     "CrawlUrl",
     "AuditEvent",
+    "LlmUsageEvent",
+    "LlmReservation",
+    "DiagnosisRuleConfigVersion",
+    "DiagnosisRun",
+    "DiagnosisFinding",
+    "ChatSession",
+    "ChatMessage",
+    "AgentTask",
 ]
