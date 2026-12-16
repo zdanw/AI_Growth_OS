@@ -27,10 +27,11 @@
 
 | 文档 | 状态 |
 | --- | --- |
-| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.3 草案** — 二次评审六项 P0 已纳入；M0 未冻 |
-| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.3** — M0→M1∥M2→M3 |
+| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.4 草案** — 第三轮契约修复；M0 未冻 |
+| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.4** — 下一步拆冻结包 |
 | [评审 · 首轮](reviews/2026-12-16-phase3-authority-geo-review.md) | APPROVE_WITH_CHANGES |
-| [评审 · 二次](reviews/2026-12-16-phase3-authority-geo-review-r2.md) | APPROVE_WITH_CHANGES → v0.3 |
-| [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist + M1/M2 骨架 |
+| [评审 · 二次](reviews/2026-12-16-phase3-authority-geo-review-r2.md) | → v0.3 |
+| [评审 · 第三轮](reviews/2026-12-16-phase3-authority-geo-review-r3.md) | → v0.4 |
+| [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist |
 
-三期要点（v0.3）：单页 `not_in_sample`、import_mode、GEO Completion/Coverage 拆分、Conversion=\(C_M/M\)、Agent 双部分 UK、`cited_urls` MVP。**不做**自动外联/发布。M0 冻结前禁止实现。
+三期要点（v0.4）：Citation 用 \(N_c\)/\(M_c\)；GSC 禁 `observed_zero`；scope_hash+freshness；Agent 可空迁移序；OQ1–7 统一冻结。**下一步应落盘冻结文件，勿扩功能。** M0 前禁止实现。

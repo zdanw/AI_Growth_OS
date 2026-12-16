@@ -1,361 +1,266 @@
 # AI Growth OS — Authority & GEO Engine（第三期）设计规格
 
 **日期：** 2026-12-16  
-**状态：** **草案 v0.3 — 二次评审 APPROVE_WITH_CHANGES 已纳入；M0 未冻结，禁止业务代码**  
-**范围：** 子项目 C — Authority & GEO Engine（外链层 6 + GEO 可见度）  
-**上游：** `计划.md` · 一期数据层 · 二期 AI Growth Engine  
+**状态：** **草案 v0.4 — 第三轮评审 APPROVE_WITH_CHANGES 已纳入；M0 未冻结，禁止业务代码**  
+**范围：** 子项目 C — Authority & GEO Engine  
 **配套：** `plans/2026-12-15-phase3-authority-geo.md` · `plans/phase3-execution/`  
-**评审：** v0.1→v0.2 见 `reviews/2026-12-16-phase3-authority-geo-review.md`；二次见 `reviews/2026-12-16-phase3-authority-geo-review-r2.md`
+**评审：** r1 `reviews/2026-12-16-phase3-authority-geo-review.md` · r2 `...-review-r2.md` · r3 `...-review-r3.md`
 
-**v0.3 相对 v0.2（二次评审六项 P0，本轮只修契约、不扩产品）：**
+**v0.4 相对 v0.3（第三轮；只修契约，不扩产品）：**
 
-1. **单页观测状态** `page_observation_status`：缺行 ≠ 零外链（默认 `not_in_sample`）。  
-2. **拆开** Collection Completion / Answer Coverage / Parse Success Coverage；official 需整体+分平台+最小样本。  
-3. **Citation Conversion** = \(C_M / M\)（\(C_M\)=提及∩引用）；Visibility 仍用 \(C/N\)。  
-4. **导入模式** `full_snapshot` | `incremental_merge` + 边生命周期 / generation 语义。  
-5. **Agent 多态**：分源部分唯一索引 + 分阶段迁移（含 orchestrator/API）。  
-6. **MVP 必填** `cited_urls[]` 可验证引用证据；无证据 → `unresolved`，不默认无引用。
+1. Citation：**独立分母** \(N_c\)/\(M_c\) + `citation_status` + **CitationEvidenceCoverage** + **指标级** `metric_grade`。  
+2. **GSC MVP 永不产出 `observed_zero`**（仅 `observed_with_links` / `not_in_sample` / `unknown`）。  
+3. Coverage **隔离键**含 `extraction_scope_hash`；边 **freshness** 与 import_mode 联动。  
+4. Agent 迁移：**先可空列→回填→再 NOT NULL**；兼容期 **`finding_id` 可空** 以允许 GEO 行。  
+5. （P1 写入规格）GEO **槽位状态机** pending/captured/unavailable/skipped。  
+6. **冻结条件统一**：OQ1–OQ7 **全部**关闭 + 冻结包落盘（OQ3/OQ7 本版可关）。
 
-**决策摘要（勿静默改写）：**
+**决策摘要：**
 
 | # | 决策 | 选择 |
 | --- | --- | --- |
-| D1 | 分期 | 同期限；M1/M2 可并行夹具、分别验收；M3 两者 PASS |
-| D2 | 外链数据 | GSC UI 导出（抽样）+ 竞品 CSV；覆盖元数据强制 |
-| D3 | 外链深度 | 本站观测 + 候选机会；无 outreach |
-| D4 | GEO 采集 | 人工粘贴；MVP 10–15×2 |
-| D5 | GEO 指标 | Mention · Citation Visibility · Citation Conversion(\(C_M/M\)) · Competitor Mention Rate · Answer/Parse Coverage |
-| D6 | 文档结构 | 设计 + 总执行 + phase3-execution |
-| D7 | 红线 | HITL；零自动外联/发布 |
-| D8 | GEO↔Agent | `geo_findings` + `source_kind` 多态 |
-| D9 | 证据 | 方案 B 物化 |
-| D10 | 导入模式 | **必选** `import_mode∈{full_snapshot,incremental_merge}`（§4.2） |
-| D11 | Citation 证据 | **MVP** 槽位 `cited_urls[]`（§5.2） |
+| D1–D11 | 同 v0.3 | 分期 / GSC CSV / HITL / import_mode / cited_urls MVP … |
+| D12 | GSC `observed_zero` | **MVP 禁止**；仅完整覆盖证明的未来 provider 可开（P2） |
+| D13 | Citation 分母 | 仅用 **已确认**引用状态的槽位；unresolved 进 EvidenceCoverage，不进 Visibility/Conversion 分母 |
+| D14 | 指标级 grade | Mention / Citation* / Competitor 各自 `metric_grade`；run 级仅为汇总 |
+| D15 | Coverage 主键维度 | `site_id + source_provider + extraction_scope_hash + competitor_key? + generation` |
+| D16 | Agent 迁移顺序 | 可空新增 → 回填 → 放宽旧 finding_id → 双写 → NOT NULL/CHECK/新 UK → 删旧 |
 
 ---
 
-## 1. 背景与目标
+## 1. 目标与成功标准（增量）
 
-交付**可验证、可追踪、可解释、可进入 Agent 行动建议**的 Authority & AI Visibility 观测——非全网外链真相、非全自动 GEO。
+在 v0.3 成功标准上追加：
 
-### 1.1 阶段边界
-
-```
-1 Website Intelligence → 2 AI Growth Engine → 3 Authority & GEO（本期）
-4 Content Depth（不纳入） → 5 Automated Growth（禁止）
-```
-
-### 1.2 成功标准（P0）
-
-1. 层 6 真规则；`not_in_sample` 页不得当 `observed_zero` 触发 NEED。  
-2. 文案禁止「未在 CSV ⇒ 无外链」。  
-3. GAP = **候选外链机会**。  
-4. GEO official 仅当 Completion + Answer/Parse 覆盖门槛（含分平台）+ min_sample。  
-5. Conversion 永不因 \(C\not\subseteq M\) 超过 100%（用 \(C_M\)）。  
-6. generation/import_mode 语义可测；历史报告靠物化块复算。  
-7. Agent：两套部分唯一索引；迁移五阶段写清；orchestrator 同步。  
-8. 无 `cited_urls` 且文本无法确认 → citation=`unresolved`。  
-9. M1/M2 分别验收；M3 收口。
-
-### 1.3 优先级
-
-| 级 | 内容 |
-| --- | --- |
-| **P0** | 本文 + M0 冻结包 + M1/M2/M3 |
-| **P1** | model_version/search_mode 趋势分层；人工校正 UI；真 SOV；gsc_api；报告导出 |
-| **P2** | 付费外链库；AI Referral；outreach；全自动 GEO |
+- Citation Visibility/Conversion **不得**把 unresolved 当「无引用」。  
+- GSC 导入路径断言：零 `observed_zero` 行（夹具）。  
+- `backlink_coverage` 按 scope_hash 隔离，后一批不同 scope 不覆盖前一批 coverage 头。  
+- incremental 边带 freshness；过期 → R4 `blocked`/降级，不得报「当前外链良好」。  
+- GEO 任务可在兼容期插入而**无需**伪造 SEO `finding_id`。  
+- M0 冻结要求 **OQ1–OQ7 全关**。
 
 ---
 
-## 2. 范围与红线
+## 2–3. 范围 / 架构
 
-### 2.1 做什么 / 2.2 不做什么
-
-同 v0.2（外链数据面、层 6、GEO、geo_findings、Agent 多态、Visibility）。  
-不做：自动改站/外联、付费库、全自动 AI 采集、破坏一/二期 HITL。
-
-### 2.3 红线
-
-1. HITL。  
-2. 观测 ≠ 因果。  
-3. **页面不在导出中 ⇒ `not_in_sample`，禁止默认 `observed_zero`。**  
-4. GAP = 候选机会。  
-5. observational 不得冒充 official。  
-6. 无验证 citation 证据 ⇒ 不记「无引用」。
-
----
-
-## 3. 架构
-
-```
-Backlink Ingest（import_mode + page观测） · GEO Collection（cited_urls MVP）
-Diagnosis R4（只读物化证据） · geo_findings · Agent（source_kind + 双部分 UK）
-```
-
-职责矩阵同 v0.2；Chat 仅解释已入库且 grade 允许的事实。
-
-**二期硬约束：** `causal_layer∈[1,6]`；旧 `finding_id` NOT NULL + 部分 UK——三期用 §5.4 增量迁移，**不**把 GEO 塞进层 6/7。
+同 v0.3。红线追加：GSC 禁止无依据 `observed_zero`；Citation 分母排除 unresolved。
 
 ---
 
 ## 4. 核心数据流
 
-### 4.1 GSC 抽样
+### 4.1–4.2 外链导入（D10 + D15 + 新鲜度）
 
-Links 报告为抽样；API 无完整明细。文案：**「GSC 外链导入（抽样）」**。  
-`source_provider`：`gsc` | `competitor_csv` | `manual_csv` |（P1）`gsc_api`。
+`import_mode`：`full_snapshot` | `incremental_merge`（语义同 v0.3）。
 
-### 4.2 外链导入（D10 · generation 语义）
+**必填元数据追加：** `extraction_scope`（结构化 JSON）→ 规范哈希 **`extraction_scope_hash`**（算法进字典；含导出视图/过滤器/目标集合描述）。
 
-每次 import job **必须**声明：
-
-| `import_mode` | 语义 | 边生命周期 |
-| --- | --- | --- |
-| **`full_snapshot`** | 本 generation = 该次导出/文件的**完整观测快照**（在 `extraction_scope` 内） | 仅以本文件出现的边构成 generation G；**未出现 ≠ 删除全网边**；仅表示「本快照未观测到」。上一 generation 的边不自动并入 G |
-| **`incremental_merge`** | 在上一 published generation 上合并本文件 | UPSERT 命中边更新 `last_seen_at`；新边 `first_seen_at`；**文件未出现的旧边保留**，不得视为删除。GSC 抽样默认**禁止**用「缺失」推断失效 |
-
-**公共字段：** `source_provider`、`source_snapshot_date`、`extraction_scope`、`is_sampled`、`import_mode`、`normalization_version`、fingerprint、`imported_at`。
-
-**流：**
+**Coverage / generation 隔离 UK（冻结）：**
 
 ```
-POST /backlinks/imports（含 import_mode）
-→ 解析/规范化
-→ 按模式写入 generation G 的边集 + first_seen/last_seen
-→ 构建 page 观测索引（§5.1.1）
-→ 更新 coverage
-→ audit
+(site_id, source_provider, extraction_scope_hash, coalesce(competitor_key,''), generation)
 ```
 
-GSC 导出默认：`import_mode=full_snapshot` 且 `is_sampled=true`（可配置，但不得静默改成「缺失即删除」的 merge）。
+「当前头」按同一隔离键取 max(generation)，**禁止**仅按 `(site_id, source_provider)` 覆盖。
 
-### 4.3 诊断（方案 B）
+**边时间与新鲜度（P0）：**
 
-Evidence Builder 物化：按页 `page_observation_status`、distinct from_domain（仅 `observed_*`）、组统计、覆盖元数据、边引用 ID（裁剪，遵守二期快照体积上限）。  
-R4 只读物化块；历史报告禁止回查当前 edges。
+| 字段 | 含义 |
+| --- | --- |
+| `first_observed_at` | 本系统**首次**将该边写入任一 generation 的时间（非 Google 真实发现日） |
+| `last_observed_at` | 最近一次导入**再次观测到**该边的时间 |
+| `last_seen_at_source` | **仅当**源文件提供「最后可见」类字段时填写；否则 NULL |
+| `freshness_status` | `fresh` / `stale` / `unknown`（规则见下） |
 
-### 4.4 GEO 采集
+**禁止**用 `imported_at`（job 时间）冒充外链出现时间。
 
-```
-run 创建 → expected_slots 冻结
-→ 粘贴 answer_text + cited_urls[]（可空但影响 citation 判定）
-→ close：completion_status = complete|partial（=采集是否结束，与覆盖率解耦）
-→ parse → snapshot
-→ 计算 Answer Coverage / Parse Success Coverage / 四指标
-→ metrics_grade
-→ geo_findings（可选）
-```
+**freshness 判定（与 mode 联动）：**
+
+| mode | fresh 条件（默认阈值可配置） |
+| --- | --- |
+| `full_snapshot` | job.`source_snapshot_date`（或等价）距站点「今天」≤ τ_snap（默认 30d）且该边属于该 generation |
+| `incremental_merge` | `last_observed_at` 距今天 ≤ τ_edge（默认 90d） |
+
+过期：R4 对该边/页输出 `blocked(backlink_stale)` 或降 severity，**不得**给出「当前外链状况良好」。
+
+GSC 默认：`full_snapshot` + `is_sampled=true`。
+
+### 4.3 诊断
+
+物化块含：page_observation_status、scope_hash、freshness 摘要、域计数（仅 fresh+allowed 状态）。
+
+### 4.4 GEO 采集（含 P1 槽位机 · 写入规格）
+
+槽位 `(question_id, platform)` 状态：
+
+| 状态 | 含义 |
+| --- | --- |
+| `pending` | 未处理 |
+| `captured` | 已采集回答（含 cited_urls 可空） |
+| `unavailable` | 平台无法提供 |
+| `skipped` | 经人工授权跳过 |
+
+- 全部槽位 ∈ 终态 {captured, unavailable, skipped} → 允许 `completion_status=complete`。  
+- 仍有 `pending` 时关闭 → **强制** `partial`。  
+- complete **不**蕴含 Coverage 达标；Coverage 不达标 → 相关 metric 为 observational。
+
+粘贴：`answer_text` + `cited_urls[]` + 解析产出 `citation_status` 等（§5.2）。
 
 ### 4.5 Agent
 
-`source_kind` 恰好一个来源 → suggestion → 审批 → 人工完成。
+同 v0.3 目标态；迁移顺序见 §5.4（v0.4 修正）。
 
 ---
 
-## 5. 数据模型概览
+## 5. 数据模型
 
-### 5.1 外链表
+### 5.1 外链
 
-| 表 | 要点 |
-| --- | --- |
-| `backlink_import_jobs` | §4.2 全部元数据 + `import_mode` + 状态机 |
-| `backlink_edges` | generation、import_job_id、first_seen_at、last_seen_at、from/to… |
-| `backlink_page_observations` | **(site_id, generation, url_identity_id)** → `page_observation_status`（§5.1.1） |
-| `backlink_coverage` | generation、row_count、is_sampled、import_mode、coverage_status… |
-| `backlink_competitor_sets` | competitor_key、generation、provider |
+表同 v0.3，另：
 
-#### 5.1.1 单页观测状态（二次评审 P0-1 · 冻结）
+- `backlink_coverage` / edges：**必须**带 `extraction_scope_hash`。  
+- edges：`first_observed_at`、`last_observed_at`、`last_seen_at_source`、`freshness_status`。
 
-| `page_observation_status` | 含义 | 判定（权威） |
+#### 5.1.1 `page_observation_status`（v0.4 收紧 · D12）
+
+| 状态 | GSC UI CSV（MVP） | 未来「完整覆盖证明」provider |
 | --- | --- | --- |
-| `observed_with_links` | 页在有效观测数据中且存在 ≥1 条指向该页的边 | to_url 映射到该 identity 且边∈本 generation |
-| `observed_zero` | **有可靠依据**证明「本观测范围内为零」 | **仅当** extraction_scope/导入契约声明该页在「应观测集合」内（如目标 URL 列表显式包含该 money page）且边数为 0。GSC 仅抽样导出、页未出现 → **不得**用此状态 |
-| `not_in_sample` | 页未进入本次抽样/文件 | **默认**：money/目标页未出现在本 generation 的任何 to_url → `not_in_sample` |
-| `unknown` | 无法映射 identity / 规范化失败等 | 映射失败或数据损坏 |
+| `observed_with_links` | 允许 | 允许 |
+| `not_in_sample` | 允许（缺行默认） | 按契约 |
+| `unknown` | 允许 | 允许 |
+| `observed_zero` | **禁止产出** | 仅当契约证明全集覆盖后允许 |
 
-**硬规则：** R4-LINK-NEED-001 **仅**对 `observed_with_links` 与（契约允许的）`observed_zero` 评估「过少」；对 `not_in_sample` / `unknown` → `blocked` 或跳过并记 `insufficient_coverage`，**禁止**当零外链 hit。
+手工 target URL 清单、`manual_csv`、竞品 CSV：**不得单独**证明 `observed_zero`。  
+**OQ7 关闭：** GSC MVP = 永不 `observed_zero`。
 
-规则输出层可继续用聚合 `observation_status`，但必须能追溯到 per-page `page_observation_status`。
+R4-NEED：仅 `observed_with_links`（及非 GSC 且契约允许的 `observed_zero`）；`not_in_sample`/`unknown` → 不 hit。
 
-### 5.2 GEO 表
+### 5.2 GEO
 
-| 表 | 要点 |
+`geo_raw_answers` / 解析结果追加：
+
+| 字段 | 说明 |
 | --- | --- |
-| `geo_question_bank_versions` | 不可变；MVP 10–15 题 |
-| `geo_collection_runs` | expected_slots、completion_status、snapshot_id、覆盖率缓存 |
-| `geo_raw_answers` | write-once；环境元数据；**`cited_urls JSONB NOT NULL DEFAULT '[]'`**；`citations_verified` bool；`parser_version` |
-| `geo_run_result_snapshots` | 不可变 |
-| `geo_findings` | 无 causal_layer 1–6 |
+| `cited_urls` | JSONB，MVP |
+| `citation_status` | `confirmed_site` / `confirmed_none` / `unresolved` |
+| `citation_evidence_source` | e.g. `cited_urls` / `answer_text` / `manual` / `none` |
+| `citation_verified_at` | 确认时间（解析或人工） |
+| `slot_status` | pending/captured/unavailable/skipped |
 
-**环境元数据：**  
-P0：platform、question_id/version、locale、language、captured_at、parser_version、**cited_urls**、citations_verified  
-P1：model_version、search_mode、account_context、人工校正（保留原始解析）
+**判定：**  
+- confirmed_site：可验证本站 URL（优先 cited_urls，其次文本）。  
+- confirmed_none：有足够证据判定无本站引用（契约定义；禁止「无 URL 列表」默认 none）。  
+- 否则 **unresolved**（含空 cited_urls 且文本无法确认）。
 
-**Citation 判定（MVP）：**  
-- 有可验证引用：`cited_urls` 非空经 URL 校验，或文本中可确认本站 URL → 可计 C / \(C_M\)  
-- 否则 citation 维度 = **`unresolved`**，**不得**记入「无引用」分子/分母的负面结论（Visibility/Conversion 的分母规则见 §7）
+### 5.4 Agent 迁移（v0.4 可执行顺序 · D16）
 
-### 5.3 证据钉住
+对照二期：`finding_id NOT NULL` + 部分 UK `(site_id, finding_id, task_type)`。
 
-同 v0.2 方案 B；物化块含 per-page `page_observation_status` 摘要。裁剪规则写入矩阵（二期 ~2MB 上限）。
+**阶段（M0 字典逐条可测；实现 M3）：**
 
-### 5.4 Agent 来源多态 + 并发约束（二次 P0-5）
+| 步 | 动作 |
+| --- | --- |
+| A | 新增 **可空** `source_kind`、`seo_finding_id`、`geo_finding_id` + 可空 FK（尚不 NOT NULL） |
+| B | 回填既有行：`source_kind=seo_finding`，`seo_finding_id=finding_id` |
+| C | 校验回填完整；**将 `finding_id` 改为可空**（或并行部署开关后改） |
+| D | 应用双读双写：`agent_orchestrator`、routes_agent、suggestion worker、批量编排、审计、重试；SEO 写新旧字段；**GEO 只写 geo 字段，finding_id=NULL** |
+| E | 加来源 CHECK（恰好一源）；`source_kind` SET NOT NULL；建 **两套部分 UK**（同 v0.3 SQL） |
+| F | 全实例切换完成后删除旧 `finding_id` 与旧 UK（可另迁） |
 
-**列：**
-
-```
-source_kind ∈ {seo_finding, geo_finding} NOT NULL
-seo_finding_id NULLABLE  -- 复合 FK → diagnosis_findings
-geo_finding_id NULLABLE  -- 复合 FK → geo_findings
-CHECK: 恰好一个非空且与 kind 一致
-```
-
-**部分唯一索引（活动任务；替代单一 finding_id UK）：**
-
-```sql
--- SEO
-UNIQUE (site_id, seo_finding_id, task_type)
-WHERE source_kind = 'seo_finding'
-  AND status IN ('proposed','approved','blocked');
-
--- GEO
-UNIQUE (site_id, geo_finding_id, task_type)
-WHERE source_kind = 'geo_finding'
-  AND status IN ('proposed','approved','blocked');
-```
-
-**禁止**依赖 `UNIQUE(site_id, seo_finding_id, geo_finding_id, task_type)`（PG 对 NULL 不防重）。
-
-**五阶段迁移（字典冻结，实现于 M3，设计于 M0）：**
-
-1. 加列 + FK + CHECK（旧 `finding_id` 仍在）。  
-2. 回填：`source_kind='seo_finding'`, `seo_finding_id=finding_id`。  
-3. 双读/双写：API、`agent_orchestrator`、suggestion worker、批量编排、审计、重试全部兼容新旧。  
-4. 建新部分 UK；校验零违规行。  
-5. 确认无代码读旧 `finding_id` 后，删旧列/旧 UK（单独迁移，可延后到 M3 末）。
-
-**task_type 扩展：** `backlink_need_brief` · `backlink_opportunity_brief` · `geo_mention_brief` · `geo_citation_brief` · `geo_competitor_brief`（及既有三类保留）。
+**兼容窗口硬约束：** 在步 C 完成前，**禁止**插入 GEO 任务到生产表。步 C–E 为唯一允许 GEO 写入窗口。
 
 ---
 
-## 6. 规则摘要
+## 6. 规则
 
-### 6.1 R4
-
-| rule_id | 要点 |
-| --- | --- |
-| `R4-LINK-NEED-001` | 仅 `observed_with_links` / 合法 `observed_zero`；同组=`money_pages.category`；P25+LPV；`not_in_sample`→不 hit |
-| `R4-LINK-GAP-001` | 候选机会；provider 不可比写入 limitations |
-
-P25：零值参与；并列分位数规则写入 `AI_DIAGNOSIS_RULES_PHASE3`（P1 细节可附默认：nearest-rank）。
-
-### 6.2 GEO findings
-
-依赖 `metrics_grade=official` 的 run；Mention / Cite-Vis / Cite-Conv / Comp-Mention。  
-`unresolved` citation 槽位不计入「无引用」类 hit。
+R4：叠加 freshness 门禁；GSC 路径无 observed_zero。  
+GEO findings：按 **各指标** `metric_grade=official` 触发，不要求 run 内全部指标 official。
 
 ---
 
-## 7. GEO 指标口径（v0.3 冻结）
+## 7. GEO 指标口径（v0.4）
 
 ### 7.1 集合
 
-- \(E\) = expected_slots（创建时冻结）  
-- \(A\) = 已粘贴原始回答的槽位数（有 `answer_text`）  
-- \(S\) = `parse_status=ok` 的槽位数  
-- \(N = S\)（比率分母；仅 ok）  
-- \(M\) = 品牌提及槽位  
-- \(C\) = 本站引用槽位（**仅 citation 判定为 confirmed**，不含 unresolved）  
-- \(C_M\) = **同时**品牌提及 ∧ 本站引用 confirmed 的槽位  
-- \(K\) = 任一竞品提及槽位  
+- \(E, A, S, N=S\) 同 v0.3（采集/解析）。  
+- \(M\) = 品牌提及槽位（parse ok）。  
+- 对每槽位 `citation_status` ∈ {confirmed_site, confirmed_none, unresolved}。  
+- \(N_c\) = citation_status ∈ {confirmed_site, confirmed_none} 的槽位数。  
+- \(M_c\) = 品牌提及 **且** citation 已确认的槽位数。  
+- \(C\) = confirmed_site 槽位数。  
+- \(C_M\) = 品牌提及 ∧ confirmed_site。  
+- \(K\) = 竞品提及（分母仍用 \(N\)，与 citation 无关）。  
 
-### 7.2 三个正交概念（二次 P0-2）
+### 7.2 Completion / Answer / Parse Coverage
 
-| 概念 | 定义 |
-| --- | --- |
-| **Collection Completion** | `completion_status`：本轮采集是否结束（`complete`=运营关闭且槽位策略满足契约；**不**蕴含覆盖率=100%） |
-| **Answer Coverage** | \(A / E\)（整体 + **每 platform**） |
-| **Parse Success Coverage** | \(S / E\)（整体 + **每 platform**） |
+同 v0.3；槽位终态规则见 §4.4。
 
-> 修正 v0.2 错误：不再定义「complete ⇒ Coverage=1」；complete 与覆盖率解耦。
+### 7.3 比率
 
-### 7.3 比率指标
+| 指标 | 公式 | 分母排除 |
+| --- | --- | --- |
+| AI Mention Rate | \(M / N\) | — |
+| **CitationEvidenceCoverage** | \(N_c / N\) | — |
+| AI Citation Visibility | \(C / N_c\)（\(N_c=0\) → null） | unresolved |
+| Citation Conversion | \(C_M / M_c\)（\(M_c=0\) → null；≤1） | 提及但 citation unresolved |
+| Competitor Mention Rate | \(K / N\) | — |
 
-| 指标 | 公式 |
-| --- | --- |
-| AI Mention Rate | \(M / N\)（\(N>0\)） |
-| AI Citation Visibility | \(C / N\) |
-| Citation Conversion Rate | \(C_M / M\)（\(M=0\) → null/insufficient；**上界 ≤1**） |
-| Competitor Mention Rate | \(K / N\) |
+**禁止** Visibility = \(C/N\) 或 Conversion = \(C_M/M\)（会把 unresolved 当负面）。
 
-### 7.4 `metrics_grade=official`（同时满足）
+### 7.4 指标级 `metric_grade`（D14）
 
-1. `completion_status=complete`（采集已正式关闭，非中途草稿）  
-2. 整体 Answer Coverage ≥ τ_answer（默认 **0.8**）  
-3. 整体 Parse Success Coverage ≥ τ_parse（默认 **0.8**）  
-4. **每一个**选定 platform：Answer Coverage ≥ τ_plat（默认 **0.6**）且 Parse Success ≥ τ_plat  
-5. \(N\) ≥ minimum_sample（默认按题×平台配置，如 ≥10）  
+每个比率指标独立：
 
-否则 `observational`。阈值进 `geo_question_bank` / rule_config 版本，禁止静默改。
+- **Mention official：** Completion complete + Answer/Parse 门槛（同 v0.3 五条件中与采集相关的）+ \(N\)≥min。  
+- **Citation Visibility / Conversion official：** 上述 + CitationEvidenceCoverage ≥ τ_cite（默认 **0.8**）+ \(N_c\) 或 \(M_c\)≥min_cite。  
+- **Competitor official：** 同 Mention 门槛。  
+
+Run 级可展示「最低 grade」摘要，**不得**用单一 run.official 覆盖 Citation 实为 observational 的情况。
 
 ---
 
-## 8. API 概览
+## 8–9. API / UI
 
-`/api/v1/sites/{site_id}`：backlinks imports（**必填 import_mode**）· edges · page-observations · coverage · opportunities；geo banks/runs/answers（**cited_urls**）/metrics/findings；diagnosis；agent（source_kind）。
-
-CSV：大小/编码/列/URL 校验与拒绝码写入 `BACKLINK_IMPORT_CONTRACT`（P0 契约，实现细节 M0）。
-
----
-
-## 9. 前端
-
-Diagnosis：层 6 + `page_observation_status` 可读。  
-Visibility：Completion vs 两种 Coverage；四指标；official 徽标；粘贴区 **引用 URL 列表**。  
-Data Sources：抽样 + import_mode 明示。
+API：metrics 返回 per-metric grade + EvidenceCoverage；imports 返回 scope_hash。  
+UI：分指标徽标；粘贴 cited_urls；槽位状态；coverage 按 scope 展示。
 
 ---
 
-## 10. 可靠性矩阵增量（相对 v0.2）
+## 10. 可靠性矩阵增量
 
-- 页不在 CSV → `not_in_sample`，NEED 不 hit  
-- complete 且 Answer Coverage&lt;τ → 非 official  
-- 单平台覆盖不足 → 非 official  
-- \(C>M\) 时 Conversion 仍 ≤1（用 \(C_M\)）  
-- full_snapshot 不删除旧 generation 边语义夹具  
-- incremental_merge 保留未出现旧边  
-- Agent 双 NULL/双非空/跨 kind 失败；两套部分 UK 防并发双任务  
-- 无 cited_urls 且无文本 URL → unresolved，不记无引用  
-- 证据物化体积裁剪  
+- unresolved 不进 \(N_c\)；Visibility 夹具用 §7 例（2/12 而非 2/20）  
+- GSC fixture 断言无 observed_zero  
+- 两 scope 交替导入不互相覆盖 coverage 头  
+- stale incremental 边 → R4 blocked  
+- 迁移步 C 前插入 GEO → 失败；步 C 后 finding_id NULL 的 GEO 成功  
+- 指标级 grade 不一致可共存  
 
 ---
 
-## 11. 开放问题（冻结前）
+## 11. 开放问题
 
 | ID | 状态 |
 | --- | --- |
-| OQ1 GSC 列映射+样例 | 开放 |
-| OQ2 platforms 终值 | 开放（建议 chatgpt, gemini） |
-| OQ3 Agent 路径 | **关闭**（§5.4） |
-| OQ4 竞品 CSV 列 | 开放 |
-| OQ5 R4 阈值/P25 细节 | 开放（写入规则规格） |
-| OQ6 τ_answer/τ_parse/τ_plat | 默认 0.8/0.8/0.6，产品确认 |
-| OQ7 `observed_zero` 的「应观测集合」如何进入 GSC 导入 | **须在 BACKLINK_IMPORT_CONTRACT 定义**（推荐：可选 target_url 列表；无列表则 GSC 全站仅 `observed_with_links`\|`not_in_sample`，**永不** `observed_zero`） |
+| OQ1 GSC 列映射+样例 | **开放**（冻结前必关） |
+| OQ2 platforms | **开放** |
+| OQ3 Agent 路径 | **关闭** |
+| OQ4 竞品 CSV 列 | **开放** |
+| OQ5 R4 阈值/P25 | **开放** |
+| OQ6 τ_*（含 τ_cite） | **开放**（默认 0.8/0.8/0.6/0.8） |
+| OQ7 GSC observed_zero | **关闭（D12）** |
+
+**冻结条件（统一）：** OQ1、OQ2、OQ4、OQ5、OQ6 **关闭** + OQ3/OQ7 已关 + §12 文件全部落盘 + 签字。  
+Checklist / 总计划 / 本文 **必须同文**，禁止子集冻结。
 
 ---
 
 ## 12. M0 冻结包
 
-同 v0.2 清单，并额外强制写入：
+DATA_DICTIONARY_PHASE3 · OPENAPI_PHASE3 · AI_DIAGNOSIS_RULES_PHASE3 · BACKLINK_IMPORT_CONTRACT · GEO_COLLECTION_CONTRACT · AGENT/CHAT 增量 · AUTHORITY_GEO_RELIABILITY_MATRIX · QUEUE/retention phase3 · fixtures。
 
-- `page_observation_status` 判定表  
-- import_mode 生命周期  
-- GEO Completion/Coverage 拆分与 official 五条件  
-- \(C_M\) 公式  
-- Agent 两套部分 UK + 五阶段迁移（点名 `agent_orchestrator` / routes / workers）  
-- `cited_urls` MVP  
+须写入：§5.1.1 D12、§5.4 D16、§7 全套、scope_hash UK、freshness、槽位机、per-metric grade。
 
-**冻结条件：** OQ1/2/4/7 关闭；文件全部落盘；**仍禁止**在冻结前写业务代码。
+**下一交付优先序：** 完成本文 v0.4 后 **立即拆冻结文件与夹具**，勿再开 v0.5 功能轮。
 
 ---
 
@@ -363,14 +268,12 @@ Data Sources：抽样 + import_mode 明示。
 
 | 轮次 | 结论 | 处置 |
 | --- | --- | --- |
-| v0.1 | APPROVE_WITH_CHANGES | → v0.2 |
-| v0.2 二次 | APPROVE_WITH_CHANGES（7.8/10）；六项契约 P0 | → **v0.3**（本文） |
-| v0.3 | 待复审 / M0 包 | 未授权实现 |
-
-**坚持不推翻：** 同期限；GSC CSV；人工 GEO；GEO 独立域；HITL；M1/M2/M3 路线。
+| v0.1 / v0.2 / v0.3 | APPROVE_WITH_CHANGES | 逐轮纳入 |
+| v0.3 第三轮 | APPROVE_WITH_CHANGES（~8.2）；四 P0+统一 OQ | → **v0.4** |
+| v0.4 | 待复审；**M0 NOT FROZEN** | 禁止实现 |
 
 ---
 
 ## 14. 复审阅读顺序
 
-§5.1.1 · §4.2 · §5.4 · §7 · §5.2 cited_urls → 总计划 v0.3 → 对照二期 agent 部分 UK。
+§7（Citation 分母）· §5.1.1 D12 · §4.2/5.1 scope+freshness · §5.4 D16 · §11 冻结条件 → 总计划 v0.4。
