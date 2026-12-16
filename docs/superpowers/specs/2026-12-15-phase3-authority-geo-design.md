@@ -1,8 +1,9 @@
 # AI Growth OS — Authority & GEO Engine（第三期）设计规格
 
 **日期：** 2026-12-15  
-**状态：** **草案 v0.6 — 六轮：GEO 槽位 UNIQUE + 唯一槽位计数；generation fingerprint 幂等选 A；证据引用生命周期；仍为 DRAFT，M0 未冻结，禁止业务代码**  
-（v0.5：coverage 首次创建、scope 锁、competitor_key、TTL↔证据方向。）  
+**状态：** **草案 v0.7 — 七轮：fingerprint 幂等按历史 published（不要求 current）；解析 staging≠不可变 snapshot；合法槽位 `geo_run_slots`；诊断/清理共用 coverage 锁；仍为 DRAFT，M0 未冻结，禁止业务代码**  
+（v0.6：槽位 UNIQUE；指纹选 A 方向；证据 TTL。）  
+
 
 **范围：** 子项目 C — Authority & GEO Engine（外链诊断因果链层 6 + GEO 可见度监测）  
 **上游依据：**  
@@ -24,7 +25,7 @@
 | D5 | GEO 指标 P0 | **AI Mention Rate + AI Citation Rate + Competitor Mention Rate**（原「Competitor Share」更名，公式不变） |
 | D6 | 文档结构 | 设计规格 + 总执行文档 + `phase3-execution/` |
 | D7 | 红线继承 | HITL；AI 零站点写入；不自动外联 |
-| D8 | 外链版本 | scope；首次 INSERT coverage；DB 单活跃；单调发布；整代；fingerprint **幂等选 A**；TTL↔证据生命周期 |
+| D8 | 外链版本 | scope；首次 INSERT coverage；DB 单活跃；单调发布；整代；fingerprint **幂等选 A=历史任一 published 同指纹即返回原 job（不要求仍为 current）**；TTL↔证据；诊断/清理**同锁 coverage** |
 | D9 | GEO 解析 | P0 仅确定性规则；禁止 raw→外部 LLM |
 | D10 | GEO 基准门禁 | `ValidBenchmark = (completion_type=full) ∧ (coverage_rate≥阈值)`；`complete`≠数据完整 |
 | D11 | GEO 可复现 | snapshot 钉住品牌/竞品/解析/归一化版本 |
@@ -227,53 +228,98 @@ POST /backlinks/imports（multipart CSV + source + optional competitor_key）
 | `competitor_key` | GSC = `''`；竞品 CSV = 非空真实 key（禁止用 `''` 表示竞品） |
 | UNIQUE | `(site_id, source, export_kind, competitor_key)` |
 
-**Generation 发布协议（P0 — 五轮路径 + 六轮幂等收口）：**
+**Generation 发布协议（P0 — 七轮统一幂等 + 共享锁）：**
 
-**A. 单活跃 + 代次（DB）：** jobs 上部分唯一索引限制同 scope `importing|pending_publish`；代次在锁住 coverage（或 scope advisory lock）下单调 `+1`。
+**A. 单活跃 + 代次（DB）：** jobs 上部分唯一索引限制同 scope `importing|pending_publish`；代次在锁住 **同一** `backlink_coverage` 行下单调 `+1`。
 
 **B. 首次与后续发布：**
 
 1. `INSERT coverage … ON CONFLICT DO NOTHING` 然后 `SELECT FOR UPDATE`（**禁止**对不存在行做 UPDATE 并把 rowcount=0 当成 superseded）。  
 2. 写 edges（见下「Edges 唯一键」）。  
 3. 同事务：`current_generation IS NULL OR < :g` → 发布；`>= :g` → job `superseded`。  
-4. **Fingerprint 幂等（六轮 P0 — 选 A）：** 同 scope、相同 fingerprint、且已存在 **成功发布**（job `published` 且 coverage `current_generation` 指向该代）的导入请求 → **返回原 job**（HTTP 200 + 原 `import_job_id` / generation），**不**创建新 job、**不**分配新 generation。强制重解析仅允许显式运营开关（非默认；须写审计）。  
-5. 整代替换（OQ5 方案已写明）。
+4. **Fingerprint 幂等（七轮 P0 — 统一 D8，消除与「须为 current」的矛盾）：**
 
-**Edges / CSV（六轮必须写入字典）：**
+```text
+同 scope + 同 fingerprint + 历史上存在 status=published 的 job
+  → 返回原 job（200 + 原 import_job_id / generation）
+  → 不创建新 job
+  → 不分配新 generation
+  → 不修改 current_generation
+
+仅当请求显式 force_reimport=true（管理员）
+  → 允许新 job / 新 generation
+  → 必须记录操作人 + 审计 reason
+```
+
+**禁止**把「`current_generation` 仍指向该代」当作幂等前提——否则旧 CSV 再传会新建代并**覆盖较新 current**。  
+5. 整代替换（OQ5）；fingerprint **算法**见下。
+
+**Fingerprint 输入（七轮 P1→字典）：** 规范化后哈希（建议 SHA-256 hex），至少包含：scope 四元组、`export_kind`/`exported_at`（若有）、**文件内容规范化字节**（行序稳定：按唯一键排序后再 hash）、`parser_version` / CSV 列映射版本。同一逻辑文件 → 同一指纹。
+
+**Edges / CSV：**
 
 | 规则 | 契约 |
 | --- | --- |
-| 同 generation edges 唯一键 | `UNIQUE (site_id, source, export_kind, competitor_key, generation, from_url_norm, to_url_norm)`（列名以字典为准；规范化后） |
-| CSV 内重复 URL | 导入解析阶段按唯一键 **去重保留首条**；重复行计入 job `dedupe_dropped_count`，不建第二边 |
-| 导入失败（解析/校验未达 `pending_publish`） | **不**分配 generation；job → `failed`；无 coverage 指针移动 |
-| 已 `superseded` 的 job | **禁止**重试发布；须新导入（新 fingerprint 或显式 force） |
-| 发布事务失败 | **同事务回滚** edges 插入与 coverage `current_generation` 指针；job 回可重试态或 `failed`（不得出现「edges 在、pointer 不在」或反之） |
+| 同 generation edges 唯一键 | `UNIQUE (…, generation, from_url_norm, to_url_norm)`；**`from_url_norm`/`to_url_norm` NOT NULL**（空/无法规范化 → 该行拒绝入边，计 `rejected_row_count`，避免 PG UNIQUE 对 NULL 多行并存） |
+| CSV 内重复 URL | 按唯一键 **去重保留首条**；`dedupe_dropped_count` |
+| 导入失败 | **不**分配 generation；job → `failed` |
+| 已 `superseded` | **禁止**重试发布 |
+| 发布事务失败 | edges 与 coverage pointer **同事务回滚** |
 
-**C. 旧代 TTL + 证据引用生命周期（五轮方向 + 六轮 P1）：**
+**C. 旧代 TTL + 诊断/清理共享锁（七轮 P0）：**
+
+导入发布、诊断钉证据、retention 清旧代 **必须竞争同一把锁：`backlink_coverage` 行 `FOR UPDATE`（或 SKIP LOCKED）**，不得只锁「候选 generation 元数据行」而与诊断各锁各的。
+
+```text
+Diagnosis:
+  BEGIN
+  → LOCK coverage/scope FOR UPDATE
+  → read current_generation + edges
+  → persist evidence reference（含 scope+generation）
+  → COMMIT
+
+Retention:
+  BEGIN
+  → LOCK 同一 coverage/scope FOR UPDATE SKIP LOCKED（未拿到则跳过）
+  → 跳过 current_generation
+  → check 未过期 evidence 引用
+  → delete 合格旧代 edges；写 purged_at；必要时写 evidence_expired
+  → COMMIT
+
+Import publish: 同样先 LOCK 同一 coverage 行
+```
 
 | 项 | 契约 |
 | --- | --- |
-| 默认 TTL | 旧 generation edges/元数据 **365d**（自该代 `published_at`） |
-| 引用关系查询 | 诊断证据 JSON / 旁路表可检索：`backlink_scopes[]` 含 `(scope 四元组, generation)`；清理前 `EXISTS` 未过期 diagnosis_run / finding 引用该代 |
-| 引用过期时间 | 由**诊断报告保留期**决定（默认与报告 TTL 对齐，建议 365d）；报告过期后引用不再阻止 generation 物理删 |
-| 清理 Worker | 先 `SELECT … FOR UPDATE SKIP LOCKED` 候选代；与诊断生成争用时：**诊断事务锁 scope/coverage 优先**；清理遇锁则跳过本轮 |
-| `evidence_expired` | **持久化**在历史报告/finding 上（强制删或引用代被 purge 时写入）；禁止仅查询时临时计算却对外当正式态 |
-| 强制删后保留 | 保留 generation **元数据行** + fingerprint + `purged_at`；edges 可删；历史报告不得改读 `current_generation` |
+| 默认 TTL | 旧代 edges **365d**（自 `published_at`） |
+| 引用查询 | 证据 `backlink_scopes[]` / 旁路表；清理前 `EXISTS` 未过期引用 |
+| `evidence_expired` | **持久化**；强制 purge 时写入 |
+| 强制删后 | 保留 generation 元数据 + fingerprint + `purged_at` |
 
 ### 5.2 GEO 表
 
 | 表 | 说明 |
 | --- | --- |
-| `geo_question_bank_versions` | 不可变问题库版本：questions JSON、platforms 默认集、publish 状态、hash |
-| `geo_collection_runs` | bank_version、platforms、状态机、lease、result_snapshot_id、**expected_slots**、**completion_type** |
-| `geo_raw_answers` | 槽位 raw + 粘贴人/时间 + **测量环境**（§7.2）；write-once；**`UNIQUE (run_id, question_id, platform)`**（六轮 P0） |
-| `geo_run_result_snapshots` | 不可变解析结果、指标、覆盖率；**输入配置钉住**（§5.4）；每槽位至多一份有效解析结果 |
+| `geo_question_bank_versions` | 不可变问题库版本 |
+| `geo_collection_runs` | 创建时绑定 `bank_version_id`、**冻结** `platforms[]`、**冻结** `expected_slots`、状态机、lease、`result_snapshot_id`、`completion_type` |
+| `geo_run_slots` | **合法槽位清单**（七轮 P0）：run 创建时物化；`UNIQUE(run_id, question_id, platform)`；仅这些槽位可答 |
+| `geo_raw_answers` | FK→`geo_run_slots`（或等价强约束）；raw write-once；**禁止**答非本 run 槽位 |
+| `geo_parse_results` | **可重试解析工作区**（七轮 P0）：按 `(raw_answer_id, parser_version)`；允许更新 parse_status；**不是**对外指标源 |
+| `geo_run_result_snapshots` | **最终不可变**快照：单事务从 parse_results 固化；指标/coverage；§5.4 输入钉住 |
 
-**GEO 槽位写入（六轮 P0）：**
+**合法槽位（七轮 P0）：**
 
-- DB：`UNIQUE (run_id, question_id, platform)` — 同一槽位禁止第二行 raw。  
-- 重复提交：返回 **409** `slot_already_answered`，**或**幂等返回原 raw（相同正文指纹时 200）；不得插入第二行。  
-- 解析重试：更新/重算挂在 **同一 raw 行 / 同一 snapshot 槽位**上；**禁止**为重试再建第二份「有效」解析结果导致双计。
+- 创建 run：按当时 `bank_version` × 选定 `platforms` 插入 `geo_run_slots`；`expected_slots = COUNT(slots)` **冻结**，禁止事后按「当前题库」重算。  
+- 提交 raw：`question_id`∈该 bank_version；`platform`∈该 run 冻结 platforms 且 NOT NULL + 枚举；否则 **422** `invalid_slot`。  
+- `answered_slots` / `parsed_ok_slots`：只统计落在 `geo_run_slots` 上的唯一槽位。  
+- 关闭 run：只认合法槽位。
+
+**两层解析（七轮 P0 — 解决「不可变 snapshot vs 重试」矛盾）：**
+
+1. **Staging：** Worker 写/更新 `geo_parse_results`；租约超时可重试同一行；失败不建第二「有效」结果。  
+2. **Finalize：** 全部必填槽位解析结束（或 partial close 策略满足）→ **单事务** INSERT **唯一** `geo_run_result_snapshot`（run 上 partial unique / `result_snapshot_id` 一经非空不可改）+ 固化指标 + run→`complete`。重复 finalize → **409** 或幂等返回已有 snapshot。  
+3. **历史报告 / 指标 API：** 只读最终 snapshot，不读 staging，不按当前 parser 重算。  
+4. Raw answers：**write-once**；解析重试 **不**改 raw 行。
 
 ### 5.3 证据钉住增量（按 **完整 scope**，四轮 P0）
 
@@ -362,9 +408,9 @@ GEO 规则依赖最近一次 **解析完成** 的 run 快照；无 run → `bloc
 | 符号 | 定义 |
 | --- | --- |
 | `expected_slots` | 问题数 × 选定 platforms |
-| `answered_slots` | **唯一槽位**已提交 raw 的个数（`COUNT(DISTINCT (question_id, platform))`，**不是** raw 行数） |
-| `parsed_ok_slots` | **唯一槽位** `parse_status=ok` 个数 = \(N\)（禁止按解析结果行数重复计） |
-| `coverage_rate` | `parsed_ok_slots / expected_slots`（有 UNIQUE 约束下应 ≤ 1；>1 视为实现缺陷） |
+| `answered_slots` | 合法槽位中已提交 raw 的唯一个数（仅 `geo_run_slots`；**不是** raw 行数） |
+| `parsed_ok_slots` | 最终 snapshot 内唯一 `parse_status=ok` 槽位数 = \(N\)（来自固化结果，非 staging 行数） |
+| `coverage_rate` | `parsed_ok_slots / expected_slots`（应 ≤ 1；>1 视为实现缺陷） |
 | `completion_type` | `full`（关闭时全部必填槽位已答）/ `partial`（人工提前关闭） |
 
 | 指标 | 定义 |
@@ -382,7 +428,7 @@ GEO 规则依赖最近一次 **解析完成** 的 run 快照；无 run → `bloc
 
 **槽位与 `full`（四轮冻结）：**
 
-- `expected_slots` = 题库必答槽位数（v1：**全部** `(question, platform)` 均为必答；无「可选槽位」——若未来加可选，须另字段且 **不计入** expected/answered 分母，除非显式改契约）。  
+- `expected_slots` = 创建 run 时冻结的 `geo_run_slots` 行数（v1：全部 `(question, platform)` 必答）。  
 - `completion_type=full` **当且仅当** `answered_slots == expected_slots`（关闭采集时）。  
 - `coverage_rate = parsed_ok_slots / expected_slots`。  
 - **`parsed_ok_slots = 0`：** Mention/Citation/Competitor Mention Rate 返回 **`null`**（JSON null），`data_quality=no_parsed_slots`；**禁止**除零或伪报 `0%`。
@@ -460,21 +506,21 @@ GEO 规则依赖最近一次 **解析完成** 的 run 快照；无 run → `bloc
 
 M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场景），至少覆盖：
 
-- 导入幂等：**同 fingerprint 已发布 → 返回原 job（方案 A）**；坏 CSV / 超大文件拒绝  
+- 导入幂等：**历史任一 published 同指纹 → 返回原 job；不改 current**；旧文件再传不得覆盖新代；`force_reimport` 须审计  
 - 发布失败：edges 与 coverage pointer **同事务回滚**  
-- 同 generation edges UNIQUE；CSV 内 URL 去重  
+- edges UNIQUE 且 URL_norm NOT NULL；CSV 去重  
+- 诊断与 retention **同锁 coverage**；无「读代后被删」竞态  
 - URL 规范化与 identity 未匹配  
 - 竞品 key 缺失时 GAP 规则 blocked  
 - 外链 coverage 缺失时 R4 blocked 非 not_implemented  
-- GEO：`UNIQUE(run_id,question_id,platform)`；重复提交 409/幂等；解析重试不双计  
-- `answered_slots`/`parsed_ok_slots` 按唯一槽位计；coverage 不可虚增  
-- GEO 槽位 write-once；关闭后禁止改 raw answer  
-- 部分采集 coverage 门禁；不足不得当完整基准  
-- 结果快照 write-once；指标只读快照  
-- 跨代 edges 不得混入同一诊断；TTL 清理 vs 诊断锁竞争；`evidence_expired` 持久化  
+- GEO：`geo_run_slots` 合法槽位；非法 question/platform → 422  
+- staging 可重试；最终 snapshot 不可变；重复 finalize 409/幂等  
+- 唯一槽位计数；coverage 不可虚增  
+- raw write-once；关闭后禁改  
+- 部分采集门禁；不足不得当完整基准  
+- 跨代不得混诊；`evidence_expired` 持久化  
 - GAP 文案不得断言「无外链」  
-- 跨站隔离；raw answer 不可信注入  
-- P0 解析零外部 LLM 出站  
+- 跨站隔离；raw 防注入；P0 解析零外部 LLM  
 
 出站：P0 无外部 AI 采集/解析；CSV 仅上传。P1 采集器/解析 LLM 须单独 egress。
 
@@ -501,7 +547,7 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 7. **OQ7** export_kind + 夹具  
 8. **OQ8** 竞品免责  
 
-**已写入正文：** 首次 coverage 创建；部分唯一+scope 锁；competitor_key/`export_kind` 空串规则；证据 TTL 引用；环比/零分母；**六轮：** GEO 槽位 UNIQUE+唯一计数；fingerprint 幂等选 A；edges 唯一/发布回滚；证据引用生命周期。
+**已写入正文：** …；**七轮：** 指纹幂等按历史 published；parse staging≠snapshot；`geo_run_slots`；诊断/清理同锁 coverage。**注意：** checklist 勾「已写入规格」≠ 冻结包文件已交付。
 
 ---
 
@@ -531,13 +577,14 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 | v0.3 | 8.7/10 | |
 | v0.4 | 8.4/10 | |
 | v0.5 五轮 | 8.6/10，M0 未冻结 | 首次发布路径+DB 单活跃 |
-| v0.6 六轮 | **8.7/10（模块），总体 8.85；M0 未冻结** | 槽位 UNIQUE；fingerprint A；证据生命周期；**仍勿开工**；下一轮做冻结前契约审查（字典/事务/测试），勿扩功能 |
+| v0.6 六轮 | 8.8 方向 / 总体约 8.85；M0 未冻结 | 槽位 UNIQUE；指纹 A 方向 |
+| v0.7 七轮 | **GEO 8.8/10，Reddit 9.0；APPROVE_WITH_CHANGES；M0 未冻结** | 统一幂等；staging/snapshot；合法槽位；同锁协议；**仍勿开工**；勿扩功能，先消跨章矛盾 |
 
 ---
 
 ## 14. 阅读顺序（复审）
 
-1. §1 决策表 D8–D9 → §4.1 → §5.1 版本语义 / 幂等 → §5.2 槽位 UNIQUE → §6–7  
-2. 总执行文档（同步 **v0.6**）  
+1. §1 D8–D9 → §4.1 → §5.1 幂等/同锁 → §5.2 slots+staging → §6–7  
+2. 总执行文档（同步 **v0.7**）  
 3. 确认未与 Reddit `main` 三期混淆  
 4. 输出：是否可升冻结 / 仍缺契约文件列表

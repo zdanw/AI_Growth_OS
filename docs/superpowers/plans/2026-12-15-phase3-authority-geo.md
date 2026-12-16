@@ -1,10 +1,10 @@
 # Authority & GEO Engine（三期：外链诊断 + GEO 可见度）Implementation Plan
 
-> **Version:** v0.6（2026-12-15）——六轮：GEO 槽位 UNIQUE+唯一计数；fingerprint 幂等选 A；证据引用生命周期。**未冻结，禁止开工。**  
-> **设计权威：** 规格 **v0.6**。禁止整树合 `main`；禁止先实现 generation/diagnosis。  
-> **硬门禁：** 冻结包 + OQ 签字关闭后才 T1+。下一轮优先「冻结前契约审查」，勿扩功能。
+> **Version:** v0.7（2026-12-16）——七轮：指纹幂等按历史 published；parse staging≠snapshot；`geo_run_slots`；诊断/清理同锁 coverage。**未冻结，禁止开工。**  
+> **设计权威：** 规格 **v0.7**。禁止整树合 `main`；禁止先实现 generation/diagnosis。  
+> **硬门禁：** 冻结包 + OQ 签字关闭后才 T1+。勿扩功能；先消跨章/跨事务矛盾。
 
-**Spec:** `docs/superpowers/specs/2026-12-15-phase3-authority-geo-design.md`（**v0.6**）  
+**Spec:** `docs/superpowers/specs/2026-12-15-phase3-authority-geo-design.md`（**v0.7**）  
 
 **战略来源：** `docs/superpowers/计划.md`（外链 24–27；Citation Gap；三指标）
 
@@ -21,7 +21,7 @@
 | D5 | Mention + Citation + **Competitor Mention Rate** |
 | D6 | 总执行文档 + 子计划 |
 | D7 | HITL |
-| D8 | scope + **单调发布** + 整代 + fingerprint **幂等选 A**（已发布同指纹返回原 job）；证据数组按 scope |
+| D8 | scope + **单调发布** + 整代 + fingerprint **幂等选 A**（**历史任一** published 同指纹返回原 job，**不要求**仍为 current；不改 current）；证据按 scope；诊断/清理同锁 coverage |
 | D9 | P0 确定性解析 |
 | D10 | ValidBenchmark = full ∧ coverage≥τ ∧ parsed_ok>0；零解析→指标 null |
 | D11 | GEO snapshot 钉住品牌/竞品/parser 版本 |
@@ -62,7 +62,7 @@
 
 | M | 内容 | 验收标准（摘要） | 状态 |
 | --- | --- | --- | --- |
-| **M0** | 设计冻结包 | OQ 签字关闭 + 冻结包入库 | **v0.6 草案（六轮，未冻结）** |
+| **M0** | 设计冻结包 | OQ 签字关闭 + 冻结包入库 | **v0.7 草案（七轮，未冻结）** |
 | **M1** | 外链数据面 + R4 规则 + Diagnosis 层 6 | 导入幂等；NEED/GAP 夹具 hit/miss/blocked；真站可导入 GSC 导出并出层 6 finding；占位规则下线 | 未开始 |
 | **M2** | GEO 问题库 + 采集 run + 三指标 + Visibility | run 状态机；指标公式夹具；无 run 不伪报；Visibility 双语 | 未开始（门禁：M1 PASS） |
 | **M3** | Agent 编排打通 + Chat 上下文增量 + 可靠性矩阵执行 + 手工清单 | 新 task_type 全状态机；跨站隔离；矩阵全绿；manual checklist | 未开始（门禁：M1+M2 PASS） |
@@ -126,11 +126,11 @@ apps/web/src/pages/DataSourcesPage.tsx        # 导入入口增量
 | # | 文档 | 最低通过标准 |
 | --- | --- | --- |
 | 1 | 设计规格升为 **已冻结** | OQ1–OQ6 关闭并写入正文 |
-| 2 | `DATA_DICTIONARY_PHASE3.md` | 全部新表字段、UK（含 `geo_raw_answers(run_id,question_id,platform)`、edges generation 唯一）、CHECK、write-once |
-| 3 | `OPENAPI_PHASE3.md` | 请求/响应/错误码（含槽位 409、fingerprint 返回原 job）；路径前缀 `/api/v1/sites/{site_id}` |
-| 4 | `AI_DIAGNOSIS_RULES_PHASE3.md` | R4/R5 每条 15 字段；默认阈值；limitations |
-| 5 | `BACKLINK_IMPORT_CONTRACT.md` | source 枚举；GSC 列映射；**指纹幂等 A**；失败/superseded/发布回滚；CSV 去重 |
-| 6 | `GEO_COLLECTION_CONTRACT.md` | 状态机；platforms；**唯一槽位计数**；解析重试不双计；指标公式 |
+| 2 | `DATA_DICTIONARY_PHASE3.md` | 新表含 `geo_run_slots`/`geo_parse_results`；UK；URL_norm NOT NULL；write-once |
+| 3 | `OPENAPI_PHASE3.md` | 含 invalid_slot 422、指纹返回原 job、force_reimport、finalize 409 |
+| 4 | `AI_DIAGNOSIS_RULES_PHASE3.md` | R4/R5；默认阈值；limitations |
+| 5 | `BACKLINK_IMPORT_CONTRACT.md` | **历史 published 指纹幂等**；指纹算法字段；force_reimport 审计；发布回滚 |
+| 6 | `GEO_COLLECTION_CONTRACT.md` | `geo_run_slots`；staging→snapshot 状态机；合法槽位；指标公式 |
 | 7 | Agent / Chat 增量契约 | 新 task_type；可问/不可问清单 |
 | 8 | `AUTHORITY_GEO_RELIABILITY_MATRIX.md` | ≥30 场景预期 |
 | 9 | 队列 / 保留运维增量 | 入队失败、租约、TTL、删站级联 |
@@ -342,7 +342,8 @@ OPEN_QUESTIONS_LEFT: ...
 | v0.3 | 2026-12-15 | 三轮 |
 | v0.4 | 2026-12-15 | 四轮 |
 | v0.5 | 2026-12-15 | 五轮：首次发布路径 / 部分唯一 / TTL 引用 |
-| v0.6 | 2026-12-15 | 六轮：槽位 UNIQUE；fingerprint A；证据生命周期；继续 DRAFT |
+| v0.6 | 2026-12-15 | 六轮：槽位 UNIQUE；fingerprint A；证据生命周期 |
+| v0.7 | 2026-12-16 | 七轮：历史指纹幂等；staging/snapshot；合法槽位；同锁；继续 DRAFT |
 
 ---
 

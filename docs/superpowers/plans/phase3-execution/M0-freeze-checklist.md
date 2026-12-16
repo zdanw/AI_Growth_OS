@@ -1,4 +1,4 @@
-# M0 Freeze Checklist（Authority & GEO · v0.6）
+# M0 Freeze Checklist（Authority & GEO · v0.7）
 
 ## 隔离
 
@@ -13,33 +13,35 @@
 | OQ6 τ | 建议 0.8 | ☐ |
 | OQ7–OQ8 | 未 | ☐ |
 
-勿将「方案已写明」误标为 Frozen。
+勿将「方案已写明」误标为 Frozen。  
+**规格正文勾选 ≠ 冻结包文件已交付**（字典 / OpenAPI / 契约 / 矩阵仍缺）。
 
-## 五轮已写入（复核）
+## 六轮已写入（复核）
 
-- [x] coverage 首次 INSERT+锁再发布  
-- [x] 部分唯一/scope 锁分配 generation  
+- [x] coverage 首次 INSERT+锁  
+- [x] 部分唯一/scope 锁  
 - [x] competitor_key / export_kind 禁 NULL  
-- [x] 旧代 TTL vs 证据引用 / evidence_expired 方向  
+- [x] 槽位 UNIQUE 方向 + 唯一计数  
 
-## 六轮已写入（复核 — 仍须落入冻结包）
+## 七轮已写入（复核 — 仍须落入冻结包）
 
-- [x] `geo_raw_answers` **UNIQUE(run_id, question_id, platform)**；唯一槽位计数  
-- [x] 重复提交 409 / 幂等；解析重试不双计  
-- [x] fingerprint 幂等 **选 A**（已发布同指纹 → 返回原 job）  
-- [x] edges 同代唯一键；CSV 去重；发布失败同事务回滚  
-- [x] 证据引用查询 / 清理锁竞争 / `evidence_expired` 持久化 / 保留元数据  
+- [x] 指纹幂等 = **历史任一 published** 同指纹返回原 job（不要求 current；不改 current）  
+- [x] `force_reimport` 显式 + 审计  
+- [x] `geo_parse_results` staging ≠ 不可变 `geo_run_result_snapshots`  
+- [x] `geo_run_slots` 合法槽位；expected_slots 创建时冻结  
+- [x] 诊断 / 清理 / 发布 **同锁 coverage**  
+- [x] edges URL_norm NOT NULL；指纹算法输入字段  
 
 ## 冻结包（缺则不可冻）
 
-字典 / OpenAPI / 规则 / 导入 / GEO / 矩阵 / 队列 / 保留 / fixtures  
+字典 / OpenAPI / 规则 / 导入 / GEO / 矩阵 / 队列 / 保留 / fixtures — **均未交付**
 
-**六轮建议：** 下一轮只做冻结前契约审查——把上表约束落到数据字典、事务步骤、并发/幂等测试用例与 OQ 签字，**勿扩功能范围**。
+下一轮建议：只把上述契约抄进冻结包与测试矩阵，**勿扩功能**。
 
 ## 签字
 
 | 轮次 | 结论 |
 | --- | --- |
-| 五轮 | 8.6/10；继续评审，**勿开工** |
-| 六轮 | Reddit 9.0 / GEO 8.7 / 总体 8.85；**APPROVE_WITH_CHANGES**；M0 **NOT FROZEN**；**IMPLEMENTATION NOT AUTHORIZED** |
+| 六轮 | 总体 ~8.85；勿开工 |
+| 七轮 | Reddit **9.0** / GEO **8.8**；**APPROVE_WITH_CHANGES**；M0 **NOT FROZEN**；**IMPLEMENTATION NOT AUTHORIZED** |
 | 产品/技术 OQ5 | ☐ |

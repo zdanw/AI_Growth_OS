@@ -1,9 +1,10 @@
 # Reddit Campaign 第三期修订开发文档（评审落地）
 
-> **Version:** v1.5（2026-12-15）——六轮：`publish_disposition` **强制**数据契约；Campaign claim 批量锁/提交边界；`force_purge_audit` 原子事务六步。仍为草案，§8 未齐勿开工。  
-> （v1.4：Campaign-centric claim；保留外部 ID；未结案 review 永不自动清。）  
+> **Version:** v1.6（2026-12-16）——七轮：disposition **完整迁移表**（含 confirm_done→active_external）；`allow_republish` 纳入 decision；force_purge **无 FK 审计快照**；claim **截断前公平排序** + lock_timeout 回滚语义。仍为草案，§8 未齐勿开工。  
+> （v1.5：disposition 强制；claim 批量边界；force_purge 六步事务。）  
 
-> **评审状态：** **8.7/10，不冻结** — §8 全勾选前禁止开工；`main` 仍无业务实现；提交性质仍为文档。  
+> **评审状态：** **9.0/10，APPROVE_WITH_CHANGES，不冻结** — §8 全勾选前禁止开工；`main` 仍无业务实现；提交性质仍为文档。  
+
 > **目标分支：** `AI_Growth_OS` **`main`**（Reddit Campaign / Celery 栈）  
 > **基准文档：** 仓库根目录 `重构最终方案.md` →「阶段 3：投递可靠性与审计」  
 > **存放说明：** 文件现位于 `SEO_Growth` 的 `docs/ai-growth-os-main/`，仅作跨分支交接；**实施须在 `main` 派生分支**（如 `fix/campaign-phase3-review-r1-r4`）。**禁止**把整个 `SEO_Growth` 合并进 `main`（产品栈不同）。  
@@ -32,13 +33,14 @@
 
 **根因：** `_retry_one_action` 将 `failed` 与 `needs_review` 同等对待 → `pending`，破坏外部副作用未知保护。
 
-### 1.1 决策枚举（冻结）
+### 1.1 决策枚举（冻结 — 七轮含 `allow_republish`）
 
 | `decision` | Action | 关联内容（post/comment） | 后续 |
 | --- | --- | --- | --- |
-| `confirm_done` | `status=done`；写外部 ID / 时间 | **同事务**同步内容表（见下） | 禁止再入队；对账不得改写终态 |
-| `confirm_not_happened` | → `pending`（清租约） | **语义=「本次执行无外部副作用」**；见 §1.1b（**禁止**静默清空历史外部 ID） | 是否可再发见矩阵 |
-| `still_unknown` | 保持 `needs_review` | **不改**内容发布态 | 仅追加 review 事件 |
+| `confirm_done` | `status=done`；写外部 ID / 时间 | **同事务**同步内容表 + **`publish_disposition=active_external`**（§1.1b） | 禁止再入队；对账不得改写终态 |
+| `confirm_not_happened` | → `pending`（清租约） | **语义=「本次执行无外部副作用」**；见 §1.1b（**禁止**静默清空历史外部 ID）→ 通常 `republish_blocked` | 是否可再发见矩阵 |
+| `still_unknown` | 保持 `needs_review` | **不改**内容发布态 / disposition | 仅追加 review 事件 |
+| `allow_republish` | **不改** Action 终态要求（通常 Action 已非 needs_review，或仍 pending） | 仅当当前 disposition=`republish_blocked` → **`republish_allowed`**；须 reason + evidence | 重发门禁；见 §1.1c |
 
 **内容字段对照（已核对 `main` 模型）：**
 
@@ -48,47 +50,63 @@
 | `RedditComment` | `reddit_comment_id`, `published_at`, `target_thing_id`, `target_post_url` | §1.7 |
 | upvote | 无内容「已发布」行 | confirm_done 靠 evidence |
 
-### 1.1b `confirm_not_happened`（五轮 P0 — 禁止毁证）+ `publish_disposition`（六轮 P0 — 强制契约）
+### 1.1b `publish_disposition`（六/七轮 P0 — 强制契约 + 完整迁移）
 
-**核心含义：** 确认**当前这次**执行没有产生（或不应计为）外部副作用。  
-**不是：** 抹掉历史上曾经记录过的平台对象；**不是：** 自动授权再次投递。
+**`publish_disposition` 为强制数据契约**（内容表 NOT NULL 列 + DB `CHECK`；禁止「约定字段」）：
 
-**禁止：** 直接 `NULL` 掉已有的 `reddit_post_id` / `reddit_comment_id` / `reddit_permalink` / `published_at`。
+| 枚举值 | 含义 | 允许再投递？ |
+| --- | --- | --- |
+| `active_external` | 平台对象仍视为存在 | **否** |
+| `republish_blocked` | 旧对象状态未核实完毕 | **否** |
+| `republish_allowed` | 无外部对象，或已核实允许重发 | **是**（仍须过拒稿/内容 status） |
 
-**必须：**
+#### 完整迁移表（七轮 P0 — 必须）
 
-1. 将清除前的外部标识完整写入本条 review 事件的 **`prior_publish_snapshot` JSONB**（至少含 id、permalink、published_at、content_status、`publish_disposition`）。  
-2. **`publish_disposition` 为强制数据契约**（内容表 NOT NULL 列 + DB `CHECK`；禁止「约定字段」或仅文档约定）：
+| 场景 | `publish_disposition` | 同事务还须 |
+| --- | --- | --- |
+| 新建内容、尚无外部对象 | `republish_allowed` | — |
+| **普通发布成功回调**（拿到真实 Reddit ID） | → **`active_external`** | 写外部 ID / permalink / `published_at`；内容 status→posted |
+| **`confirm_done`**（核实成功） | → **`active_external`** | Action→done；写/确认外部 ID；INSERT review；内容 status 同步 |
+| 执行结果未知 / `confirm_not_happened` 且曾有外部 ID | → **`republish_blocked`** | **保留**外部 ID；写 `prior_publish_snapshot`；**禁止** `NULL` 外部列 |
+| `confirm_not_happened` 且无外部 ID | → `republish_allowed` | Action→pending；snapshot 可 `{}` |
+| **`allow_republish`**（独立审核） | `republish_blocked` → **`republish_allowed`** | 见 §1.1c；外部 ID **仍保留只读** |
+| 仍存在已确认的平台对象（运营确认「帖还在」） | 保持 / → `active_external` | 不得误标 allowed |
+| `rejected` 内容 | **不因 disposition 放行** | 发布路径继续拦拒稿 |
 
-| 枚举值 | 含义 |
+**同事务原子性（七轮 P0）：** `confirm_done`、发布成功回调、`allow_republish`、`confirm_not_happened` 均须在**同一事务**内更新：内容 status、外部 ID（若适用）、`publish_disposition`、review/审计事件。禁止只改 Action 不改 disposition。
+
+**历史数据迁移（七轮）：** 不得一律「有外部 ID → blocked」。迁移脚本须区分：
+
+| 存量判定 | 迁移后 disposition |
 | --- | --- |
-| `active_external` | 平台对象仍视为存在；禁止再投递同一内容 |
-| `republish_blocked` | 旧对象状态未核实完毕；**禁止**重新投递 |
-| `republish_allowed` | 已完成独立核实；**允许**重新投递 |
+| 有外部 ID 且内容 status=`posted`、无未结案 needs_review | → **`active_external`**（视为已确认存在） |
+| 有外部 ID 且 Action 为 needs_review / reconciling，或证据不足 | → **`republish_blocked`** |
+| 无外部 ID | → `republish_allowed` |
 
-**迁移 / 默认规则：**
+**`confirm_not_happened` 禁止毁证：** 不得 `NULL` 已有 `reddit_post_id` / `reddit_comment_id` / `reddit_permalink` / `published_at`；清除前标识写入 **`prior_publish_snapshot` JSONB**。
 
-- 有历史非空外部 ID 的内容：默认 / `confirm_not_happened` 后 → **`republish_blocked`**（不得静默变 `republish_allowed`）。  
-- 仅 **独立审核动作**（新 review 事件，decision 另枚举或扩展为 `allow_republish`，须 reason + evidence）可将 `republish_blocked` → `republish_allowed`。  
-- 无外部 ID 的误标成功：可按矩阵回 `approved`/`draft`；`publish_disposition` 保持不适用语义时仍写入显式值（实现字典定：无历史 ID 可用 `republish_allowed` 表示「无外部对象可发」）。  
-- **`rejected` 内容：** Action 可回 `pending`，发布路径 **必须**继续拦拒稿；不得因 Action pending 或 disposition 绕过拒稿门禁。
+**全路径门禁：** 再发仅当 `publish_disposition=republish_allowed` **且** 内容 status 合法（非 `rejected`；通常为 `approved`/`draft` 等允许发态）。下列入口 **全部**检查（禁止只在 API）：单条发布、批量、重试、Worker/claim 后执行。未通过 → 400/409 + 不写 execution `request_started_at`。
 
-**全路径门禁（六轮 P0）：** 下列入口 **全部**必须读 `publish_disposition` 并拒绝非 `republish_allowed`（及非拒稿）的再发；**禁止只在 API 层检查**：
-
-- 单条发布 API、批量任务、重试入口、Worker / claim 后执行、任何「跳过 UI 直达执行」路径。  
-- 未通过 → 400/409（契约定码）+ 不写 execution `request_started_at`。
-
-3. 若曾存在非空外部 ID：内容 **不得**直接回到「可无脑再发」。  
-4. 无外部 ID 的误标成功：可按矩阵回到 `approved`/`draft`，仍写 snapshot（可为空对象）。
-
-| 内容当前态 | 允许的本地态变化 | 外部 ID 列 | `publish_disposition` |
+| 内容当前态 + `confirm_not_happened` | 本地态 | 外部 ID | disposition |
 | --- | --- | --- | --- |
-| `posted` 且有平台 ID | 本地可标记待再发核实 | **保留**；进 snapshot | → **`republish_blocked`** |
-| `posted` 无平台 ID | → `approved` | N/A | → `republish_allowed`（无外部对象） |
-| `failed` | → `approved`/`draft` | 若有残留 ID → 保留+snapshot | 有 ID → `republish_blocked` |
-| `approved` / 审核中 | 保持；Action→pending | 不改 | 不改 |
-| `rejected` | **保持 rejected** | 不改 | 不改；仍受拒稿门禁 |
+| `posted` 且有平台 ID | 待再发核实 | **保留**；进 snapshot | → **`republish_blocked`** |
+| `posted` 无平台 ID | → `approved` | N/A | → `republish_allowed` |
+| `failed` 有残留 ID | → `approved`/`draft` | 保留+snapshot | → `republish_blocked` |
+| `rejected` | **保持 rejected** | 不改 | 不改 |
 | 纯 upvote | 仅 Action→pending | N/A | N/A |
+
+### 1.1c `allow_republish`（七轮 P0 — 正式 decision）
+
+**纳入 DB `CHECK`：** `decision ∈ (confirm_done, confirm_not_happened, still_unknown, allow_republish)`。禁止「另约定扩展」。
+
+| 规则 | 契约 |
+| --- | --- |
+| 前置 | 当前内容 `publish_disposition` **必须**为 `republish_blocked`；否则 409 `invalid_disposition_transition` |
+| 权限 | 仅具备站点审核权限的用户（与 resolve-review 同级或更高） |
+| 必填 | `reason` 非空；`evidence_type` +（`evidence_reference` 或 `evidence_note`） |
+| 效果 | disposition → `republish_allowed`；**不**清空外部 ID；**不** UPDATE/DELETE 历史 review 行（仅 INSERT 新事件） |
+| 并发 | 对内容行 `FOR UPDATE`；若已非 `republish_blocked` → **409**（不幂等静默成功，避免误以为本次放行生效） |
+| 与 Action | 不要求 Action 处于 `needs_review`；可在 Action 已 pending/done 后单独放行内容再发 |
 
 ### 1.2 核实证据（冻结）
 
@@ -96,9 +114,9 @@
 | --- | --- |
 | `evidence_type` | `platform_id` / `operator_attestation` / `external_url` / `other` |
 | `evidence_reference` | 可空仅当 `operator_attestation` 且 note 非空 |
-| `evidence_note` | `confirm_done` **NOT NULL** |
+| `evidence_note` | `confirm_done` / `allow_republish`：**NOT NULL**（或与 reference 二选一，字典定死一种） |
 
-点赞：必须 `operator_attestation` + note。
+点赞：必须 `operator_attestation` + note。`allow_republish` 须可核查的旧对象处理说明。
 
 ### 1.3 `review_events` 完整字段表（四轮 P0 — 恢复并加约束）
 
@@ -111,11 +129,11 @@
 | `campaign_id` | INT FK→reddit_campaigns **ON DELETE RESTRICT** | 否 | INDEX |
 | `action_id` | INT FK→reddit_campaign_actions **ON DELETE RESTRICT** | 否 | INDEX |
 | `actor_user_id` | INT FK→users | 否 | |
-| `decision` | VARCHAR(32) | 否 | ∈ confirm_done / confirm_not_happened / still_unknown |
-| `reason` | TEXT | 否 | 非空 |
-| `evidence_type` | VARCHAR(32) | 是* | *confirm_done 时否 |
+| `decision` | VARCHAR(32) | 否 | ∈ confirm_done / confirm_not_happened / still_unknown / **allow_republish** |
+| `reason` | TEXT | 否 | 非空（含 allow_republish） |
+| `evidence_type` | VARCHAR(32) | 是* | *confirm_done **与 allow_republish** 时否 |
 | `evidence_reference` | VARCHAR(500) | 是 | 见上 |
-| `evidence_note` | TEXT | 是* | *confirm_done 时否 |
+| `evidence_note` | TEXT | 是* | *confirm_done **与 allow_republish** 时否（或 reference 二选一规则写入字典） |
 | `status_before` | VARCHAR(32) | 否 | Action 状态 |
 | `status_after` | VARCHAR(32) | 否 | |
 | `content_kind` | VARCHAR(16) | 是 | CHECK ∈ post/comment/none |
@@ -153,12 +171,27 @@ Archive **不得** CASCADE 清本表。
 | --- | --- | --- |
 | 1 | 校验调用者管理员身份与站点权限 | abort |
 | 2 | 校验必填清除 `reason`（非空 trim） | abort |
-| 3 | **先**写入 site 级审计事件（含 actor、campaign_id、reason、拟删 review 计数） | abort（此时尚未删业务行） |
+| 3 | **先**写入 **site 级**审计事件（见下「无 FK 快照」） | abort（此时尚未删业务行） |
 | 4 | 删除该 Campaign 下指定 / 全部 `review_events` | rollback（含步骤 3） |
 | 5 | 删除 Campaign（及级联允许的子行；锁序仍 Campaign→…） | rollback |
 | 6 | commit | — |
 
-**禁止：** 先删后补审计；审计成功但清除失败却对外 200；跨连接分步无事务。测试：中途注入失败 → 审计行与 review/campaign 均不残留半成品。
+**Site 级审计与 Campaign 引用（七轮 P0 — 禁止 FK 两难）：**
+
+site 审计表 **不得**对 `reddit_campaigns.id` 使用会阻断删除或连带删审计的 FK。
+
+| 列 | 规则 |
+| --- | --- |
+| `site_id` | FK→sites（可 RESTRICT） |
+| `actor_user_id` | FK→users（策略同 review） |
+| `event_type` | 如 `campaign_force_purge` |
+| `campaign_id_snapshot` | **普通不可变 INT/BIGINT，无 FK**；写入被删 Campaign 的 id |
+| `campaign_label_snapshot` | 可选：名称等只读快照 |
+| `reason` / `review_deleted_count` / `created_at` | 必填审计载荷 |
+
+可选替代：`campaign_id FK ON DELETE SET NULL` **且**同时存 `campaign_id_snapshot`（不可变）。**禁止** `ON DELETE RESTRICT`（删 Campaign 失败）与 `ON DELETE CASCADE`（审计被一并删）。
+
+**禁止：** 先删后补审计；审计成功但清除失败却对外 200；跨连接分步无事务。测试：中途失败 → 回滚；成功后 site 审计仍在且 `campaign_id_snapshot` 可查。
 
 ### 1.4 并发与事务
 
@@ -200,9 +233,11 @@ Archive **不得** CASCADE 清本表。
 | `test_concurrent_resolve_second_409` | 409 |
 | `test_batch_retry_skips_needs_review` | skip |
 | `test_publish_disposition_required_enum` | 非法/空 → 约束失败 |
+| `test_confirm_done_sets_active_external` | disposition=active_external |
 | `test_confirm_not_happened_defaults_republish_blocked` | 有外部 ID → blocked |
 | `test_worker_skips_republish_blocked` | Worker/重试不发 |
-| `test_only_allow_republish_review_sets_allowed` | 独立审核才放行 |
+| `test_allow_republish_requires_blocked_and_evidence` | 正式 decision；409 若非 blocked |
+| `test_migration_posted_with_id_is_active_external` | 存量迁移区分 |
 
 ---
 
@@ -346,7 +381,7 @@ R3-A 验收 **不依赖** R3-B；文档与 PR 不得声称「评论配置变更�
 | **Archive** | 永久停规划；保留历史；可仍有未结案 | **200** + `open_action_counts` |
 | **Hard Delete** | 仅未结案=0 且确认放弃保留期审计 | 未结案>0 → **409** |
 
-### 4.3 统一锁顺序 + Campaign-centric claim（五轮 P0）+ 批量边界（六轮 P1）
+### 4.3 统一锁顺序 + Campaign-centric claim（五轮 P0）+ 批量边界（六轮）+ 公平调度（七轮 P1）
 
 **全局顺序（禁止反转）：`Campaign → Action → Attempt`。**
 
@@ -354,16 +389,31 @@ R3-A 验收 **不依赖** R3-B；文档与 PR 不得声称「评论配置变更�
 
 **冻结：Campaign-centric claim（可编码）：**
 
-1. **不加锁**查询候选：`SELECT DISTINCT campaign_id`（及可选 action 过滤条件）— **不得** `FOR UPDATE` Action；候选集 **硬上限** `claim_max_campaigns`（建议默认 **16**，可配置，写入运维契约）。  
-2. 将 `campaign_id` **升序**排序（全 Worker 同一顺序，防死锁）。  
-3. 对每个 id：`SELECT campaign WHERE id=? FOR UPDATE`；**锁等待超时** `claim_campaign_lock_timeout`（建议 **2s**；超时 → 记 skip 原因 `campaign_lock_timeout`，**继续下一个** Campaign，不失败整批）。若 `archived_at` 非空或 `accepting_new_work=false` → 跳过并记 `campaign_not_accepting`。  
-4. 再 `SELECT actions ... WHERE campaign_id=? AND <due谓词> FOR UPDATE SKIP LOCKED`，本 Campaign 领取数受 `claim_max_actions_per_campaign` 约束；整批累计 Action ≤ `claim_max_actions`（建议默认 **64**）。  
-5. 写 Attempt（request_pending）+ 更新 Action 租约；执行前再检 `publish_disposition`（§1.1b）。  
-6. **提交边界：** 默认 **每 Campaign 一事务 commit**（释放该 Campaign 锁后再处理下一个），避免单事务长时间持有大量 Campaign 锁。若实现选择「多 Campaign 一批 commit」，则单批 Campaign 数仍 ≤ `claim_max_campaigns`，且文档/矩阵须单测证明锁持有时间可接受——**推荐默认 per-campaign commit**。
+1. **不加锁**查询候选 Campaign — **不得** `FOR UPDATE` Action。  
+2. **公平性（七轮）：排序与截断顺序固定为「先公平排序，再 LIMIT」**，禁止先随意截断再按 id 排序（否则小 id 长期饥饿）。推荐 SQL 意图：
 
-**失败隔离：** 单个 Campaign 领取/写入失败（超时、约束、瞬时错误）→ 回滚**该** Campaign 事务；**不影响**已成功 commit 的其他 Campaign；记 metric / `claim_skip_reason`。
+```text
+SELECT campaign_id
+FROM due_actions_view   -- 或等价 JOIN
+GROUP BY campaign_id
+ORDER BY
+  MIN(due_at) ASC,                          -- 最早到期优先
+  COALESCE(MAX(last_successful_claim_at), '-infinity') ASC,  -- 最久未领优先
+  campaign_id ASC                           -- 死锁：最终全 Worker 同序
+LIMIT :claim_max_campaigns   -- 默认 16
+```
 
-**长时间无法领取：** 连续 N 次（建议 5）因锁超时或 not_accepting 被跳过的 Campaign → 写可观测事件（日志+metric 标签 `campaign_id`/`reason`）；不自动改 Campaign 状态。
+可选：站点级轮转游标 `claim_cursor_campaign_id`（claim 成功后推进），与上式组合时仍须在 LIMIT 前排序。  
+3. 对排序后的每个 id：**开启独立事务**；`SET LOCAL lock_timeout = '2s'`（或等价）；`SELECT campaign WHERE id=? FOR UPDATE`。  
+4. **`lock_timeout` 语义（七轮）：** PG 超时会使**当前事务失败**。必须：`ROLLBACK`（或等价结束失败事务）→ 记 `campaign_lock_timeout` → **再 `BEGIN` 处理下一个 Campaign**。**禁止**在已失败事务中继续发 SQL。  
+5. 若 `archived_at` 非空或 `accepting_new_work=false` → 跳过并记 `campaign_not_accepting`（本事务可空 commit/rollback）。  
+6. 再 `SELECT actions ... WHERE campaign_id=? AND <due谓词> FOR UPDATE SKIP LOCKED`；本 Campaign ≤ `claim_max_actions_per_campaign`；整批累计 ≤ `claim_max_actions`（默认 **64**）。  
+7. 写 Attempt + 租约；执行前检 `publish_disposition` **与** 合法内容 status（§1.1b）。  
+8. **每 Campaign 一事务 commit**（推荐默认）；再处理下一个。
+
+**失败隔离：** 单 Campaign 失败只回滚该事务；不影响已 commit 的其他 Campaign。
+
+**长时间饥饿：** 连续 N 次被跳过 → metric；另加测试 `test_claim_fairness_no_starvation`（大 id Campaign 在持续 due 下终被领到）。
 
 | 其他路径 | 协议 |
 | --- | --- |
@@ -371,10 +421,7 @@ R3-A 验收 **不依赖** R3-B；文档与 PR 不得声称「评论配置变更�
 | `_claim_generate` / `_claim_execute` | 先锁所属 Campaign → 再条件 UPDATE Action |
 | Archive / Hard delete | 先锁 Campaign；Hard delete / force_purge 见 §1.3b |
 
-**PG 并发套件（六轮必含）：**
-
-- 两 Worker 查到**相同** Campaign 集合、锁顺序相同；一方已持部分 Campaign 锁时另一方超时跳过 / 不双领同一 Action。  
-- claim × claim；claim × archive；证明无「先锁 Action 再锁 Campaign」。
+**PG 并发套件：** 双 Worker 同序；部分持锁 + timeout 回滚再开事务；claim×archive；无先锁 Action；公平性/饥饿。
 
 ### 4.4 `request_started_at` 判定对象（四轮 P0）
 
@@ -405,7 +452,7 @@ def is_execution_unsent(action):
 
 ### 4.6 测试
 
-含：`test_lock_order_claim_locks_campaign_first` · `test_claim_batch_limits_and_per_campaign_commit` · `test_claim_lock_timeout_skips_other_campaigns` · `test_dual_worker_same_campaign_set` · `test_publish_disposition_blocks_worker_and_retry` · `test_force_purge_audit_atomic_rollback` · `test_cancel_unsent_ignores_generation_only_requests` · `test_late_generation_after_archive_no_execute` · PG 并发套件
+含：`test_lock_order_claim_locks_campaign_first` · `test_claim_batch_limits_and_per_campaign_commit` · `test_claim_lock_timeout_rolls_back_then_next` · `test_claim_fairness_no_starvation` · `test_dual_worker_same_campaign_set` · `test_confirm_done_sets_active_external` · `test_publish_success_sets_active_external` · `test_allow_republish_decision_enum` · `test_publish_disposition_blocks_worker_and_retry` · `test_force_purge_audit_keeps_site_audit_snapshot` · `test_cancel_unsent_ignores_generation_only_requests` · `test_late_generation_after_archive_no_execute` · PG 并发套件
 
 ---
 
@@ -428,43 +475,42 @@ def is_execution_unsent(action):
 
 **项目隔离：** 本文件 = 项目 A（Reddit Reliability）。Authority & GEO = 项目 B，另任务。
 
-## 8. 可冻结检查（六轮 — 开工前）
+## 8. 可冻结检查（七轮 — 开工前）
 
 - [ ] R1：字段表 + CHECK/append-only/prior_publish_snapshot  
-- [ ] R1：§1.1b **不清除**外部 ID  
-- [ ] R1：§1.1b **`publish_disposition` 强制枚举 + 全路径门禁**（API/批量/重试/Worker）  
+- [ ] R1：§1.1b **disposition 完整迁移**（含 confirm_done / 发布成功 → `active_external`）  
+- [ ] R1：§1.1c **`allow_republish` 在 decision CHECK 内**  
 - [ ] R1：§1.3b **未结案永不自动清 review**  
-- [ ] R1：§1.3b **`force_purge_audit` 六步原子事务**  
+- [ ] R1：§1.3b **force_purge：`campaign_id_snapshot` 无阻断/级联 FK**  
 - [ ] R2 / R3  
-- [ ] R4：Campaign-centric claim + **批量上限 / 锁超时 / per-campaign commit / 失败隔离**  
+- [ ] R4：claim **LIMIT 前公平排序** + lock_timeout **先 ROLLBACK 再下一事务**  
 - [ ] R4：request_started_at = execution only  
-- [ ] PG 并发矩阵（含双 Worker 同 Campaign 集、部分持锁）  
+- [ ] PG 并发矩阵（含公平性/饥饿）  
 - [ ] 分支基于 **main**  
 
-**未全勾选 → 禁止大规模自动开发。v1.5 仍非冻结版。**
+**未全勾选 → 禁止大规模自动开发。v1.6 仍非冻结版。**
 
 ## 9. 验收表（PR）
 
 | ID | 项 |
 | --- | --- |
-| R1 | 字段表/disposition 契约/清理事务/证据/矩阵/permalink |
+| R1 | disposition 迁移/allow_republish/force_purge 快照审计/证据/permalink |
 | R2 | 统计口径+时间窗 |
 | R3 | 评论不被误杀 |
-| R4 | 锁序+claim 边界+cancel unsent+PG 并发 |
+| R4 | 锁序+公平 claim+cancel unsent+PG 并发 |
 | T | 全绿 |
 
 ## 10. 评审映射
 
 | 轮次 | 要点 | 本节 |
 | --- | --- | --- |
-| 五轮 | claim 先锁 Action | §4.3 Campaign-centric |
-| 五轮 | 清外部 ID 毁证 | §1.1b |
-| 五轮 | 未结案 review 被清 | §1.3b |
-| 六轮 | disposition 仅建议字段 | §1.1b 强制契约 |
-| 六轮 | claim 批量无上限 | §4.3 边界 |
-| 六轮 | force_purge 无原子保证 | §1.3b C |
-| 六轮 | 8.85/10 勿冻 | §8 |
+| 六轮 | disposition 强制 | §1.1b |
+| 七轮 | confirm_done 未改 disposition | §1.1b 迁移表 |
+| 七轮 | allow_republish 未进 CHECK | §1.1 / §1.1c |
+| 七轮 | force_purge FK 两难 | §1.3b C 快照 |
+| 七轮 | claim 截断后排序不公 | §4.3 公平 |
+| 七轮 | 9.0/10 勿冻 | §8 |
 
 ## 11. 任务卡（§8 全勾后）
 
-> **main** 按 **v1.5**：`publish_disposition` 强制；Campaign-centric claim + 批量边界；confirm_not_happened 保留外部 ID；force_purge 原子；未结案 review 不自动清。TDD+PG。与 GEO 分任务。
+> **main** 按 **v1.6**：disposition 完整迁移；`allow_republish`；claim 公平+timeout 回滚；force_purge 无 FK 快照；未结案 review 不自动清。TDD+PG。与 GEO 分任务。
