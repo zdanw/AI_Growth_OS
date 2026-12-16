@@ -1,6 +1,6 @@
 # AUTHORITY_GEO_RELIABILITY_MATRIX（编制稿 · r6）
 
-**状态：** PRE-REVIEW DRAFT — 非 FROZEN  
+**状态：** **M0 FROZEN**（场景定义；自动化属 M1）  
 **场景定义合计：** **52**（B19 + G20 + A6 + C7；按下表 ID 实数）  
 **资产说明：** 静态样例写路径；其余 TC + `GEN:*`（M1 落地）。**定义 ≠ 已执行通过。**
 

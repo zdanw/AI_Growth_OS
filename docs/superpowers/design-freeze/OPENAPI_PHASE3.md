@@ -1,6 +1,6 @@
 # OPENAPI_PHASE3（编制稿 · PRE-REVIEW · r7）
 
-**状态：** PRE-REVIEW DRAFT — 非 FROZEN  
+**状态：** **M0 FROZEN**  
 **前缀：** `/api/v1/sites/{site_id}` · **Auth：** JWT
 
 ---

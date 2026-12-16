@@ -1,16 +1,18 @@
 # Phase 3 Execution Ledger
 
-**阶段：** M0 — **READY_FOR_FORMAL_PENDING_OQ_SIGN_OFF**  
-**技术预审基线：** `7ccdf7a`（v0.4.1+r7）  
-**正式冻结：** **NOT FROZEN** · M1–M3 **未授权**
+**阶段：** **M0 FROZEN**  
+**OQ：** OQ-FINAL-1 **SIGNED**（2026-12-16 · shenxinghe）  
+**Formal：** **PASS** — `reviews/2026-12-16-phase3-m0-formal-freeze.md`  
+**冻结基线 SHA：** （本提交推送后的 `SEO_Growth` HEAD；见下方 commit）
 
 | 项 | 状态 |
 | --- | --- |
-| Pre-review r1–r7 P0/P1 | 技术契约已收敛 |
-| Formal 入口材料 | `reviews/2026-12-16-phase3-m0-formal-entry.md` |
-| OQ-FINAL-1 签字 | **阻塞**（产品/技术栏空） |
-| Formal Design Freeze Review | **待 OQ 签字后启动** |
-| M0 FROZEN | 未 |
-| M1–M3 | 未授权 |
+| Pre-review r1–r7 | 完成 |
+| OQ 签字 | **SIGNED** |
+| Formal Design Freeze Review | **PASS** |
+| **M0 FROZEN** | **是** |
+| M1 Backlinks 实现授权 | **未授权**（待显式批准） |
+| M2 GEO 实现授权 | **未授权** |
+| M3 Agent 多态迁移 | **未授权** |
 
-**下一步（人工）：** 签署 `OQ_DECISIONS.md` → 召开/书面 Formal Review → 通过后写 FROZEN SHA。
+**下一步：** 产品/技术显式批准后启动 **M1**（外链导入/观测/R4），再 M2。

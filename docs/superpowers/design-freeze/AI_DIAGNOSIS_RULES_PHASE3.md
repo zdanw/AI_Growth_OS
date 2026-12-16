@@ -1,6 +1,6 @@
 # AI_DIAGNOSIS_RULES_PHASE3（编制稿 · 15 字段完整版）
 
-**状态：** PRE-REVIEW DRAFT — 非 FROZEN；阈值对齐 **OQ-FINAL-1**  
+**状态：** **M0 FROZEN**；阈值对齐 **OQ-FINAL-1 SIGNED**  
 **性质：** 二期 `AI_DIAGNOSIS_RULES.md` append-only  
 **15 字段：** rule_id · causal_layer · required_sources · input_fields · query_semantics · time_window · threshold · threshold_config · minimum_sample · data_quality_gate · severity · evidence_schema · finding_identity · suggestion_template · limitations  
 

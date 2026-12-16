@@ -27,10 +27,10 @@
 
 | 文档 | 状态 |
 | --- | --- |
-| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.4.1+r7** — Formal 待 OQ；**NOT FROZEN** |
-| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | Formal 入口已备；**OQ 阻塞** |
+| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **M0 FROZEN**（v0.4.1+r7） |
+| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | Formal PASS；M1/M2 待单独授权 |
 | [M0 门禁](reviews/2026-12-16-phase3-m0-authoring-gate.md) | 可编制，不可正式冻结 |
 | [冻结包 PHASE3](design-freeze/) | `*_PHASE3*` / contracts — **PRE-REVIEW DRAFT** |
 | [phase3-execution/](plans/phase3-execution/) | LEDGER · Checklist · OQ 草案 |
 
-当前阶段：**READY_FOR_FORMAL_PENDING_OQ_SIGN_OFF** — 见 [`formal-entry`](reviews/2026-12-16-phase3-m0-formal-entry.md)。请产品/技术签署 [`OQ_DECISIONS.md`](plans/phase3-execution/OQ_DECISIONS.md)。不授权 M1/M2。
+当前阶段：**M0 FROZEN** — Formal PASS（[`formal-freeze`](reviews/2026-12-16-phase3-m0-formal-freeze.md)）。M1/M2/M3 **须 LEDGER 显式授权**后开工。

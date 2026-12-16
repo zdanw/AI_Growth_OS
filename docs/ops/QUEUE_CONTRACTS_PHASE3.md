@@ -1,7 +1,7 @@
 # QUEUE_CONTRACTS_PHASE3（编制稿 · PRE-REVIEW · r7）
 
-**状态：** PRE-REVIEW DRAFT  
-**对齐：** D30；两 Job 表均有 `max_attempts NOT NULL DEFAULT 3`。
+**状态：** **M0 FROZEN**  
+**对齐：** D30/D34；两 Job 表均有 `max_attempts NOT NULL DEFAULT 3`。
 
 ## 队列
 

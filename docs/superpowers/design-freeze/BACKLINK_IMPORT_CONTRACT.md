@@ -1,7 +1,7 @@
 # BACKLINK_IMPORT_CONTRACT（编制稿 · PRE-REVIEW · r5）
 
-**状态：** PRE-REVIEW DRAFT — 非 FROZEN  
-**对齐：** OQ-FINAL-1 · linking_sites · **r6** D31 freshness / D28 PSL 钉扎
+**状态：** **M0 FROZEN**  
+**对齐：** OQ-FINAL-1 SIGNED · linking_sites · D31/D36 freshness · D28 PSL
 
 ## 1. provider / export_kind / mode
 

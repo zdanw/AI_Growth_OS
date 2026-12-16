@@ -1,16 +1,15 @@
 # OQ 终值决议（可签字关闭）
 
-**状态：** **READY_FOR_SIGN_OFF**（终值已冻结；**当前唯一 Formal 阻塞项**）  
+**状态：** **SIGNED**  
 **Formal 入口：** `docs/superpowers/reviews/2026-12-16-phase3-m0-formal-entry.md`  
-**说明：** 产品/技术在下方签字后，Checklist 勾选 OQ 关闭，方可召开 Formal Design Freeze Review。  
 **替代：** `OQ_DECISIONS_DRAFT.md`（废止）  
 **对齐：** 设计 v0.4.1+r7（D17–D36） · ruleset `phase3-r6-geo-v1` · 冻结包契约
 
-> 签字前允许勘误笔误；签字后变更须新 OQ 修订号，禁止静默改阈值。
+> 签字后变更须新 OQ 修订号，禁止静默改阈值。
 
 ---
 
-## OQ1 — GSC 列映射与样例 【终值 · r4 修订】
+## OQ1 — GSC 列映射与样例 【已关闭 · r4 修订】
 
 | 项 | 决议 |
 | --- | --- |
@@ -23,11 +22,11 @@
 | 编码 | UTF-8 或 UTF-8-BOM |
 | import 默认 | `source_provider=gsc`，`import_mode=full_snapshot`，`is_sampled=true` |
 
-**关闭条件：** 上表 + 两样例 + Import Contract 与 R4 required_sources 一致（r4）。
+**关闭条件：** 上表 + 两样例 + Import Contract 与 R4 required_sources 一致（r4）。**已满足。**
 
 ---
 
-## OQ2 — GEO platforms 【终值】
+## OQ2 — GEO platforms 【已关闭】
 
 | 项 | 决议 |
 | --- | --- |
@@ -36,17 +35,17 @@
 | 非默认平台 | 可加入某次 run，但不进站点默认 bank；不算入「默认 E」模板 |
 | 显示名 | ChatGPT / Gemini / Perplexity / Other |
 
-**关闭条件：** GEO Contract §Platforms 与本文一致。
+**关闭条件：** GEO Contract §Platforms 与本文一致。**已满足。**
 
 ---
 
 ## OQ3 — Agent 路径 【已关闭】
 
-独立 `geo_findings` + `source_kind` 多态；迁移 D18。无需再签。
+独立 `geo_findings` + `source_kind` 多态；迁移 D18。
 
 ---
 
-## OQ4 — 竞品 CSV 【终值】
+## OQ4 — 竞品 CSV 【已关闭】
 
 | 项 | 决议 |
 | --- | --- |
@@ -56,11 +55,11 @@
 | 样例 | `docs/qa/fixtures/backlinks/competitor_links.sample.csv` |
 | provider | `competitor_csv`；不得产生 `observed_zero` |
 
-**关闭条件：** Import Contract §竞品 + 样例一致。
+**关闭条件：** Import Contract §竞品 + 样例一致。**已满足。**
 
 ---
 
-## OQ5 — R4 阈值与 P25 【终值】
+## OQ5 — R4 阈值与 P25 【已关闭】
 
 | 参数 | 终值 | threshold_config 键 |
 | --- | --- | --- |
@@ -72,11 +71,11 @@
 | τ_edge（incremental 新鲜） | **90** 站点日历日 | `…tau_edge_days` |
 | GSC observed_zero | **禁止**（OQ7） | — |
 
-**关闭条件：** `AI_DIAGNOSIS_RULES_PHASE3` R4 两规则 15 字段含上表。
+**关闭条件：** `AI_DIAGNOSIS_RULES_PHASE3` R4 两规则 15 字段含上表。**已满足。**
 
 ---
 
-## OQ6 — GEO 指标阈值 【终值】
+## OQ6 — GEO 指标阈值 【已关闭】
 
 | 参数 | 终值 | 适用范围 |
 | --- | --- | --- |
@@ -87,7 +86,7 @@
 | min_n (minimum_sample) | **10** | Mention / Competitor 分母 N |
 | min_cite | **5** | Visibility 用 Nc；Conversion 用 Mc |
 
-**关闭条件：** GEO Contract §指标 + 规则 GEO-* 15 字段一致。
+**关闭条件：** GEO Contract §指标 + 规则 GEO-* 15 字段一致。**已满足。**
 
 ---
 
@@ -103,8 +102,6 @@ GSC MVP 永不产出 `observed_zero`。
 
 | 角色 | 姓名 | 日期 | 签名 |
 | --- | --- | --- | --- |
-| 产品负责人 | | | |
-| 技术负责人 | | | |
-| 文档修订号 | **OQ-FINAL-1** | 2026-12-16 | |
-
-**签字后 commit：** 将本文件状态改为 `SIGNED`，并在 LEDGER 记录 SHA。
+| 产品负责人 | shenxinghe | 2026-12-16 | shenxinghe |
+| 技术负责人 | shenxinghe | 2026-12-16 | shenxinghe |
+| 文档修订号 | **OQ-FINAL-1** | 2026-12-16 | shenxinghe |

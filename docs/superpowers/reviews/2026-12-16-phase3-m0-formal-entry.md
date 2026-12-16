@@ -1,9 +1,8 @@
 # M0 Formal Design Freeze Review — 入口材料
 
-**状态：** **READY_FOR_FORMAL_PENDING_OQ_SIGN_OFF**  
-**技术预审基线：** `7ccdf7a`（v0.4.1+r7）  
-**结论（本文件）：** 技术契约已收敛至可开 Formal；**阻塞项仅为 OQ 产品/技术签字**。  
-**禁止：** 在 OQ 未签 + Formal 未通过前宣布 M0 FROZEN，或启动 M1/M2 业务代码。
+**状态：** **SUPERSEDED by Formal PASS** — 见 `2026-12-16-phase3-m0-formal-freeze.md`  
+**历史：** 入口时阻塞为 OQ 签字；OQ 已 SIGNED，Formal 已 PASS，M0 已 FROZEN。  
+**实现：** M1/M2 仍须单独授权。
 
 ---
 

@@ -1,30 +1,24 @@
-# M0 Freeze Checklist（Formal 入口）
+# M0 Freeze Checklist
 
 ## 门禁
 
 - [x] Authoring & Pre-review（至 r7）  
-- [x] Formal **入口材料**已写（待 OQ）  
-- [ ] OQ-FINAL-1 产品+技术签字  
-- [ ] Formal Design Freeze Review **PASS**  
-- [ ] M0 FROZEN（LEDGER + SHA）  
+- [x] Formal 入口材料  
+- [x] OQ-FINAL-1 产品+技术签字（shenxinghe · 2026-12-16）  
+- [x] Formal Design Freeze Review **PASS**  
+- [x] **M0 FROZEN**  
 
-## 技术预审（r7）
+## OQ 关闭
 
-- [x] D25–D36 契约落盘  
-- [x] ruleset `phase3-r6-geo-v1`  
-- [x] Matrix 52 + goldens  
-- [x] Queue/Retention/OpenAPI 闭环  
+- [x] OQ1 · [x] OQ2 · [x] OQ3 · [x] OQ4 · [x] OQ5 · [x] OQ6 · [x] OQ7  
 
-## OQ 签字关闭
+## 实现授权（独立于 FROZEN）
 
-- [ ] OQ1  
-- [ ] OQ2  
-- [x] OQ3  
-- [ ] OQ4  
-- [ ] OQ5  
-- [ ] OQ6  
-- [x] OQ7  
+- [ ] M1 Backlinks  
+- [ ] M2 GEO  
+- [ ] M3 Agent 迁移  
 
-| 角色 | 结论 |
+| Formal | **FROZEN** |
 | --- | --- |
-| Formal | NOT FROZEN（阻塞：OQ 未签） |
+| 签名 | shenxinghe |
+| 日期 | 2026-12-16 |

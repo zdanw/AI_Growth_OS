@@ -1,8 +1,8 @@
 # DATA_DICTIONARY_PHASE3（三期增量 · 编制稿）
 
-**状态：** **PRE-REVIEW DRAFT** — 非 FROZEN（**r7** 补丁）  
+**状态：** **M0 FROZEN**（r7 · Formal PASS 2026-12-16）  
 **性质：** 一/二期字典 **零修改**；append-only。  
-**对齐：** 设计 v0.4.1+r7（D17–D36）。
+**对齐：** 设计 v0.4.1+r7（D17–D36）· ruleset `phase3-r6-geo-v1`。
 
 **通用：** uuid PK；timestamptz；site_id FK CASCADE。
 
