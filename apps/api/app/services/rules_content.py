@@ -1,10 +1,9 @@
-"""R3 — content thinness, inbound links, rankable drop (+ layer-6 placeholder).
+"""R3 — content thinness, inbound links, rankable drop.
 
 CONTENT gates on ``availability.content_metrics`` (T2 parked unavailable →
 blocked, never false-positive). LINK uses pinned ``relations.inbound`` only.
 DROP uses prev vs current LPV rankable sets; LPV partial rows are excluded.
-Layer 6 ``R4-LINK-EXT`` emits an explicit ``not_implemented`` placeholder —
-never treat an empty layer-6 section as all-clear.
+Layer 6 R4 NEED/GAP live in ``rules_backlinks`` (Phase3; EXT placeholder removed).
 """
 
 from __future__ import annotations
@@ -21,9 +20,6 @@ DEFAULT_MIN_H2 = 2
 DEFAULT_MEDIAN_COEFFICIENT = 0.5
 DEFAULT_MIN_FLOOR = 2
 MIN_GROUP_SAMPLE = 8
-
-PLACEHOLDER_EXT_DETAIL = "外链诊断将在后续阶段提供（not_implemented）。"
-
 
 def _threshold(ctx: RuleContext, rule_id: str, key: str, default: Any) -> Any:
     cfg = ctx.rule_config(rule_id)
@@ -610,78 +606,21 @@ class RankableDropRule(DiagnosisRule):
         return out
 
 
-class ExternalLinkPlaceholderRule(DiagnosisRule):
-    """Causal layer 6 placeholder — not implemented in phase 2."""
-
-    spec = RuleSpec(
-        rule_id="R4-LINK-EXT",
-        causal_layer=6,
-        required_sources=(),
-        input_fields=(),
-        query_semantics="Phase-2 does not implement external-link diagnosis.",
-        time_window="n/a",
-        threshold={},
-        threshold_config=("enabled",),
-        minimum_sample=1,
-        data_quality_gate=None,
-        severity="low",
-        evidence_schema={"placeholder": "not_implemented"},
-        finding_identity="site + R4-LINK-EXT + placeholder",
-        suggestion_template=PLACEHOLDER_EXT_DETAIL,
-        limitations=(
-            "二期不实现外链诊断；报告仅显示 not_implemented 占位，"
-            "禁止把空结果当作外链正常。"
-        ),
-    )
-
-    def candidate_count(self, ctx: RuleContext) -> int:
-        return self.spec.minimum_sample
-
-    def evaluate(self, ctx: RuleContext) -> Sequence[FindingSpec]:
-        identity = compute_finding_identity_hash(
-            site_id=ctx.run.site_id,
-            rule_id=self.spec.rule_id,
-            subject="external_links",
-            scope="placeholder",
-        )
-        return [
-            FindingSpec(
-                finding_identity_hash=identity,
-                rule_id=self.spec.rule_id,
-                causal_layer=self.spec.causal_layer,
-                severity="low",
-                title="外链诊断 not_implemented",
-                detail=PLACEHOLDER_EXT_DETAIL,
-                evidence={
-                    "refs": [],
-                    "placeholder": "not_implemented",
-                    "reason": "not_implemented",
-                },
-                # 字典 §4 status 只允许 6 个值；占位以 blocked 落库，blocked_reason
-                # 标记 not_implemented（报告仍显示占位语义）。
-                status="blocked",
-                blocked_reason="not_implemented",
-            )
-        ]
-
-
 def r3_rules() -> list[DiagnosisRule]:
     return [
         ThinContentRiskRule(),
         LowInboundLinksRule(),
         RankableDropRule(),
-        ExternalLinkPlaceholderRule(),
     ]
 
 
 def register_r3_rules(registry: MutableMapping[str, DiagnosisRule]) -> None:
-    """Register R3 (+ layer-6 placeholder) rules onto an engine/registry mapping."""
+    """Register R3 rules onto an engine/registry mapping."""
     for rule in r3_rules():
         registry[rule.spec.rule_id] = rule
 
 
 __all__ = [
-    "ExternalLinkPlaceholderRule",
     "LowInboundLinksRule",
     "RankableDropRule",
     "ThinContentRiskRule",

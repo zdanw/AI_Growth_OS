@@ -412,6 +412,7 @@ ORCHESTRATION_ACTIONS = (
 
 def _rule_registry() -> dict[str, Any]:
     """rule_id → DiagnosisRule（读 suggestion_template / limitations，零 LLM）。"""
+    from app.services.rules_backlinks import register_r4_rules
     from app.services.rules_content import register_r3_rules
     from app.services.rules_keywords import register_r2_rules
     from app.services.rules_tech import register_r1_rules
@@ -420,6 +421,7 @@ def _rule_registry() -> dict[str, Any]:
     register_r1_rules(registry)
     register_r2_rules(registry)
     register_r3_rules(registry)
+    register_r4_rules(registry)
     return registry
 
 

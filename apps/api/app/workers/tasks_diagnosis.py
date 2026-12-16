@@ -732,6 +732,7 @@ def _build_rule_engine(db: Session, run: DiagnosisRun) -> RuleEngine:
     """
     from app.models import DiagnosisRuleConfigVersion
     from app.services.diagnosis_engine import DiagnosisEngine
+    from app.services.rules_backlinks import register_r4_rules
     from app.services.rules_content import register_r3_rules
     from app.services.rules_keywords import register_r2_rules
     from app.services.rules_tech import register_r1_rules
@@ -740,6 +741,7 @@ def _build_rule_engine(db: Session, run: DiagnosisRun) -> RuleEngine:
     register_r1_rules(registry)
     register_r2_rules(registry)
     register_r3_rules(registry)
+    register_r4_rules(registry)
 
     cfg = db.get(DiagnosisRuleConfigVersion, run.config_version_id)
     config_json = dict(cfg.config_json or {}) if cfg is not None else {}

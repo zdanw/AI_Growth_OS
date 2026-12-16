@@ -34,6 +34,7 @@ from app.models import (
     SourceDateCoverage,
     UrlRelationVersion,
 )
+from app.services.backlink_import import load_backlink_snapshot_block
 from app.services.coverage import (
     DATASET_GA4_LANDING_EVENT,
     DATASET_GSC_PAGE,
@@ -999,6 +1000,7 @@ def build_evidence_snapshot(
     )
     brand_block = _load_brand(db, site_id=site_id)
     money_pages = _load_money_pages(db, site_id=site_id)
+    backlinks_block = load_backlink_snapshot_block(db, site_id=site_id)
 
     gsc_avail = _gsc_multi_availability(
         {
@@ -1045,6 +1047,12 @@ def build_evidence_snapshot(
             "reason": relations_block.get("reason"),
         },
         "content_metrics": content_metrics_avail,
+        "backlinks": {
+            "available": bool(backlinks_block.get("current_heads")),
+            "reason": None
+            if backlinks_block.get("current_heads")
+            else "backlinks_missing",
+        },
     }
 
     limitations: list[str] = [_CONTENT_METRICS_LIMITATION]
@@ -1068,6 +1076,7 @@ def build_evidence_snapshot(
         "inbound": fingerprint_payload(relations_block.get("inbound")),
         "brand": fingerprint_payload(brand_block),
         "money_pages": fingerprint_payload(money_pages),
+        "backlinks": fingerprint_payload(backlinks_block),
         "coverage_primary": fingerprint_payload(
             {
                 "gsc_page": gsc_page_cov,
@@ -1179,6 +1188,7 @@ def build_evidence_snapshot(
         "relations": relations_block,
         "brand": brand_block,
         "money_pages": money_pages,
+        "backlinks": backlinks_block,
         "coverage": {
             "gsc_page": gsc_page_cov,
             "gsc_query": gsc_query_cov,

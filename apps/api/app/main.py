@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes_auth import router as auth_router
 from app.api.routes_agent import router as agent_router
+from app.api.routes_backlinks import router as backlinks_router
 from app.api.routes_business import router as business_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_crawl import router as crawl_router
@@ -200,6 +201,7 @@ app.include_router(business_router, prefix="/api/v1")
 app.include_router(sync_router, prefix="/api/v1")
 app.include_router(crawl_router, prefix="/api/v1")
 app.include_router(values_router, prefix="/api/v1")
+app.include_router(backlinks_router, prefix="/api/v1")
 app.include_router(diagnosis_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")

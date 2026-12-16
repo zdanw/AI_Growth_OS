@@ -46,6 +46,14 @@ from app.models.diagnosis import (
 )
 from app.models.chat import ChatMessage, ChatSession
 from app.models.agent_ops import AgentTask
+from app.models.backlinks import (
+    BacklinkCompetitorSet,
+    BacklinkCoverage,
+    BacklinkEdge,
+    BacklinkImportJob,
+    BacklinkImportScope,
+    BacklinkPageObservation,
+)
 
 __all__ = [
     "Base",
@@ -92,4 +100,10 @@ __all__ = [
     "ChatSession",
     "ChatMessage",
     "AgentTask",
+    "BacklinkImportScope",
+    "BacklinkImportJob",
+    "BacklinkEdge",
+    "BacklinkPageObservation",
+    "BacklinkCoverage",
+    "BacklinkCompetitorSet",
 ]

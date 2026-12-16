@@ -15,9 +15,8 @@ from app.services.diagnosis_engine import (
 RULE_CONTENT = "R3-CONTENT-001"
 RULE_LINK = "R3-LINK-001"
 RULE_DROP = "R3-DROP-001"
-RULE_EXT = "R4-LINK-EXT"
 
-RULESET_VERSION = "ruleset-1.0.0"
+RULESET_VERSION = "phase3-r6-geo-v1"
 GROUP_SIZE = 8
 
 
@@ -544,34 +543,17 @@ def test_r3_drop_same_identity_rules_version_still_evaluates():
     assert len(_open_for(RULE_DROP, findings)) == 1
 
 
-# --- Layer 6 placeholder ---
+# --- Layer 6 moved to rules_backlinks (EXT removed) ---
 
 
-def test_r4_link_ext_not_implemented_placeholder():
-    site_id = uuid.uuid4()
-    snap = _base_snapshot(site_id=site_id, content_metrics_available=False)
-    findings = _findings_for(RULE_EXT, _engine().evaluate(run=_run(site_id), snapshot=snap))
-    assert len(findings) == 1
-    f = findings[0]
-    assert f.causal_layer == 6
-    assert f.status == "not_implemented" or (
-        f.status == "blocked" and f.blocked_reason == "not_implemented"
-    )
-    assert "not_implemented" in (f.detail or "").lower() or "not_implemented" in (
-        f.title or ""
-    ).lower()
-    # Must not affirmatively claim all-clear (negation / placeholder only).
-    assert "暂无外链问题" not in (f.detail or "")
-    assert "外链正常" not in (f.detail or "")
-    assert f.status != "open"
-
-
-def test_r3_rules_registered():
+def test_r3_rules_registered_without_ext_placeholder():
     from app.services.rules_content import r3_rules, register_r3_rules
 
     rules = r3_rules()
     ids = {r.spec.rule_id for r in rules}
-    assert {RULE_CONTENT, RULE_LINK, RULE_DROP, RULE_EXT} <= ids
+    assert {RULE_CONTENT, RULE_LINK, RULE_DROP} <= ids
+    assert "R4-LINK-EXT" not in ids
     registry: dict[str, Any] = {}
     register_r3_rules(registry)
-    assert {RULE_CONTENT, RULE_LINK, RULE_DROP, RULE_EXT} <= set(registry)
+    assert {RULE_CONTENT, RULE_LINK, RULE_DROP} <= set(registry)
+    assert "R4-LINK-EXT" not in registry

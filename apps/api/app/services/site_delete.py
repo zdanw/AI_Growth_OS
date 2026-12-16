@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.errors import api_error
 from app.models import CrawlJob, Ga4RecomputeOutbox, Site, SyncJob, ValueRecomputeQueue
+from app.models.backlinks import BacklinkImportJob
 from app.services.audit import record_audit_event
 
 _ACTIVE_VALUE_QUEUE = frozenset({"pending", "leased", "processing"})
@@ -50,10 +51,22 @@ def delete_site(
         .where(CrawlJob.site_id == site_id, CrawlJob.status == "running")
         .limit(1)
     )
-    if running_sync is not None or running_crawl is not None:
+    running_backlink = db.scalar(
+        select(BacklinkImportJob.id)
+        .where(
+            BacklinkImportJob.site_id == site_id,
+            BacklinkImportJob.status.in_(("queued", "running")),
+        )
+        .limit(1)
+    )
+    if (
+        running_sync is not None
+        or running_crawl is not None
+        or running_backlink is not None
+    ):
         raise api_error(
             "site_busy",
-            "Site has a running sync or crawl job",
+            "Site has a running sync, crawl, or backlink import job",
             409,
         )
 

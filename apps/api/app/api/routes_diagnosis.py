@@ -43,7 +43,7 @@ router = APIRouter(prefix="/sites/{site_id}", tags=["diagnosis"])
 SUPPORTED_TASK_TYPES = ("suggestion_brief", "content_update_plan", "observation_checklist")
 
 # 规则代码语义版本（AI_DIAGNOSIS_RULES：规则公式变更必须升位；站点阈值走 config version）
-CURRENT_RULESET_VERSION = "ruleset-1.0.0"
+CURRENT_RULESET_VERSION = "phase3-r6-geo-v1"
 
 _SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
 
@@ -481,6 +481,7 @@ class RuleConfigPublishedOut(BaseModel):
 
 def _known_rule_ids() -> set[str]:
     """当前 ruleset 注册的全部 rule_id（与 agent_orchestrator._rule_registry 同源）。"""
+    from app.services.rules_backlinks import register_r4_rules
     from app.services.rules_content import register_r3_rules
     from app.services.rules_keywords import register_r2_rules
     from app.services.rules_tech import register_r1_rules
@@ -489,6 +490,7 @@ def _known_rule_ids() -> set[str]:
     register_r1_rules(registry)
     register_r2_rules(registry)
     register_r3_rules(registry)
+    register_r4_rules(registry)
     return set(registry)
 
 
