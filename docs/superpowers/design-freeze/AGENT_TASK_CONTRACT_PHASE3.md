@@ -1,6 +1,6 @@
-# AGENT_TASK_CONTRACT 三期增量（编制稿 · PRE-REVIEW）
+# AGENT_TASK_CONTRACT 三期增量
 
-**状态：** DRAFT — 非 FROZEN  
+**状态：** **M0 FROZEN**（Formal PASS · SHA `31b6a2a`）  
 **性质：** 二期 AGENT_TASK_CONTRACT **append-only**；HITL 状态机语义零修改。
 
 ## 1. 来源多态

@@ -1,6 +1,7 @@
-# CHAT_CONTEXT_CONTRACT 三期增量（编制稿 · PRE-REVIEW）
+# CHAT_CONTEXT_CONTRACT 三期增量
 
-**状态：** DRAFT — 二期契约 append-only。
+**状态：** **M0 FROZEN**（Formal PASS · SHA `31b6a2a`）  
+**性质：** 二期 CHAT_CONTEXT_CONTRACT **append-only**。
 
 ## 可问
 
