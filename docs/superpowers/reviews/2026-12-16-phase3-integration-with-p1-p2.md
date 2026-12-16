@@ -12,13 +12,13 @@
 | --- | --- |
 | API 前缀 / JWT / `site_id` | **PASS** |
 | `sites` CASCADE、`url_identities`、`money_pages.category`、LPV/`page_value_*` | **PASS** |
-| 层 6：`R4-LINK-EXT` 占位 → 真 R4 规则 | **PASS**（替换语义清晰） |
-| `ruleset_version` / finding 物化 | **PASS** |
-| Agent HITL 状态机 + D18 多态迁移 | **PASS**（路径设计正确；M3 高敏） |
+| 层 6：`R4-LINK-EXT` 占位 → 真 R4 规则 | **PASS**（契约清晰；见 RISK-EXT） |
+| `ruleset_version` / finding 物化 | **PASS**（字段可承载；现网仍固定 `ruleset-1.0.0`） |
+| Agent HITL 状态机 + D18 多态迁移 | **PASS**（契约）；实现 **未开始**（见 RISK-M3） |
 | Queue lease / max_attempts 模式 | **PASS**（与二期 run 领取同构） |
 | 删站并发与错误码 | **GAP** |
 | `geo_findings` 等表在字典中的完整列定义 | **GAP** |
-| Agent/Chat 三期增量文件状态仍标 DRAFT | **DOC** |
+| Agent/Chat 三期增量页眉 DRAFT | **已修**（`6ed0285` 升格 FROZEN） |
 
 ---
 
@@ -37,9 +37,8 @@
 
 ### 3. 诊断引擎（二期 → 三期）
 
-- 二期 `causal_layer=6` 由 `R4-LINK-EXT` **not_implemented 占位**占用（`rules_content.py` / `AI_DIAGNOSIS_RULES.md`）。  
-- 三期明确 **下线 R4-LINK-EXT 注册**，换 `R4-LINK-NEED-001` / `R4-LINK-GAP-001`，ruleset `phase3-r6-geo-v1`；历史 run 靠 `ruleset_version` 快照保留旧语义。  
-- `diagnosis_runs.ruleset_version`（二期字典）可承载新版本字符串，无需改一期表。
+- 二期 `causal_layer=6` 由 `R4-LINK-EXT` 占位占用；三期 **下线注册**，换真 R4，ruleset `phase3-r6-geo-v1`；历史靠 `ruleset_version` 快照。  
+- 现网创建 run 仍写死 `CURRENT_RULESET_VERSION = "ruleset-1.0.0"`（`routes_diagnosis.py`）— M1 切换时改常量并注册新规则即可，模型字段已兼容。
 
 ### 4. Agent（二期 → 三期 M3）
 
@@ -80,20 +79,22 @@ OpenAPI 有 Bank/Run/Findings 路径，**缺与二期 `diagnosis_findings` 同�
 
 ---
 
-## RISK（可知可控）
+## RISK（可知可控 · 含二期实现对勘）
 
 | 项 | 说明 |
 | --- | --- |
-| M3 迁移窗口 | `agent_orchestrator` / routes / workers 全路径写死 `finding_id`；必须严守 D18 A–G，否则双 UK 前插 GEO 会坏二期。 |
-| R4 替换占位 | M1 启用真 R4 时须从规则注册表移除 `ExternalLinkPlaceholderRule`，并验证报告层 6 UI 不再只显示 not_implemented。 |
-| PSL vendoring | 设计已钉 sha256；实现须 vendoring 与一期无关，但 Worker 多实例必须同 pin。 |
-| 证据物化 | 二期 findings 终态不可变；三期 generation 头切换后旧报告依赖 evidence_snapshot — 与二期一致，实现时勿回写旧 run。 |
+| **RISK-EXT** | 二期冻结文案写「R4-LINK-EXT **不输出任何 findings**」（`AI_DIAGNOSIS_RULES.md` §7），但实现 `ExternalLinkPlaceholderRule` **物化 1 条** `blocked/not_implemented` finding，且被 `test_r4_link_ext_*` 锁定。三期下线相对**代码**清晰；M1 须同步改测试与报告文案，并可选勘误二期文档措辞。 |
+| **RISK-M3** | `agent_orchestrator` / `routes_agent` **INNER JOIN** `finding_id`；D18 在 `finding_id` 可空后、API 改编排前开 GEO 会丢行。必须：A–D → 改多态读 → 再 F。 |
+| R4 替换 | 注销 `ExternalLinkPlaceholderRule`；`CURRENT_RULESET_VERSION` → `phase3-r6-geo-v1`。 |
+| PSL / 证据物化 | 同前；勿回写旧 diagnosis run。 |
+
+补充核对来源：Phase2 实现对接 agent `74c8fb81-1ec7-4e41-8227-2b40c99202af`。
 
 ---
 
 ## DOC（卫生）
 
-- `AGENT_TASK_CONTRACT_PHASE3.md` / `CHAT_CONTEXT_CONTRACT_PHASE3.md` 页眉仍写 DRAFT/PRE-REVIEW，与 **M0 FROZEN** 不一致 → 应改为 FROZEN 并指向 Formal SHA。
+- Agent/Chat 三期增量页眉 **已**在 `6ed0285` 改为 M0 FROZEN。
 
 ---
 
@@ -106,6 +107,7 @@ OpenAPI 有 Bank/Run/Findings 路径，**缺与二期 `diagnosis_findings` 同�
 1. 统一删站错误码与是否引入 `sites.lifecycle`（G1）。  
 2. 补全 `geo_findings`（及关联快照/题库）字典列（G2）— 可与 M2 授权捆绑，但不要拖到写代码时才发现。  
 3. R4 gate 明确 money identity 缺失（G3）。  
-4. 升格 Agent/Chat 增量文档状态为 FROZEN（DOC）。
+4. ~~升格 Agent/Chat 增量文档状态~~（已完成）。
 
-**不阻断「能对接」的判断；阻断的是「不经勘误直接按 retention 原文实现删站」。**
+**不阻断「能对接」的判断；阻断的是「不经勘误直接按 retention 原文实现删站」。**  
+**实现侧提醒：** 现网尚无三期表/路由属正常（M0 未授权代码）；M1 须处理 RISK-EXT 测试与 ruleset 常量切换。
