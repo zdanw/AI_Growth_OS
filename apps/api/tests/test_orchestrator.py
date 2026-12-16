@@ -232,6 +232,9 @@ def test_manual_entry_finding_is_skipped_not_overwritten(db: Session):
     manual = AgentTask(
         site_id=site.id,
         finding_id=manual_finding.id,
+        source_kind="seo_finding",
+        seo_finding_id=manual_finding.id,
+        geo_finding_id=None,
         task_type="suggestion_brief",
         title="人工入口任务",
         brief_json={},

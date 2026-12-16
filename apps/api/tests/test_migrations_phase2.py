@@ -565,6 +565,9 @@ REQUIRED_COLUMNS: dict[str, set[str]] = {
     "agent_tasks": {
         "id",
         "finding_id",
+        "source_kind",
+        "seo_finding_id",
+        "geo_finding_id",
         "site_id",
         "task_type",
         "title",

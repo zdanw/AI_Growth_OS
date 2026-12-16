@@ -1,4 +1,4 @@
-"""Phase-2 agent_tasks model (DATA_DICTIONARY_PHASE2 §6–7)."""
+"""Phase-2 agent_tasks + Phase-3 D18 source polymorphism (DATA_DICTIONARY §12)."""
 
 from __future__ import annotations
 
@@ -22,14 +22,25 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
 
+AGENT_TASK_TYPES = (
+    "suggestion_brief",
+    "content_update_plan",
+    "observation_checklist",
+    "backlink_need_brief",
+    "backlink_opportunity_brief",
+    "geo_mention_brief",
+    "geo_citation_brief",
+    "geo_competitor_brief",
+)
+
 
 class AgentTask(Base):
     __tablename__ = "agent_tasks"
     __table_args__ = (
         CheckConstraint(
             "task_type IN ("
-            "'suggestion_brief', 'content_update_plan', 'observation_checklist'"
-            ")",
+            + ", ".join(f"'{t}'" for t in AGENT_TASK_TYPES)
+            + ")",
             name="ck_agent_tasks_task_type",
         ),
         CheckConstraint(
@@ -57,26 +68,66 @@ class AgentTask(Base):
             "status <> 'dismissed' OR dismissed_reason IS NOT NULL",
             name="ck_agent_tasks_dismissed_reason",
         ),
+        CheckConstraint(
+            "("
+            " (source_kind = 'seo_finding' AND seo_finding_id IS NOT NULL "
+            "  AND geo_finding_id IS NULL)"
+            " OR (source_kind = 'geo_finding' AND geo_finding_id IS NOT NULL "
+            "  AND seo_finding_id IS NULL)"
+            ")",
+            name="ck_agent_tasks_source",
+        ),
+        # Legacy dual-write alias (optional G may drop).
         ForeignKeyConstraint(
             ["site_id", "finding_id"],
             ["diagnosis_findings.site_id", "diagnosis_findings.id"],
             name="fk_agent_tasks_finding",
             ondelete="CASCADE",
         ),
+        ForeignKeyConstraint(
+            ["site_id", "seo_finding_id"],
+            ["diagnosis_findings.site_id", "diagnosis_findings.id"],
+            name="fk_agent_tasks_seo",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["site_id", "geo_finding_id"],
+            ["geo_findings.site_id", "geo_findings.id"],
+            name="fk_agent_tasks_geo",
+            ondelete="CASCADE",
+        ),
         Index(
-            "uq_agent_tasks_active_finding_type",
+            "uq_agent_tasks_active_seo_type",
             "site_id",
-            "finding_id",
+            "seo_finding_id",
             "task_type",
             unique=True,
-            postgresql_where=text("status IN ('proposed','approved','blocked')"),
+            postgresql_where=text(
+                "source_kind = 'seo_finding' "
+                "AND status IN ('proposed','approved','blocked')"
+            ),
+        ),
+        Index(
+            "uq_agent_tasks_active_geo_type",
+            "site_id",
+            "geo_finding_id",
+            "task_type",
+            unique=True,
+            postgresql_where=text(
+                "source_kind = 'geo_finding' "
+                "AND status IN ('proposed','approved','blocked')"
+            ),
         ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
     )
-    finding_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    # Legacy alias; nullable after D18-C. Prefer seo_finding_id / geo_finding_id.
+    finding_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    source_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    seo_finding_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    geo_finding_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     site_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("sites.id", ondelete="CASCADE"),

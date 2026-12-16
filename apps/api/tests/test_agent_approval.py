@@ -107,6 +107,9 @@ def _task(db: Session, *, status: str | None = "proposed", site=None):
     task = AgentTask(
         site_id=site.id,
         finding_id=finding.id,
+        source_kind="seo_finding",
+        seo_finding_id=finding.id,
+        geo_finding_id=None,
         task_type="suggestion_brief",
         title="t",
         brief_json={"action_steps": ["a"], "risk_notes": "r", "user_experience_field": ""},

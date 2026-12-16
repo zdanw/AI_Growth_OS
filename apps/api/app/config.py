@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     # Comma-separated IPs/CIDRs allowed for crawler + LLM egress DNS even when
     # non-global (e.g. 198.18.0.0/16 under Clash fake-ip). Leave empty in production.
     crawl_ip_allowlist: str = ""
+    # Phase3 D18-F: GEO agent_tasks writes (403 geo_tasks_disabled when false).
+    geo_tasks_enabled: bool = True
 
     @property
     def crawl_ip_allowlist_entries(self) -> list[str]:

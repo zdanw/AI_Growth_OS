@@ -19,12 +19,21 @@ from app.api.errors import api_error
 from app.api.rate_limit import APPROVAL_PER_USER_PER_MINUTE, check_rate_limit
 from app.db import get_db
 from app.models import AgentTask, DiagnosisFinding, Site, User
+from app.models.agent_ops import AGENT_TASK_TYPES
+from app.models.geo import GeoFinding
 from app.services import agent_orchestrator
-from app.services.agent_orchestrator import TaskTransitionError
+from app.services.agent_orchestrator import GeoTasksDisabled, TaskTransitionError
+from app.services.agent_source import (
+    SOURCE_GEO,
+    SOURCE_SEO,
+    is_geo_task,
+    resolve_geo_finding_id,
+    resolve_seo_finding_id,
+)
 
 router = APIRouter(prefix="/sites/{site_id}", tags=["agent"])
 
-TASK_TYPES = frozenset({"suggestion_brief", "content_update_plan", "observation_checklist"})
+TASK_TYPES = frozenset(AGENT_TASK_TYPES)
 TASK_STATUSES = frozenset({"proposed", "approved", "completed", "dismissed", "blocked"})
 
 
@@ -57,8 +66,9 @@ class BatchApproveOut(BaseModel):
 class TaskFindingSummary(BaseModel):
     id: uuid.UUID
     rule_id: str
-    causal_layer: int
+    causal_layer: int | None = None
     severity: str
+    source_kind: str = SOURCE_SEO
 
 
 class TaskFindingDetail(TaskFindingSummary):
@@ -87,6 +97,7 @@ class AgentTaskOut(BaseModel):
     generation_error: str | None = None
     title: str
     brief: dict
+    source_kind: str = SOURCE_SEO
     finding: TaskFindingSummary
     audit: TaskAuditOut
     created_at: object
@@ -112,23 +123,70 @@ def _audit_out(task: AgentTask) -> TaskAuditOut:
     )
 
 
-def _finding_summary(f: DiagnosisFinding) -> TaskFindingSummary:
+def _seo_finding_summary(f: DiagnosisFinding) -> TaskFindingSummary:
     return TaskFindingSummary(
-        id=f.id, rule_id=f.rule_id, causal_layer=f.causal_layer, severity=f.severity
+        id=f.id,
+        rule_id=f.rule_id,
+        causal_layer=f.causal_layer,
+        severity=f.severity,
+        source_kind=SOURCE_SEO,
     )
 
 
-def _finding_detail(f: DiagnosisFinding) -> TaskFindingDetail:
+def _seo_finding_detail(f: DiagnosisFinding) -> TaskFindingDetail:
     return TaskFindingDetail(
         id=f.id,
         rule_id=f.rule_id,
         causal_layer=f.causal_layer,
         severity=f.severity,
+        source_kind=SOURCE_SEO,
         title=f.title,
         detail=f.detail,
         evidence=f.evidence or {},
         status=f.status,
     )
+
+
+def _geo_finding_summary(f: GeoFinding) -> TaskFindingSummary:
+    return TaskFindingSummary(
+        id=f.id,
+        rule_id=f.rule_id,
+        causal_layer=None,
+        severity=f.severity,
+        source_kind=SOURCE_GEO,
+    )
+
+
+def _geo_finding_detail(f: GeoFinding) -> TaskFindingDetail:
+    return TaskFindingDetail(
+        id=f.id,
+        rule_id=f.rule_id,
+        causal_layer=None,
+        severity=f.severity,
+        source_kind=SOURCE_GEO,
+        title=f.title,
+        detail=f.detail,
+        evidence=f.evidence or {},
+        status=f.status,
+    )
+
+
+def _task_finding_summary(
+    task: AgentTask,
+    seo_map: dict[uuid.UUID, DiagnosisFinding],
+    geo_map: dict[uuid.UUID, GeoFinding],
+) -> TaskFindingSummary:
+    if is_geo_task(task):
+        gid = resolve_geo_finding_id(task)
+        f = geo_map.get(gid) if gid else None
+        if f is None:
+            raise api_error("not_found", "GEO finding missing for task", 404)
+        return _geo_finding_summary(f)
+    sid = resolve_seo_finding_id(task)
+    f = seo_map.get(sid) if sid else None
+    if f is None:
+        raise api_error("not_found", "SEO finding missing for task", 404)
+    return _seo_finding_summary(f)
 
 
 def _get_task_or_404(db: Session, site_id: uuid.UUID, task_id: uuid.UUID) -> AgentTask:
@@ -159,7 +217,6 @@ def list_agent_tasks(
 
     stmt = (
         select(AgentTask)
-        .join(DiagnosisFinding, DiagnosisFinding.id == AgentTask.finding_id)
         .where(AgentTask.site_id == site_id)
         .order_by(AgentTask.created_at.desc(), AgentTask.id.desc())
         .limit(limit + 1)
@@ -169,7 +226,15 @@ def list_agent_tasks(
     if task_type is not None:
         stmt = stmt.where(AgentTask.task_type == task_type)
     if causal_layer is not None:
-        stmt = stmt.where(DiagnosisFinding.causal_layer == causal_layer)
+        # causal_layer only applies to SEO diagnosis findings
+        seo_ids = select(DiagnosisFinding.id).where(
+            DiagnosisFinding.site_id == site_id,
+            DiagnosisFinding.causal_layer == causal_layer,
+        )
+        stmt = stmt.where(
+            AgentTask.source_kind == SOURCE_SEO,
+            AgentTask.seo_finding_id.in_(seo_ids),
+        )
     if cursor is not None:
         try:
             cursor_uuid = uuid.UUID(cursor)
@@ -189,14 +254,24 @@ def list_agent_tasks(
         rows = rows[:limit]
         next_cursor = str(rows[-1].id)
 
-    findings = {
+    seo_ids = [resolve_seo_finding_id(t) for t in rows if not is_geo_task(t)]
+    geo_ids = [resolve_geo_finding_id(t) for t in rows if is_geo_task(t)]
+    seo_map = {
         f.id: f
         for f in db.scalars(
             select(DiagnosisFinding).where(
-                DiagnosisFinding.id.in_([t.finding_id for t in rows])
+                DiagnosisFinding.id.in_([i for i in seo_ids if i is not None])
             )
         ).all()
-    } if rows else {}
+    } if any(seo_ids) else {}
+    geo_map = {
+        f.id: f
+        for f in db.scalars(
+            select(GeoFinding).where(
+                GeoFinding.id.in_([i for i in geo_ids if i is not None])
+            )
+        ).all()
+    } if any(geo_ids) else {}
 
     return AgentTaskListOut(
         site_id=site_id,
@@ -210,7 +285,8 @@ def list_agent_tasks(
                 generation_error=t.generation_error,
                 title=t.title,
                 brief=t.brief_json or {},
-                finding=_finding_summary(findings[t.finding_id]),
+                source_kind=t.source_kind or SOURCE_SEO,
+                finding=_task_finding_summary(t, seo_map, geo_map),
                 audit=_audit_out(t),
                 created_at=t.created_at,
             )
@@ -230,7 +306,18 @@ def get_agent_task(
     if db.get(Site, site_id) is None:
         raise api_error("not_found", "Site not found", 404)
     task = _get_task_or_404(db, site_id, task_id)
-    finding = db.get(DiagnosisFinding, task.finding_id)
+    if is_geo_task(task):
+        gid = resolve_geo_finding_id(task)
+        finding = db.get(GeoFinding, gid) if gid else None
+        if finding is None:
+            raise api_error("not_found", "GEO finding not found", 404)
+        finding_out = _geo_finding_detail(finding)
+    else:
+        sid = resolve_seo_finding_id(task)
+        finding = db.get(DiagnosisFinding, sid) if sid else None
+        if finding is None:
+            raise api_error("not_found", "Finding not found", 404)
+        finding_out = _seo_finding_detail(finding)
     return AgentTaskDetailOut(
         id=task.id,
         site_id=task.site_id,
@@ -240,7 +327,8 @@ def get_agent_task(
         generation_error=task.generation_error,
         title=task.title,
         brief=task.brief_json or {},
-        finding=_finding_detail(finding),
+        source_kind=task.source_kind or SOURCE_SEO,
+        finding=finding_out,
         audit=_audit_out(task),
         created_at=task.created_at,
     )
@@ -369,6 +457,71 @@ def reopen_task(
         needs_reason=False,
         current_user=current_user,
         db=db,
+    )
+
+
+class GeoSuggestionRequest(BaseModel):
+    task_type: str | None = None
+
+
+class GeoSuggestionAccepted(BaseModel):
+    site_id: uuid.UUID
+    geo_finding_id: uuid.UUID
+    task_id: uuid.UUID
+    generation_status: str
+
+
+@router.post(
+    "/geo/findings/{geo_finding_id}/suggestion",
+    response_model=GeoSuggestionAccepted,
+    status_code=202,
+)
+async def request_geo_finding_suggestion(
+    site_id: uuid.UUID,
+    geo_finding_id: uuid.UUID,
+    body: GeoSuggestionRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> GeoSuggestionAccepted:
+    """D18-F GEO suggestion entry. 403 geo_tasks_disabled when flag off."""
+    if db.get(Site, site_id) is None:
+        raise api_error("not_found", "Site not found", 404)
+
+    try:
+        task = agent_orchestrator.request_geo_suggestion(
+            db,
+            site_id=site_id,
+            geo_finding_id=geo_finding_id,
+            task_type=body.task_type if body else None,
+            enqueue=None,
+            actor_user_id=current_user.id,
+        )
+        db.commit()
+    except GeoTasksDisabled:
+        raise api_error(
+            "geo_tasks_disabled",
+            "GEO agent tasks are disabled until D18-F",
+            403,
+        ) from None
+    except agent_orchestrator.SuggestionNotFound:
+        raise api_error("not_found", "GEO finding not found", 404) from None
+    except agent_orchestrator.SuggestionConflict as exc:
+        raise api_error("conflict", str(exc), 409) from None
+    except ValueError as exc:
+        raise api_error("validation_error", str(exc), 422) from None
+
+    from app.workers.enqueue import enqueue_suggestion_job
+
+    try:
+        await enqueue_suggestion_job(task_id=str(task.id))
+    except Exception:
+        # Task row already committed; worker wake is best-effort.
+        pass
+    return GeoSuggestionAccepted(
+        site_id=site_id,
+        geo_finding_id=geo_finding_id,
+        task_id=task.id,
+        generation_status=task.generation_status,
     )
 
 

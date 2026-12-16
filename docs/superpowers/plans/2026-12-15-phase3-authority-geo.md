@@ -11,8 +11,8 @@
 | Formal Design Freeze Review | **PASS** |
 | M0 FROZEN | **是** |
 | M1 | **DONE**（`cd92921`） |
-| M2 | **AUTHORIZED**（2026-12-16） |
-| M3 | 未授权 |
+| M2 | **DONE**（`3030405`） |
+| M3 | **DONE**（D18 A–F） |
 
 ## M1 切片（授权后）
 

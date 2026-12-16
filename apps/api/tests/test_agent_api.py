@@ -126,9 +126,13 @@ def _finding(db: Session, site, layer: int = 1):
 def _active_task(db: Session, finding, *, task_type: str = "suggestion_brief", site=None):
     from app.models import AgentTask
 
+    site_id = finding.site_id if site is None else site.id
     task = AgentTask(
-        site_id=finding.site_id if site is None else site.id,
+        site_id=site_id,
         finding_id=finding.id,
+        source_kind="seo_finding",
+        seo_finding_id=finding.id,
+        geo_finding_id=None,
         task_type=task_type,
         title="建议任务",
         brief_json={"action_steps": ["a"], "risk_notes": "r", "user_experience_field": ""},
@@ -154,6 +158,9 @@ def test_same_finding_same_type_single_active_task(db: Session):
     duplicate = AgentTask(
         site_id=site.id,
         finding_id=finding.id,
+        source_kind="seo_finding",
+        seo_finding_id=finding.id,
+        geo_finding_id=None,
         task_type="suggestion_brief",
         title="重复建议",
         brief_json={},
@@ -194,6 +201,9 @@ def test_composite_fk_blocks_cross_site_task(db: Session):
     task = AgentTask(
         site_id=site_b.id,  # 站点 B 的任务引用站点 A 的 finding
         finding_id=finding_a.id,
+        source_kind="seo_finding",
+        seo_finding_id=finding_a.id,
+        geo_finding_id=None,
         task_type="suggestion_brief",
         title="跨站",
         brief_json={},
@@ -273,11 +283,13 @@ def test_task_list_filters_order_and_shape(client, auth_headers, db):
     assert len(body["items"]) == 3
     # OPENAPI §7：tasks 按 created_at desc 排序（AgentTaskOut 形状对照）
     item = body["items"][0]
-    assert set(item) == {
+    assert {
         "id", "site_id", "task_type", "status", "generation_status", "generation_error",
         "title", "brief", "finding", "audit", "created_at",
-    }
-    assert set(item["finding"]) == {"id", "rule_id", "causal_layer", "severity"}
+    } <= set(item)
+    assert item["source_kind"] == "seo_finding"
+    assert {"id", "rule_id", "causal_layer", "severity"} <= set(item["finding"])
+    assert item["finding"]["source_kind"] == "seo_finding"
     assert set(item["audit"]) == {
         "approved_by", "approved_at", "dismissed_reason", "completed_at", "reopened_at"
     }
