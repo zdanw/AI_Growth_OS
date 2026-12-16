@@ -1,6 +1,8 @@
 # OQ 终值决议（可签字关闭）
 
-**状态：** **READY_FOR_SIGN_OFF**（终值已冻结为决议正文；产品/技术签字后 Checklist 勾选「已关闭」，方可进入 Formal Freeze）  
+**状态：** **READY_FOR_SIGN_OFF**（终值已冻结；**当前唯一 Formal 阻塞项**）  
+**Formal 入口：** `docs/superpowers/reviews/2026-12-16-phase3-m0-formal-entry.md`  
+**说明：** 产品/技术在下方签字后，Checklist 勾选 OQ 关闭，方可召开 Formal Design Freeze Review。  
 **替代：** `OQ_DECISIONS_DRAFT.md`（废止）  
 **对齐：** 设计 v0.4.1+r7（D17–D36） · ruleset `phase3-r6-geo-v1` · 冻结包契约
 

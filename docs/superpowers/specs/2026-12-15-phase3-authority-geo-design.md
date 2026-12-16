@@ -1,8 +1,8 @@
 # AI Growth OS — Authority & GEO Engine（第三期）设计规格
 
 **日期：** 2026-12-16  
-**状态：** **草案 v0.4.1+r7 — M0 预审；NOT FROZEN；禁止业务代码**  
-**评审：** r1–r6 · **r7** `reviews/2026-12-16-phase3-m0-r7-review.md`
+**状态：** **草案 v0.4.1+r7 — READY_FOR_FORMAL_PENDING_OQ_SIGN_OFF；NOT FROZEN；禁止业务代码**  
+**评审：** r1–r7 · Formal 入口 `reviews/2026-12-16-phase3-m0-formal-entry.md`
 
 | ID | 修正 |
 | --- | --- |
@@ -13,4 +13,4 @@
 
 **ruleset：** 现行 `phase3-r6-geo-v1`（历史 `phase3-r5-geo-v1` 不改写）。  
 **PSL：** `include_private=true` + `psl_content_sha256` 钉扎。  
-**OQ / Formal：** 签字栏空；**NOT FROZEN**。
+**OQ / Formal：** 技术预审可开 Formal；**OQ 签字栏空 → 阻塞**；**NOT FROZEN**。

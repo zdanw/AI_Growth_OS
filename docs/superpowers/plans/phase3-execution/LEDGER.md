@@ -1,14 +1,16 @@
 # Phase 3 Execution Ledger
 
-**阶段：** M0 Pre-review（**r7**）  
-**基线曾评：** `b4b1d3e` · APPROVE_WITH_CHANGES  
+**阶段：** M0 — **READY_FOR_FORMAL_PENDING_OQ_SIGN_OFF**  
+**技术预审基线：** `7ccdf7a`（v0.4.1+r7）  
 **正式冻结：** **NOT FROZEN** · M1–M3 **未授权**
 
 | 项 | 状态 |
 | --- | --- |
-| D34 max_attempts + 失败机 | 已写入 |
-| ruleset phase3-r6-geo-v1 | 已写入 |
-| PSL PRIVATE + content SHA | 已写入 |
-| D35/D36 并发幂等 / 时间优先级 | 已写入 |
-| Matrix 52 | 已写入 |
-| OQ 签字 / Formal | **未** |
+| Pre-review r1–r7 P0/P1 | 技术契约已收敛 |
+| Formal 入口材料 | `reviews/2026-12-16-phase3-m0-formal-entry.md` |
+| OQ-FINAL-1 签字 | **阻塞**（产品/技术栏空） |
+| Formal Design Freeze Review | **待 OQ 签字后启动** |
+| M0 FROZEN | 未 |
+| M1–M3 | 未授权 |
+
+**下一步（人工）：** 签署 `OQ_DECISIONS.md` → 召开/书面 Formal Review → 通过后写 FROZEN SHA。
