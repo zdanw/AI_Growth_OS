@@ -3,7 +3,7 @@
 **阶段：** **M0 FROZEN**  
 **OQ：** OQ-FINAL-1 **SIGNED**（2026-12-16 · shenxinghe）  
 **Formal：** **PASS** — `reviews/2026-12-16-phase3-m0-formal-freeze.md`  
-**冻结基线 SHA：** （本提交推送后的 `SEO_Growth` HEAD；见下方 commit）
+**冻结基线 SHA：** `31b6a2ae4f318659e0d918a28ae3317429751e98`
 
 | 项 | 状态 |
 | --- | --- |

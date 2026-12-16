@@ -1,6 +1,6 @@
 # M0 Formal Design Freeze Review
 
-**基线：** `b77bdcf`（入口）+ 本提交升格  
+**基线：** `b77bdcf`（入口）→ **FROZEN SHA** `31b6a2ae4f318659e0d918a28ae3317429751e98`  
 **OQ：** OQ-FINAL-1 **SIGNED**（shenxinghe / 2026-12-16）  
 **结论：** **PASS** → **M0 FROZEN**
 
