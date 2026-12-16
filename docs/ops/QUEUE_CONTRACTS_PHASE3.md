@@ -1,36 +1,41 @@
-# QUEUE_CONTRACTS_PHASE3（编制稿 · PRE-REVIEW · r6）
+# QUEUE_CONTRACTS_PHASE3（编制稿 · PRE-REVIEW · r7）
 
-**状态：** PRE-REVIEW DRAFT — append-only 相对二期。  
-**对齐：** D30 `geo_parse_jobs` 与 Run 状态分离。
+**状态：** PRE-REVIEW DRAFT  
+**对齐：** D30；两 Job 表均有 `max_attempts NOT NULL DEFAULT 3`。
 
 ## 队列
 
 | 队列 | 表 | 用途 | 并发 | payload | 入队 |
 | --- | --- | --- | --- | --- | --- |
-| `backlink_import` | `backlink_import_jobs` | CSV→publish/fail | 全局≤2；每站 1 | `{job_id,site_id}` | job.status=`queued` |
-| `geo_parse` | **`geo_parse_jobs`** | close 后 citation/metrics | 每站 1 | `{parse_job_id,run_id,site_id}` | close 事务内插 `queued` |
+| `backlink_import` | `backlink_import_jobs` | CSV→publish/fail | 全局≤2；每站 1 | `{job_id,site_id}` | status=`queued` |
+| `geo_parse` | `geo_parse_jobs` | close 后解析 | 每站 1 | `{parse_job_id,run_id,site_id}` | close 事务内 `queued` |
 
-**禁止**对 `geo_runs` 使用 queued/running 或领取协议。
+**禁止**对 `geo_runs` 领取。
 
-## 合法状态
+## 合法状态与失败机（冻结 · 无二选一）
 
-| 实体 | 状态 |
+| 实体 | 路径 |
 | --- | --- |
-| backlink_import_jobs（队列段） | `queued`→`running`→（成功路径进发布）/`failed`；published/rolled_back **不可领取** |
-| geo_parse_jobs | `queued`→`running`→`succeeded`\|`failed`；失败退避可回 `queued` |
-| geo_runs | `open`\|`closed`\|`failed` — **不进本队列领取** |
+| backlink_import_jobs | `queued`→`running`→（成功→发布路径）/ 失败处理见下；`published`/`rolled_back`/`failed` **不可领取** |
+| geo_parse_jobs | `queued`→`running`→`succeeded`；失败见下 |
+| geo_runs | `open`\|`closed`\|`failed` — 不进队列 |
 
-## 领取（fencing · WHERE 必须含 status）
+**失败后（两表统一）：**
 
-可领取谓词（全部）：
+```
+IF attempt_count < max_attempts:
+    status = 'queued'
+    next_attempt_at = now() + 30s * 2^(attempt_count)   -- 已含本次失败前递增后的 count
+ELSE:
+    status = 'failed'   -- 终态；仅显式运维 requeue 可恢复
+```
 
-1. **`status IN ('queued','running')`**（终态不可领；running 仅租约过期可夺）  
-2. `next_attempt_at IS NULL OR next_attempt_at <= now()`  
-3. `lease_until IS NULL OR lease_until < now()`  
-4. `attempt_count < max_attempts`
+禁止「或保持 failed 直至运维」的模糊分支进入领取热路径。
+
+## 领取 SQL
 
 ```sql
-UPDATE geo_parse_jobs   -- 或 backlink_import_jobs
+UPDATE <backlink_import_jobs|geo_parse_jobs>
 SET lease_owner = :worker,
     lease_token = :new_token,
     lease_until = now() + interval '5 minutes',
@@ -45,14 +50,8 @@ WHERE id = :id
 RETURNING *;
 ```
 
-完成 / 心跳：`WHERE id=? AND lease_token=:token`。  
-退避：失败 → `status='queued'`（或保持 failed 直至运维），`next_attempt_at = now() + 30s * 2^attempt`。  
-死信：attempt≥max → `failed`；`phase3_job_dead_total`。
+完成/心跳：`lease_token` 匹配。死信指标：`phase3_job_dead_total`。
 
-## 删站
+## 删站 / GEO suggestion
 
-见 retention：站点锁下禁入队；worker 见 missing/deleting → ack + audit。
-
-## GEO suggestion
-
-仅 `geo_tasks_enabled` 后入二期 suggestion 队列。
+同 r6（站点锁；`geo_tasks_enabled`）。

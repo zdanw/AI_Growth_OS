@@ -1,8 +1,8 @@
 # DATA_DICTIONARY_PHASE3（三期增量 · 编制稿）
 
-**状态：** **PRE-REVIEW DRAFT** — 非 FROZEN（**r6** 补丁）  
+**状态：** **PRE-REVIEW DRAFT** — 非 FROZEN（**r7** 补丁）  
 **性质：** 一/二期字典 **零修改**；append-only。  
-**对齐：** 设计 v0.4.1+r6（D17–D33）。
+**对齐：** 设计 v0.4.1+r7（D17–D36）。
 
 **通用：** uuid PK；timestamptz；site_id FK CASCADE。
 
@@ -70,7 +70,10 @@ CREATE UNIQUE INDEX uq_backlink_import_scopes_identity
 | generation | int | yes | 仅 published；由 scopes 分配 |
 | status | text | no | queued\|running\|failed\|published\|rolled_back |
 | row_count / error_summary | | yes | |
-| lease_owner / lease_token / lease_until / attempt_count / next_attempt_at | | | 见 Queue |
+| lease_owner / lease_token / lease_until | | | fencing |
+| attempt_count | int | no | default 0 |
+| max_attempts | int | no | **NOT NULL DEFAULT 3**（与 geo_parse_jobs 同模型） |
+| next_attempt_at | timestamptz | yes | |
 | created_at / published_at | timestamptz | | |
 
 **普通导入幂等（部分唯一索引，非表级 CONSTRAINT）：**
@@ -97,7 +100,7 @@ CREATE UNIQUE INDEX uq_backlink_jobs_idempotent_published
 | from_domain_raw | text；导入原文（规范化前） |
 | from_domain | **规范化后**存库（= normalized；见 §14）；禁 linking_sites/competitor 用哨兵 |
 | domain_norm_version | text；如 `domain_norm_v1` |
-| psl_version | text；钉扎 PSL 发布标识（如 `psl-2026-12-01`）；**不含** PRIVATE domains |
+| psl_version | text；钉扎标识（如 `psl-2026-12-01`）；与 `include_private=true` 配套 |
 | freshness_status | `fresh`\|`stale`\|`unknown` |
 | last_seen_at_source | timestamptz yes；**仅**源文件可验证的来源观测日 |
 | last_observed_at | timestamptz；本系统再次见到该边的导入时刻（**不得**单独决定 freshness） |
@@ -166,18 +169,19 @@ CREATE UNIQUE INDEX uq_backlink_coverage_one_current
 - close 时 **仍有 pending** 且 `allow_partial=true` → `partial`，**保留 pending**（不得批量改 skipped）  
 - close 后：禁止 PUT answer / PATCH slot（含 pending）；覆盖率分母仍用 expected_slots  
 
-**Run 创建幂等（D33）：** 强制非空 `idempotency_key` + `request_fingerprint`（见 OPENAPI）。
+**Run 创建幂等（D33 + D35 并发）：** 强制非空 `idempotency_key` + `request_fingerprint`。
 
 ```sql
 CREATE UNIQUE INDEX uq_geo_runs_idempotency
   ON geo_runs (site_id, idempotency_key);
--- idempotency_key NOT NULL；同 key 不同 fingerprint → 应用层 409，不插第二行
 ```
 
 | 列 | 说明 |
 | --- | --- |
 | idempotency_key | text NOT NULL |
 | request_fingerprint | text NOT NULL；sha256_v1(canonical `{bank_version_id, platforms}` 集合排序) |
+
+**并发仲裁：** UK 为最终裁判。插入冲突 → 再读已有行 → 指纹相同则返回原 Run（**不**再建 slots）；不同 → 409 `idempotency_key_conflict`。
 
 Slots 状态机见 GEO Contract。  
 `geo_slot_status_events`：append-only。
@@ -256,23 +260,36 @@ CREATE UNIQUE INDEX uq_geo_parse_jobs_run
 1. trim；小写；去 scheme/userinfo/port/path/query/fragment；去末尾 `.`  
 2. IP 字面量、空 host、非法 host → **行失败**（不入库）  
 3. IDN：先 Unicode NFC，再 **IDNA2008 ToASCII** 后做 PSL  
-4. 输出 **eTLD+1**；PSL 钉扎 **`psl_version=psl-2026-12-01`**；**`include_private=true`**（启用 PRIVATE，使 `myuser.github.io` → `myuser.github.io`，避免多用户站被压成 `github.io`）  
-5. GSC / competitor / manual **同一**算法与同一 `psl_version`  
-6. 哨兵 `_gsc_aggregate_` 原样  
-7. **历史边不因 PSL 升级自动重算**；新导入用当前钉扎版本；跨版本 GAP 须声明 `psl_version` 不一致风险  
+4. 输出 **eTLD+1**；**统一：`include_private=true`**（PRIVATE 启用；`myuser.github.io` → `myuser.github.io`）。  
+5. PSL 钉扎：`psl_version=psl-2026-12-01`，并记录冻结包内 **PSL 文件 SHA-256**（见 `domain_norm_golden.json` 的 `psl_content_sha256`；同名版本不得换内容）。  
+6. GSC / competitor / manual **同一**算法、同一 `psl_version`、同一 `include_private`。  
+7. 哨兵 `_gsc_aggregate_` 原样。  
+8. **历史边不因 PSL 升级自动重算**；新导入用当前钉扎；跨版本 GAP 声明风险。  
 
 Fixture：`docs/qa/fixtures/backlinks/domain_norm_golden.json`。
 
-## 15. Freshness 赋值（D31）
+## 15. Freshness 赋值（D29 门禁 + D31/D36 增量优先级）
 
-**禁止**用 `created_at` / `imported_at` / **`last_observed_at`（系统再观测）** 单独证明来源新鲜度。
+**禁止**用 `created_at` / `imported_at` / **`last_observed_at`** 证明来源新鲜度。
 
-| 模式 | 来源时间证明 | freshness |
+**`last_seen_at_source` 语义：** 仅当源字段表示「来源侧最近可见/最近抓取」时可作 freshness 锚点；若仅为历史首次发现日 → **不得**当作 last-seen，应忽略并回退下一优先级。
+
+**Incremental 时间证明优先级（D36）：**
+
+| 优先 | 来源 |
+| --- | --- |
+| 1 | 行级可验证 `last_seen_at_source`（语义符合最近可见） |
+| 2 | Job 级 `source_snapshot_date` |
+| 3 | 无证明 → **unknown** |
+
+未来日期、非法日期、超出合理时钟偏差（默认站点日 ±1 天容差外的未来日）→ **拒绝该行或 freshness=unknown**（导入契约：坏日期 422 或行跳过+审计；不得当 fresh）。
+
+| 模式 | 证明结果 | freshness |
 | --- | --- | --- |
-| full_snapshot | `source_snapshot_date` 非空且 ≤τ_snap | fresh |
-| full_snapshot | snapshot 超 τ_snap | stale |
-| full_snapshot | snapshot **NULL** | **unknown** |
-| incremental_merge | 优先 job/行级可验证 `source_snapshot_date`；否则行级 `last_seen_at_source`；与 τ_edge 比较 | fresh / stale |
-| incremental_merge | **无任何来源时间证明**（仅有今日导入） | **unknown**（即使 last_observed_at=今天） |
+| full_snapshot | snapshot ≤τ_snap | fresh |
+| full_snapshot | snapshot 超 τ | stale |
+| full_snapshot | snapshot NULL | unknown |
+| incremental | 按上表优先级得到锚点后与 τ_edge 比 | fresh/stale |
+| incremental | 无锚点 / 坏日期 | unknown |
 
-R4 **只计 fresh**。场景：`incremental_old_export_imported_today` → unknown。
+R4 **只计 fresh**。`incremental_old_export_imported_today` → unknown。

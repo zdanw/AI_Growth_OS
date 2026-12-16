@@ -1,7 +1,7 @@
 # GEO_COLLECTION_CONTRACT（编制稿 · PRE-REVIEW · r6）
 
 **状态：** PRE-REVIEW DRAFT — 非 FROZEN  
-**对齐：** D17/D20/D24/D26/**D30/D32/D33**
+**对齐：** D17/D20/D24/D26/**D30/D32/D33/D35**
 
 ## 1. Platforms（OQ2）
 

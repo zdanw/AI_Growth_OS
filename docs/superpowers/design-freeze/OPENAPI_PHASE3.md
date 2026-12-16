@@ -1,4 +1,4 @@
-# OPENAPI_PHASE3（编制稿 · PRE-REVIEW · r6）
+# OPENAPI_PHASE3（编制稿 · PRE-REVIEW · r7）
 
 **状态：** PRE-REVIEW DRAFT — 非 FROZEN  
 **前缀：** `/api/v1/sites/{site_id}` · **Auth：** JWT
@@ -34,6 +34,8 @@ edges 返回 `from_domain`（normalized）、`from_domain_raw`、`psl_version`�
 | 新 key | 201/200 创建 run=`open` + pending slots；存 key + fingerprint |
 | 同 key **且** 同 fingerprint | 200 原 run；`idempotent_replay=true` |
 | 同 key **不同** fingerprint | **409** `idempotency_key_conflict` |
+| **并发**同 key 同 fingerprint | UK 冲突 → 再读；同指纹返回原 Run；**禁止**第二套 slots |
+| **并发**同 key 不同 fingerprint | UK 胜者写入后，败者再读 → **409** |
 
 **200/201：** `{ run_id, status, expected_slots, completion_status, request_fingerprint, idempotent_replay }`
 

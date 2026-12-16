@@ -37,12 +37,13 @@
 
 见 DATA_DICTIONARY §14 `domain_norm_v1`；golden：`domain_norm_golden.json`。
 
-## 6. Freshness（D31）
+## 6. Freshness（D31 / D36）
 
-- full_snapshot：缺可确认 `source_snapshot_date` → 边 `unknown` → R4 blocked。  
-- incremental_merge：必须有 **来源时间证明**（job/行 `source_snapshot_date` 或行 `last_seen_at_source`）；否则 **unknown**。  
-- **禁止**用 `created_at` / `imported_at` / 系统 `last_observed_at` 把旧导出「刷成」fresh。  
-- 场景：180 天前 CSV 今日 incremental 导入且无来源日 → unknown。  
+- full_snapshot：缺 `source_snapshot_date` → unknown → R4 blocked。  
+- incremental **优先级：** ① 行级合法最近可见 `last_seen_at_source` → ② job `source_snapshot_date` → ③ unknown。  
+- 首次发现日 ≠ last-seen 时不得用该列作 ①。  
+- 未来/非法/超偏日期 → 422 或行 unknown（不得 fresh）。  
+- **禁止** `created_at` / `imported_at` / `last_observed_at` 刷 fresh。  
 - τ：OQ5 `tau_snap_days=30` / `tau_edge_days=90`。
 
 ## 7. 发布与 force_reimport

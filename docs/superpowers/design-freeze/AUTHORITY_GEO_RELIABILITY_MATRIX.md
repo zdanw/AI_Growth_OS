@@ -1,7 +1,7 @@
 # AUTHORITY_GEO_RELIABILITY_MATRIX（编制稿 · r6）
 
 **状态：** PRE-REVIEW DRAFT — 非 FROZEN  
-**场景定义合计：** **50**（B19 + G18 + A6 + C7；按下表 ID 实数）  
+**场景定义合计：** **52**（B19 + G20 + A6 + C7；按下表 ID 实数）  
 **资产说明：** 静态样例写路径；其余 TC + `GEN:*`（M1 落地）。**定义 ≠ 已执行通过。**
 
 | ID | TC | 场景 | 期望 | Fixture / 资产 |
@@ -43,6 +43,8 @@
 | G16 | TC-GEO-G16 | parse 领取不改 run | run 仍 closed；job→running | Queue |
 | G17 | TC-GEO-G17 | 同 key 不同 fingerprint | 409 conflict | API |
 | G18 | TC-GEO-G18 | parse succeeded 过期租约 | **不可**再领取 | Queue WHERE status |
+| G19 | TC-GEO-G19 | 并发同 key 同 fingerprint | **一个** Run + 一套 slots | UK 仲裁 |
+| G20 | TC-GEO-G20 | 并发同 key 不同 fingerprint | 一胜一 409；无双 slots | UK + 再读 |
 | A1 | TC-AG-A1 | UK 前插 GEO | 禁止 | 迁移门禁 |
 | A2 | TC-AG-A2 | UK 后并发双 GEO | 第二条失败 | 双 worker |
 | A3 | TC-AG-A3 | SEO 回填 source_kind | seo_finding | 迁移 |
@@ -57,4 +59,4 @@
 | C6 | TC-CM-C6 | domain_norm 基础 | golden | `domain_norm_golden.json` |
 | C7 | TC-CM-C7 | PSL .co.uk/.com.au/github.io/IP | golden 含 reject | `domain_norm_golden.json` |
 
-**实数：** B19 + G18 + A6 + C7 = **50**。
+**实数：** B19 + G20 + A6 + C7 = **52**。

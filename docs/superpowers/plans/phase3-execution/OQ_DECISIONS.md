@@ -2,7 +2,7 @@
 
 **状态：** **READY_FOR_SIGN_OFF**（终值已冻结为决议正文；产品/技术签字后 Checklist 勾选「已关闭」，方可进入 Formal Freeze）  
 **替代：** `OQ_DECISIONS_DRAFT.md`（废止）  
-**对齐：** 设计 v0.4.1+r6（D17–D33） · `BACKLINK_IMPORT_CONTRACT` · `GEO_COLLECTION_CONTRACT` · `AI_DIAGNOSIS_RULES_PHASE3`
+**对齐：** 设计 v0.4.1+r7（D17–D36） · ruleset `phase3-r6-geo-v1` · 冻结包契约
 
 > 签字前允许勘误笔误；签字后变更须新 OQ 修订号，禁止静默改阈值。
 

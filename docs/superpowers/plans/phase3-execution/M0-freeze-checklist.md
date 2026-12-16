@@ -1,24 +1,21 @@
-# M0 Freeze Checklist（r6）
+# M0 Freeze Checklist（r7）
 
 ## 门禁
 
-- [x] Authoring & Pre-review（含 r6）  
-- [ ] Formal Design Freeze Review（**暂不进入**）  
+- [x] Authoring & Pre-review（含 r7）  
+- [ ] Formal Design Freeze Review  
 - [ ] M0 FROZEN  
 
-## r6 P0/P1
+## r7
 
-- [x] D30 parse jobs + claim SQL status  
-- [x] D31 incremental freshness  
-- [x] D32 partial close  
-- [x] D33 idempotency fingerprint  
-- [x] PSL pin + domain golden  
-- [x] Matrix TC 增补  
+- [x] backlink max_attempts + 失败机  
+- [x] ruleset r6 + 历史兼容说明  
+- [x] PSL include_private + sha256  
+- [x] 并发幂等 G19/G20  
+- [x] incremental 时间优先级  
 
 ## OQ 签字
 
 - [ ] OQ1 · [ ] OQ2 · [x] OQ3 · [ ] OQ4 · [ ] OQ5 · [ ] OQ6 · [x] OQ7  
 
-| 角色 | 结论 |
-| --- | --- |
 | Formal | NOT FROZEN |

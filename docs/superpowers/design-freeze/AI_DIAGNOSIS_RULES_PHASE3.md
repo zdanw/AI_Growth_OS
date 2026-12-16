@@ -6,7 +6,14 @@
 
 **全局：** 风险信号措辞；站点时区日；中文模板权威；GSC 禁止 `observed_zero`；仅 **published** 外链头；**R4 仅 `freshness_status='fresh'` 边可计数**（unknown/stale 不计且可 blocked）。
 
-**ruleset_version：** `phase3-r5-geo-v1`
+**ruleset_version（当前）：** `phase3-r6-geo-v1`
+
+| 版本 | 语义 |
+| --- | --- |
+| `phase3-r5-geo-v1` | 历史：D29 fresh-only；**不含** D31 增量来源时间优先级、D32 partial≠official |
+| `phase3-r6-geo-v1` | **现行**：D31/D36 freshness；D32 partial 仅 observational；parse 与 Run 分离不影响 finding 物化身份 |
+
+**兼容：** 不重写历史 diagnosis；旧 run 保留其 `ruleset_version` 快照语义。
 
 ---
 
@@ -29,7 +36,7 @@
 
 P25/median：**nearest-rank** — 升序 `a[0..n-1]`，秩 `i = max(0, ceil(p/100*n)-1)`。
 
-### Freshness × R4（D29）
+### Freshness × R4（D29 门禁 · 赋值算法见 D31/D36）
 
 | freshness_status | R4 处理 |
 | --- | --- |
@@ -37,7 +44,8 @@ P25/median：**nearest-rank** — 升序 `a[0..n-1]`，秩 `i = max(0, ceil(p/10
 | `stale` | **不计入**；页级可 `blocked(backlink_stale)` |
 | `unknown` | **不计入**；页/规则级 `blocked(backlink_freshness_unknown)` 或 `insufficient_coverage` |
 
-核心过滤：**`freshness_status = 'fresh'`**（禁止用「非 stale」放行 unknown）。
+核心过滤：**`freshness_status = 'fresh'`**。  
+增量赋值：行级合法 `last_seen_at_source` → job `source_snapshot_date` → 否则 unknown（**禁止** `last_observed_at`）。
 
 ---
 

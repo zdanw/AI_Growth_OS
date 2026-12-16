@@ -27,10 +27,10 @@
 
 | 文档 | 状态 |
 | --- | --- |
-| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.4.1+r6** — D17–D33；**NOT FROZEN** |
-| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.4.1+r6** — Pre-review；Formal 未开 |
+| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.4.1+r7** — D17–D36；**NOT FROZEN** |
+| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.4.1+r7** — Pre-review；Formal 未开 |
 | [M0 门禁](reviews/2026-12-16-phase3-m0-authoring-gate.md) | 可编制，不可正式冻结 |
 | [冻结包 PHASE3](design-freeze/) | `*_PHASE3*` / contracts — **PRE-REVIEW DRAFT** |
 | [phase3-execution/](plans/phase3-execution/) | LEDGER · Checklist · OQ 草案 |
 
-当前阶段：**M0 冻结包预审（r6）** — 仍 **NOT FROZEN**。见 [`m0-r6-review`](reviews/2026-12-16-phase3-m0-r6-review.md)。不授权 M1/M2。
+当前阶段：**M0 冻结包预审（r7）** — 仍 **NOT FROZEN**。见 [`m0-r7-review`](reviews/2026-12-16-phase3-m0-r7-review.md)。不授权 M1/M2。
