@@ -2,7 +2,8 @@
 
 **日期：** 2026-12-16  
 **基线：** M0 FROZEN `31b6a2a` · 一期 `DATA_DICTIONARY`/`openapi-frozen` · 二期 `*_PHASE2` + 现网模型  
-**结论：** **可对接，带条件** — 主数据面与诊断/Agent 扩展路径成立；发现 **3 个对接缺口**（实现前应补契约或对齐一期语义），另有文档卫生项。
+**结论：** **可对接，带条件** — 主数据面与诊断/Agent 扩展路径成立；字典 JOIN 面另有若干未闭合列/FK（见 G4+）。  
+**交叉验证：** [数据面 JOIN](e0cd0102-bf28-427e-ad6c-463b7b7034a6) · [Phase2 实现](74c8fb81-1ec7-4e41-8227-2b40c99202af)。
 
 ---
 
@@ -77,18 +78,42 @@ OpenAPI 有 Bank/Run/Findings 路径，**缺与二期 `diagnosis_findings` 同�
 一期允许 money 页尚未绑定 identity。R4 要求 money + rankable + `url_identity_id` 维观测。  
 若 identity 为空，页会静默不进 NEED 组 — 应在规则 `data_quality_gate` / 实现中显式 `blocked(money_identity_missing)`，避免「组样本不足」与「未绑定」混淆。
 
+### G4 — `backlink_edges` 缺 to 侧身份列（字典未闭合）
+
+当前 §2 字段表无 `to_url` / `to_url_identity_id`（或等价），而 R4 按页计域、`page_observations` UK 用 `url_identity_id`。  
+**建议：** 边表补 `to_url` + `to_url_identity_id`（解析用一期 IdentityResolver + `identity_rules_version`），或明文规定「仅 observations 持有页身份、边通过 job 物化关联」。
+
+### G5 — `url_identity_id` 缺显式 FK / 站点复合约束
+
+`backlink_page_observations` UK 含 `url_identity_id`，但未写 `FK → url_identities` 与二期风格 `(site_id, id)` 复合 FK。  
+**建议：** 对齐一期/二期复合 FK，防跨站 identity。
+
+### G6 — 规则门禁列未进字典
+
+Rules 使用 `has_linking_sites_sample`、`observed_with_links`；字典仅见 `page_observation_status` 等。  
+**建议：** 落列，或增加「派生规则」一节（由 status/边计数计算）。
+
+### G7 — `backlink_coverage` / competitor_sets 列清单过薄
+
+§4/§5 几乎只有索引；R4 读 coverage 头缺少可核对字段表。
+
+### G8 — `geo_runs` 缺 `UK (site_id, id)`
+
+`geo_parse_jobs (site_id, run_id)` 复合 FK 依赖父表 UK；`backlink_import_jobs` 已写 `UK (site_id, id)`，`geo_runs` 未写。  
+**建议：** 补与 `diagnosis_runs` 同构的 `UK (site_id, id)`。
+
 ---
 
 ## RISK（可知可控 · 含二期实现对勘）
 
 | 项 | 说明 |
 | --- | --- |
-| **RISK-EXT** | 二期冻结文案写「R4-LINK-EXT **不输出任何 findings**」（`AI_DIAGNOSIS_RULES.md` §7），但实现 `ExternalLinkPlaceholderRule` **物化 1 条** `blocked/not_implemented` finding，且被 `test_r4_link_ext_*` 锁定。三期下线相对**代码**清晰；M1 须同步改测试与报告文案，并可选勘误二期文档措辞。 |
-| **RISK-M3** | `agent_orchestrator` / `routes_agent` **INNER JOIN** `finding_id`；D18 在 `finding_id` 可空后、API 改编排前开 GEO 会丢行。必须：A–D → 改多态读 → 再 F。 |
-| R4 替换 | 注销 `ExternalLinkPlaceholderRule`；`CURRENT_RULESET_VERSION` → `phase3-r6-geo-v1`。 |
+| **RISK-EXT** | 二期文档「EXT 零 finding」vs 实现物化 1 条 blocked；M1 改测/文案。 |
+| **RISK-M3** | `finding_id` INNER JOIN 硬编码；D18 须先改读再开 GEO。列名将演进为 `seo_finding_id`（契约），双写期须写清。 |
+| **RISK-ID** | `to_url`→identity 须钉一期 `identity_rules_version`，否则与 money/LPV join 漂移。 |
+| **RISK-SNAP** | R4「当前 published 头」vs 诊断 evidence 快照时点需实现统一（Matrix B9）。 |
+| R4 替换 | 注销 EXT；`CURRENT_RULESET_VERSION` → `phase3-r6-geo-v1`。 |
 | PSL / 证据物化 | 同前；勿回写旧 diagnosis run。 |
-
-补充核对来源：Phase2 实现对接 agent `74c8fb81-1ec7-4e41-8227-2b40c99202af`。
 
 ---
 
@@ -104,10 +129,9 @@ OpenAPI 有 Bank/Run/Findings 路径，**缺与二期 `diagnosis_findings` 同�
 
 **FROZEN 后、M1 开工前建议最小勘误包：**
 
-1. 统一删站错误码与是否引入 `sites.lifecycle`（G1）。  
-2. 补全 `geo_findings`（及关联快照/题库）字典列（G2）— 可与 M2 授权捆绑，但不要拖到写代码时才发现。  
-3. R4 gate 明确 money identity 缺失（G3）。  
-4. ~~升格 Agent/Chat 增量文档状态~~（已完成）。
+1. 删站对齐一期（G1）。  
+2. 补全 `geo_findings`/题库/快照列（G2）；外链边 to 身份 + observations FK + coverage 列 + `geo_runs` UK（G4–G8）。  
+3. R4 gate：`money_identity_missing`；规则列落入字典或写派生规则（G3/G6）。  
+4. ~~Agent/Chat 页眉~~（已完成）。
 
-**不阻断「能对接」的判断；阻断的是「不经勘误直接按 retention 原文实现删站」。**  
-**实现侧提醒：** 现网尚无三期表/路由属正常（M0 未授权代码）；M1 须处理 RISK-EXT 测试与 ruleset 常量切换。
+**不阻断「能对接」；阻断的是未勘误就按薄字典/错误删站语义落库。**
