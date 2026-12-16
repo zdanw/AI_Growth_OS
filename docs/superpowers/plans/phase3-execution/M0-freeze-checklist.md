@@ -1,24 +1,29 @@
-# M0 Freeze Checklist（r4 补丁后）
+# M0 Freeze Checklist（r5）
 
 ## 门禁
 
 - [x] Authoring & Pre-review  
-- [x] r4 P0 契约补丁（D21–D24）写入文档  
-- [ ] Formal Design Freeze Review（**暂不建议进入**，待预审通过）  
+- [x] r4 / r5 契约补丁写入文档  
+- [ ] Formal Design Freeze Review（**暂不进入**）  
 - [ ] M0 FROZEN  
 
-## r4 P0
+## r5 P0
 
-- [x] GSC linking_sites 主路径 + 样例  
-- [x] scope 完整 UK + generation 范围  
-- [x] force_reimport 与幂等 UK 分离  
-- [x] citation note + list_completeness  
-- [x] Matrix ≥35（36）+ fixture 列  
-- [x] OPENAPI / Queue / Retention 加厚  
+- [x] D25 scopes 锁 + publish 事务含 is_current  
+- [x] R4 仅 fresh；unknown blocked  
+- [x] GEO close / bank / runs / findings API + 强制幂等  
+
+## r5 P1
+
+- [x] scope_hash + golden  
+- [x] citation verification events  
+- [x] domain_norm_v1 + golden  
+- [x] Matrix 实数 + TC  
+- [x] Queue fencing + 删站同锁  
 
 ## OQ 签字关闭
 
-- [ ] OQ1（含 r4 linking_sites 修订）  
+- [ ] OQ1  
 - [ ] OQ2  
 - [x] OQ3  
 - [ ] OQ4  
@@ -28,13 +33,13 @@
 
 ## Formal 条件
 
-- [ ] OQ1–7 全关（签字）  
+- [ ] OQ1–7 签字关闭  
 - [ ] 冻结包无冲突  
-- [ ] P0 夹具对照 Matrix  
+- [ ] P0 夹具/TC 对照  
 - [ ] 签字 + commit SHA  
 
 | 角色 | 结论 |
 | --- | --- |
 | 产品 OQ | |
 | 技术 OQ | |
-| Formal | NOT FROZEN / FROZEN |
+| Formal | NOT FROZEN |

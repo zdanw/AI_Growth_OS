@@ -1,0 +1,47 @@
+{
+  "algorithm": "sha256_v1",
+  "notes": [
+    "Numbers: 1 and 1.0 canonicalize to integer 1",
+    "target_pages is a set-semantic array: dedupe + Unicode sort",
+    "Strings NFC; object keys sorted by Unicode code point"
+  ],
+  "cases": [
+    {
+      "id": "number_int_vs_float",
+      "inputs": [
+        {"export_kind": "gsc_linking_sites", "n": 1},
+        {"export_kind": "gsc_linking_sites", "n": 1.0}
+      ],
+      "canonical_json": "{\"export_kind\":\"gsc_linking_sites\",\"n\":1}",
+      "sha256_hex": "23e59ec3f2a883a4da5eef797ee70beedd6a84f01efd26333157f2b84713047c"
+    },
+    {
+      "id": "target_pages_order_and_dup",
+      "inputs": [
+        {"export_kind": "gsc_linking_sites", "target_pages": ["/a", "/b"]},
+        {"export_kind": "gsc_linking_sites", "target_pages": ["/b", "/a"]},
+        {"export_kind": "gsc_linking_sites", "target_pages": ["/a", "/a", "/b"]}
+      ],
+      "canonical_json": "{\"export_kind\":\"gsc_linking_sites\",\"target_pages\":[\"/a\",\"/b\"]}",
+      "sha256_hex": "6225a7a5a77e80cba4a0e93a745463abf373ce20a6c9716c39012785f4c75b91"
+    },
+    {
+      "id": "unicode_nfc",
+      "inputs": [
+        {"export_kind": "gsc_linking_sites", "label": "é"},
+        {"export_kind": "gsc_linking_sites", "label": "e\u0301"}
+      ],
+      "canonical_json": "{\"export_kind\":\"gsc_linking_sites\",\"label\":\"é\"}",
+      "sha256_hex": "4b31f679c7bcdcf5107c920b4541f08c1fdfa711d31175660db020f6da53a688"
+    },
+    {
+      "id": "object_key_order",
+      "inputs": [
+        {"b": 1, "a": 2, "export_kind": "x"},
+        {"a": 2, "b": 1, "export_kind": "x"}
+      ],
+      "canonical_json": "{\"a\":2,\"b\":1,\"export_kind\":\"x\"}",
+      "sha256_hex": "c286b54ff4fe02619ef655b8e053b50e7c0b39a654bd42a83930bd907c4306da"
+    }
+  ]
+}

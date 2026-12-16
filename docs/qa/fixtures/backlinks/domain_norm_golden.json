@@ -1,0 +1,12 @@
+{
+  "algorithm": "domain_norm_v1",
+  "rule": "lowercase; strip scheme/port/path; strip trailing dot; registrable domain (eTLD+1 / PSL); sentinel _gsc_aggregate_ unchanged",
+  "cases": [
+    {"input": "WWW.Blog.Example.COM.", "expected": "example.com"},
+    {"input": "https://www.example.com/path", "expected": "example.com"},
+    {"input": "news.example.org", "expected": "example.org"},
+    {"input": "blog.foo.com", "expected": "foo.com"},
+    {"input": "_gsc_aggregate_", "expected": "_gsc_aggregate_"},
+    {"input": "Example.COM", "expected": "example.com"}
+  ]
+}

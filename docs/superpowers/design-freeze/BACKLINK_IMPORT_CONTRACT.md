@@ -1,69 +1,60 @@
-# BACKLINK_IMPORT_CONTRACT（编制稿 · PRE-REVIEW · r4）
+# BACKLINK_IMPORT_CONTRACT（编制稿 · PRE-REVIEW · r5）
 
 **状态：** PRE-REVIEW DRAFT — 非 FROZEN  
-**对齐：** OQ-FINAL-1 + **r4 P0-1**（linking sites 主数据）
+**对齐：** OQ-FINAL-1 · r4 linking_sites · **r5** freshness / domain_norm / scope 锁
 
 ## 1. provider / export_kind / mode
 
 | provider | export_kind | 默认 mode | is_sampled | 用途 |
 | --- | --- | --- | --- | --- |
-| gsc | **`gsc_linking_sites`** | full_snapshot | true | **R4 NEED/GAP 主输入**：页面→真实 from_domain |
-| gsc | `gsc_top_linked_pages` | full_snapshot | true | 辅助：发现热门被链页 + external_link_count；** alone 不算 referring domains** |
+| gsc | **`gsc_linking_sites`** | full_snapshot | true | R4 主输入 |
+| gsc | `gsc_top_linked_pages` | full_snapshot | true | 辅助；不算 referring domains |
 | competitor_csv | `competitor_csv` | full_snapshot | false | GAP 竞品侧 |
 | manual_csv | `manual_csv` | 声明 | 声明 | 人工边 |
 
 **硬规则：**  
-- R4-NEED / 本站侧 R4-GAP **只消费** `export_kind=gsc_linking_sites`（及 manual 真域）边。  
-- `gsc_top_linked_pages` **不得**写入可被 R4 计数的 from_domain；若保留行，`from_domain` 必须为 `_gsc_aggregate_` 且 `has_linking_sites_sample=false`。  
-- 禁止用 top_linked 的「外部链接数」替代 distinct referring domains。
+- R4 只消费 linking_sites / manual 真域，且 **`freshness_status='fresh'`**。  
+- top_linked 不得驱动域计数。  
+- **样本边界：** R4 只评估 **实际采到 linking_sites 样本** 的 money pages；**不得**推断未进入 GSC Top Linked Pages 的页「没有外链」。  
+- GSC Links 为抽样，表可能 ≤1000 行；证据须声明 `is_sampled=true`。
 
-## 2. GSC linking sites（OQ1 主路径 · 终值修订）
+## 2. GSC linking sites（OQ1）
 
-**UI 路径：** Search Console → 链接 → 外部链接 → 选择目标网页 → **热门链接的网站**（Top linking sites）→ 导出。  
-可多页导出后合并为单 CSV，或多次 import（同一 `extraction_scope` 须声明 `target_pages[]`）。
-
-| CSV 列 | 映射 |
-| --- | --- |
-| 网站 / Site / Source | `from_domain`（必填，真实域） |
-| 链接数 等 | 可选元数据 |
-| （请求/scope 注入） | `to_url` = 当前下钻的目标页（每个文件或每行必须有 to_url） |
-
-合并文件推荐列：`to_url,from_domain`（可选 `from_url,link_count`）。
-
-**样例：** `docs/qa/fixtures/backlinks/gsc_linking_sites.sample.csv`
-
-`extraction_scope` 示例：
-
-```json
-{
-  "export_kind": "gsc_linking_sites",
-  "target_pages": ["https://example.com/", "https://example.com/product/a"],
-  "ui_path": "gsc_links/top_linking_sites"
-}
-```
-
-未出现在任一 linking_sites 行的 money page → `not_in_sample`（不是 observed_zero）。
+路径：链接 → 外部链接 → 选定网页 → 热门链接的网站 → 导出。  
+列：`to_url,from_domain`（可选 from_url, link_count）。  
+样例：`docs/qa/fixtures/backlinks/gsc_linking_sites.sample.csv`。  
+未出现页 → `not_in_sample`（非 observed_zero）。
 
 ## 3. GSC top linked pages（辅助）
 
-列：`网页→to_url`，`外部链接数→external_link_count`。  
-样例：`gsc_top_linked_pages.sample.csv`。  
-**不驱动 R4 域计数。**
+样例：`gsc_top_linked_pages.sample.csv`。不驱动 R4。
 
 ## 4. 竞品 CSV（OQ4）
 
-必填 `from_domain,to_url`；样例 `competitor_links.sample.csv`。
+必填 `from_domain,to_url`。导入前 **`domain_norm_v1`**（与 GSC 同：eTLD+1）。
 
-## 5. 幂等与 force_reimport
+## 5. 域名规范化
 
-- 普通：同 scope+fingerprint 已 published → 返回原 job。  
-- `force_reimport=true`：不受 published 幂等 UK 阻挡；新 generation；审计强制。  
+见 DATA_DICTIONARY §14 `domain_norm_v1`；golden：`domain_norm_golden.json`。
 
-## 6. 错误码
+## 6. Freshness
+
+- full_snapshot：**必须**尽量提供可确认的 `source_snapshot_date`；缺失 → 全部边 `unknown` → **R4 blocked**。  
+- **禁止**用 `created_at` / `imported_at` 代替来源快照日。  
+- τ：OQ5 `tau_snap_days=30` / `tau_edge_days=90`。
+
+## 7. 发布与 force_reimport
+
+- 经 `backlink_import_scopes` 行锁分配 generation；头切换同事务（Dictionary §0）。  
+- 普通：fingerprint 幂等返回原 published。  
+- force：新 generation；旧保留；失败不毁旧头；审计 force + head_switch。
+
+## 8. 错误码
 
 | 条件 | 码 |
 | --- | --- |
-| gsc_linking_sites 缺 from_domain/to_url | 422 |
-| 用 top_linked 声称可跑 R4-NEED | 422 `insufficient_export_kind` |
-| 写入 observed_zero（gsc） | invariant |
-| 文件 >20MB / 坏编码 | 422 |
+| linking_sites 缺 from_domain/to_url | 422 |
+| top_linked 声称可 R4 | 422 `insufficient_export_kind` |
+| gsc observed_zero | invariant |
+| 域规范化失败 | 422 |
+| >20MB / 坏编码 | 422 |

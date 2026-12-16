@@ -1,90 +1,114 @@
-# OPENAPI_PHASE3（编制稿 · PRE-REVIEW · r4）
+# OPENAPI_PHASE3（编制稿 · PRE-REVIEW · r5）
 
 **状态：** PRE-REVIEW DRAFT — 非 FROZEN  
 **前缀：** `/api/v1/sites/{site_id}` · **Auth：** JWT（同一期）
 
-## 1. POST /backlinks/imports
+---
 
-**Content-Type:** multipart/form-data  
+## 1. Backlinks
 
-| 字段 | 必填 | 说明 |
+### POST /backlinks/imports
+
+multipart；字段同 r4（file, source_provider, export_kind, import_mode, extraction_scope, competitor_key?, force_reimport?, source_snapshot_date?）。
+
+**200：** `{ job_id, status, generation?, extraction_scope_hash, deduped_from_job_id }`  
+错误：`validation_error` | `insufficient_export_kind` | `not_found`。
+
+### GET /backlinks/edges · /page-observations · /coverage · /opportunities
+
+按完整 scope（`scope_hash` 或 `current=true`）；edges 含 `freshness_status`、规范化 `from_domain`。
+
+---
+
+## 2. Question Bank
+
+| 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| file | yes | CSV ≤20MB |
-| source_provider | yes | gsc\|competitor_csv\|manual_csv |
-| export_kind | yes | gsc_linking_sites\|gsc_top_linked_pages\|competitor_csv\|manual_csv |
-| import_mode | yes | full_snapshot\|incremental_merge |
-| extraction_scope | yes | JSON 字符串；须含 export_kind |
-| competitor_key | 条件 | competitor 必填 |
-| force_reimport | no | default false |
-| source_snapshot_date | 建议 | date |
+| POST | `/geo/question-banks` | 创建 draft bank（questions[]） |
+| GET | `/geo/question-banks` | 列表 |
+| GET | `/geo/question-banks/{bank_id}` | 详情 |
+| POST | `/geo/question-banks/{bank_id}/versions` | 新 version（draft） |
+| POST | `/geo/question-bank-versions/{id}/publish` | draft→published；旧 published→superseded |
+| GET | `/geo/question-bank-versions/{id}` | 读 version+questions |
 
-**200 响应：**
+错误：非法状态 422；跨站 404。
 
-```json
-{
-  "job_id": "uuid",
-  "status": "queued|published",
-  "generation": 1,
-  "extraction_scope_hash": "hex",
-  "deduped_from_job_id": null
-}
-```
+---
 
-幂等命中时 `deduped_from_job_id` 非 null，status=published。
+## 3. GEO Runs 生命周期
 
-| 错误 | HTTP | code |
-| --- | --- | --- |
-| 缺字段/列 | 422 | validation_error |
-| export_kind 不足以支撑 R4 | 422 | insufficient_export_kind |
-| 超大/编码 | 422 | validation_error |
-| 跨站 | 404 | not_found |
+### POST /geo/runs — **强制幂等**
 
-## 2. GET /backlinks/edges
+**Headers：** `Idempotency-Key: <string>` **必填**（缺 → 422 `idempotency_key_required`）。
 
-Query：`scope_hash`（必填或与 current=true）；`generation`；`export_kind`；`limit/cursor`。  
-**200：** `{ items:[{from_domain,to_url,export_kind,freshness_status,...}], next_cursor }`
+**Body：** `{ "bank_version_id": "uuid", "platforms": ["chatgpt","gemini"] }`
 
-## 3. GET /backlinks/page-observations
+**行为：** 创建 run=`open` + 全量 pending slots；同站同 key 重放 → **200 原 run**（不新建 slots）。
 
-Query：同 scope；**200** 含 `has_linking_sites_sample`, `referring_domain_count`, `page_observation_status`。
+**200：** `{ run_id, status, expected_slots, completion_status, idempotent_replay: bool }`
 
-## 4. GET /backlinks/coverage · /opportunities
+### GET /geo/runs
 
-coverage：按完整 scope 返回 is_current。  
-opportunities：候选 GAP 只读预览（非 finding）。
+Query：`status`, `limit`, `cursor` → run 摘要列表。
 
-## 5. GEO
+### GET /geo/runs/{run_id}
 
-**POST /geo/runs** body：`{ bank_version_id, platforms[] }` → 创建 pending slots。  
+详情：status、completion、slot 计数（pending/captured/unavailable/skipped）、bank_version_id、closed_at。
 
-**PATCH .../slots/{id}** body：`{ slot_status, status_reason }` — 仅 pending→unavailable|skipped。  
+### GET /geo/runs/{run_id}/slots
 
-**PUT .../slots/{id}/answer** body：
+列表：slot_id, question_id, platform, slot_status；可选 `include_answer=true`。
 
-```json
-{
-  "answer_text": "...",
-  "cited_urls": ["https://..."],
-  "citation_list_completeness": "complete|partial|unknown"
-}
-```
+### PUT /geo/runs/{run_id}/slots/{slot_id}/answer
 
-**POST .../citation-verify**（可选）body：manual 确认字段（note/by 由服务端取当前用户）。  
+Body：`answer_text`, `cited_urls`, `citation_list_completeness`。pending→captured。
 
-**GET .../metrics** → per-metric value + grade + Nc/Mc。  
+### PATCH /geo/runs/{run_id}/slots/{slot_id}
 
-| 错误 | code |
+Body：`slot_status` ∈ unavailable|skipped；`status_reason`。仅自 pending。
+
+### POST /geo/runs/{run_id}/close  ★ 队列触发点
+
+**前置：** run=`open`。  
+**行为：**  
+1. 结算 completion：无 pending → `complete`；仍有 pending → **422** `pending_slots_remain`（或产品允许强制 close→`partial`：**MVP 允许** body `{ "allow_partial": true }` 将剩余 pending 标 skipped 后 close）。  
+2. run → `closed`；写 `closed_at`。  
+3. **入队** `geo_parse`（Queue）。  
+
+**200：** `{ run_id, status: "closed", completion_status, parse_job_enqueued: true }`
+
+### POST /geo/runs/{run_id}/slots/{slot_id}/citation-verify
+
+Manual 确认；写 answer 当前列 + **append** `geo_citation_verification_events`。
+
+### GET /geo/runs/{run_id}/slots/{slot_id}/citation-events
+
+验证事件时间线（审计只读）。
+
+### GET /geo/runs/{run_id}/metrics
+
+close+parse 后可用；per-metric value/grade + Nc/Mc。
+
+### GET /geo/findings
+
+Query：`run_id?`, `rule_id?`, `status?`, cursor。GEO 诊断只读。
+
+---
+
+## 4. Agent
+
+既有 approve/dismiss；`source_kind` / 多态 FK。  
+GEO 写入：`403 geo_tasks_disabled` 直至迁移 F。
+
+---
+
+## 5. 幂等 / 权限 / 错误
+
+| 接口 | Idempotency-Key |
 | --- | --- |
-| 非法槽位迁移 | 422 invalid_slot_transition |
-| 改正文 | 409 write_once |
-| manual 缺注 | 422 |
+| POST /geo/runs | **强制** |
+| POST /backlinks/imports | 可选（另有 fingerprint UK） |
+| 其他写 | 建议 |
 
-## 6. Agent
-
-既有 approve/dismiss/…；响应含 `source_kind`, `seo_finding_id`, `geo_finding_id`。  
-GEO 创建：`403 geo_tasks_disabled` 直至迁移门禁 F。
-
-## 7. 幂等 / 权限
-
-写操作：`Idempotency-Key` 可选（同二期建议）。  
-仅站点管理员 JWT；跨站 404。
+跨站 → 404。  
+常见码：`invalid_slot_transition` | `write_once` | `idempotency_key_required` | `run_not_open` | `pending_slots_remain` | `jobs_in_flight`。
