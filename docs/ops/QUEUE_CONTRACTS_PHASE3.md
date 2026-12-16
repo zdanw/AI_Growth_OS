@@ -54,4 +54,5 @@ RETURNING *;
 
 ## 删站 / GEO suggestion
 
-同 r6（站点锁；`geo_tasks_enabled`）。
+删站：见 retention **ERRATA-1**（`409 site_busy`，无 `sites.lifecycle`）。  
+GEO suggestion：仅 `geo_tasks_enabled` 后入二期 suggestion 队列。

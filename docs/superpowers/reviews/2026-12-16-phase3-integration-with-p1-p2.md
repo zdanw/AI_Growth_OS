@@ -2,7 +2,7 @@
 
 **日期：** 2026-12-16  
 **基线：** M0 FROZEN `31b6a2a` · 一期 `DATA_DICTIONARY`/`openapi-frozen` · 二期 `*_PHASE2` + 现网模型  
-**结论：** **可对接，带条件** — 主数据面与诊断/Agent 扩展路径成立；字典 JOIN 面另有若干未闭合列/FK（见 G4+）。  
+**结论：** **可对接** — 主数据面成立；**G1–G8 已由 ERRATA-1 闭合**（`2026-12-16-phase3-m0-errata-1.md`）。  
 **交叉验证：** [数据面 JOIN](e0cd0102-bf28-427e-ad6c-463b7b7034a6) · [Phase2 实现](74c8fb81-1ec7-4e41-8227-2b40c99202af)。
 
 ---
@@ -17,9 +17,9 @@
 | `ruleset_version` / finding 物化 | **PASS**（字段可承载；现网仍固定 `ruleset-1.0.0`） |
 | Agent HITL 状态机 + D18 多态迁移 | **PASS**（契约）；实现 **未开始**（见 RISK-M3） |
 | Queue lease / max_attempts 模式 | **PASS**（与二期 run 领取同构） |
-| 删站并发与错误码 | **GAP** |
-| `geo_findings` 等表在字典中的完整列定义 | **GAP** |
-| Agent/Chat 三期增量页眉 DRAFT | **已修**（`6ed0285` 升格 FROZEN） |
+| 删站并发与错误码 | **ERRATA-1 已对齐一期 `409 site_busy`** |
+| 字典 JOIN（edges/obs/coverage/geo_*） | **ERRATA-1 已补列** |
+| Agent/Chat 页眉 | **已修** |
 
 ---
 
@@ -53,54 +53,9 @@
 
 ---
 
-## GAP（实现前应处理）
+## GAP → ERRATA-1（已处理）
 
-### G1 — 删站：`lifecycle` 与错误码不一致
-
-| | 一期 | 三期 retention |
-| --- | --- | --- |
-| 忙冲突 | `409 site_busy`（openapi-frozen） | `422 jobs_in_flight` |
-| 中间态 | 无 `sites.lifecycle` 列（模型仅有 name/domain/…） | 假定 `UPDATE sites SET lifecycle='deleting'` |
-
-**建议（择一写入冻结勘误）：**  
-A) 三期删站对齐一期：`409 site_busy`，用站点行锁 + 禁入队标志表/Redis，**不**新增 `sites.lifecycle`；或  
-B) 一期兼容扩展：正式增加 `sites.lifecycle`，并统一错误码到一期词汇。
-
-### G2 — `geo_findings` / metrics 快照在 `DATA_DICTIONARY_PHASE3` 过薄
-
-字典 §10–12 仅写「同前；Agent UK 与 D18 不变」，但 Chat/Retention/Rules 大量引用 `geo_findings`、metric snapshots、question banks。  
-OpenAPI 有 Bank/Run/Findings 路径，**缺与二期 `diagnosis_findings` 同级别的列级字典**（status、rule_id、evidence、UK、FK 到 run/site）。
-
-**建议：** M2 开工前补一节完整 `geo_findings` / `geo_metric_snapshots` / question_bank 表定义（仍属契约勘误，非功能扩展）。
-
-### G3 — `money_pages.url_identity_id` 可空
-
-一期允许 money 页尚未绑定 identity。R4 要求 money + rankable + `url_identity_id` 维观测。  
-若 identity 为空，页会静默不进 NEED 组 — 应在规则 `data_quality_gate` / 实现中显式 `blocked(money_identity_missing)`，避免「组样本不足」与「未绑定」混淆。
-
-### G4 — `backlink_edges` 缺 to 侧身份列（字典未闭合）
-
-当前 §2 字段表无 `to_url` / `to_url_identity_id`（或等价），而 R4 按页计域、`page_observations` UK 用 `url_identity_id`。  
-**建议：** 边表补 `to_url` + `to_url_identity_id`（解析用一期 IdentityResolver + `identity_rules_version`），或明文规定「仅 observations 持有页身份、边通过 job 物化关联」。
-
-### G5 — `url_identity_id` 缺显式 FK / 站点复合约束
-
-`backlink_page_observations` UK 含 `url_identity_id`，但未写 `FK → url_identities` 与二期风格 `(site_id, id)` 复合 FK。  
-**建议：** 对齐一期/二期复合 FK，防跨站 identity。
-
-### G6 — 规则门禁列未进字典
-
-Rules 使用 `has_linking_sites_sample`、`observed_with_links`；字典仅见 `page_observation_status` 等。  
-**建议：** 落列，或增加「派生规则」一节（由 status/边计数计算）。
-
-### G7 — `backlink_coverage` / competitor_sets 列清单过薄
-
-§4/§5 几乎只有索引；R4 读 coverage 头缺少可核对字段表。
-
-### G8 — `geo_runs` 缺 `UK (site_id, id)`
-
-`geo_parse_jobs (site_id, run_id)` 复合 FK 依赖父表 UK；`backlink_import_jobs` 已写 `UK (site_id, id)`，`geo_runs` 未写。  
-**建议：** 补与 `diagnosis_runs` 同构的 `UK (site_id, id)`。
+原 G1–G8 已落入字典 / retention / Rules / Agent 契约；详见 `2026-12-16-phase3-m0-errata-1.md`。
 
 ---
 
@@ -127,11 +82,4 @@ Rules 使用 `has_linking_sites_sample`、`observed_with_links`；字典仅见 `
 
 **架构对接成立：** 三期是一/二期的 **append-only 扩展**（外链观测 + GEO 观测 + 层 6 真规则 + Agent 多态），没有要求改写一期核心事实表或二期 HITL 语义。
 
-**FROZEN 后、M1 开工前建议最小勘误包：**
-
-1. 删站对齐一期（G1）。  
-2. 补全 `geo_findings`/题库/快照列（G2）；外链边 to 身份 + observations FK + coverage 列 + `geo_runs` UK（G4–G8）。  
-3. R4 gate：`money_identity_missing`；规则列落入字典或写派生规则（G3/G6）。  
-4. ~~Agent/Chat 页眉~~（已完成）。
-
-**不阻断「能对接」；阻断的是未勘误就按薄字典/错误删站语义落库。**
+**ERRATA-1 已落地。** 仍须 LEDGER 显式授权后方可写 M1/M2 业务代码。

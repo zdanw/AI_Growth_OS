@@ -1,8 +1,8 @@
 # DATA_DICTIONARY_PHASE3（三期增量 · 编制稿）
 
-**状态：** **M0 FROZEN**（r7 · Formal PASS 2026-12-16）  
+**状态：** **M0 FROZEN**（r7 · Formal PASS）· **ERRATA-1**（对接一/二期 JOIN 闭合）  
 **性质：** 一/二期字典 **零修改**；append-only。  
-**对齐：** 设计 v0.4.1+r7（D17–D36）· ruleset `phase3-r6-geo-v1`。
+**对齐：** 设计 v0.4.1+r7（D17–D36）· ruleset `phase3-r6-geo-v1` · 对接复核 G1–G8。
 
 **通用：** uuid PK；timestamptz；site_id FK CASCADE。
 
@@ -94,17 +94,23 @@ CREATE UNIQUE INDEX uq_backlink_jobs_idempotent_published
 
 ## 2. `backlink_edges`
 
-| 字段 | 说明 |
-| --- | --- |
-| scope 身份列 | source_provider, extraction_scope_hash, competitor_key, generation |
-| from_domain_raw | text；导入原文（规范化前） |
-| from_domain | **规范化后**存库（= normalized；见 §14）；禁 linking_sites/competitor 用哨兵 |
-| domain_norm_version | text；如 `domain_norm_v1` |
-| psl_version | text；钉扎标识（如 `psl-2026-12-01`）；与 `include_private=true` 配套 |
-| freshness_status | `fresh`\|`stale`\|`unknown` |
-| last_seen_at_source | timestamptz yes；**仅**源文件可验证的来源观测日 |
-| last_observed_at | timestamptz；本系统再次见到该边的导入时刻（**不得**单独决定 freshness） |
-| raw_row_hash | 基于规范化行 |
+| 字段 | 类型 | null | 说明 |
+| --- | --- | --- | --- |
+| id | uuid | no | PK |
+| site_id | uuid | no | FK sites CASCADE；**UK (site_id, id)** |
+| import_job_id | uuid | no | 复合 FK `(site_id, import_job_id)` → jobs |
+| source_provider / extraction_scope_hash / competitor_key / generation | | no | scope 身份 |
+| export_kind | text | no | |
+| from_domain_raw | text | no | |
+| from_domain | text | no | domain_norm_v1 结果；禁 linking/competitor 哨兵 |
+| domain_norm_version / psl_version | text | no | |
+| to_url | text | no | 目标页原文（规范化前 URL 字符串） |
+| to_url_identity_id | uuid | yes | FK；解析失败可空，该边不计入页观测 |
+| identity_rules_version | int | yes | 解析所用一期规则版本（与 IdentityResolver 一致） |
+| freshness_status | text | no | fresh\|stale\|unknown |
+| last_seen_at_source | timestamptz | yes | |
+| last_observed_at | timestamptz | no | 系统再观测；**不作** freshness 证明 |
+| raw_row_hash | text | no | |
 
 ```sql
 CREATE UNIQUE INDEX uq_backlink_edges_scope_row
@@ -112,16 +118,24 @@ CREATE UNIQUE INDEX uq_backlink_edges_scope_row
     site_id, source_provider, extraction_scope_hash,
     (coalesce(competitor_key, '')), generation, raw_row_hash
   );
+-- to 身份：与一期同站约束
+ALTER TABLE backlink_edges
+  ADD CONSTRAINT fk_backlink_edges_to_identity
+  FOREIGN KEY (to_url_identity_id) REFERENCES url_identities(id) ON DELETE SET NULL;
 ```
 
-**R4 可计数边：**  
-`export_kind IN ('gsc_linking_sites','competitor_csv','manual_csv')`  
-AND `from_domain <> '_gsc_aggregate_'`  
-AND **`freshness_status = 'fresh'`**
+**R4 可计数边：** export_kind ∈ linking_sites/competitor/manual ∧ from_domain ≠ `_gsc_aggregate_` ∧ **freshness=`fresh`** ∧ `to_url_identity_id IS NOT NULL`。
 
 ## 3. `backlink_page_observations`
 
-同前 + scope 身份。`referring_domain_count` = 该页 **fresh** R4 可计数边的 distinct `from_domain`。
+| 字段 | 说明 |
+| --- | --- |
+| site_id, scope 身份, generation | |
+| url_identity_id | **NOT NULL**；复合 FK 风格见下 |
+| page_observation_status | `observed_with_links`\|`not_in_sample`\|`unknown`（GSC **禁** `observed_zero`） |
+| has_linking_sites_sample | bool **存储列**：该页在本 generation 是否 ≥1 条 R4 可计数边 |
+| referring_domain_count | int yes；仅 `has_linking_sites_sample` 时 = distinct fresh from_domain；否则 null |
+| import_job_id | 复合 FK |
 
 ```sql
 CREATE UNIQUE INDEX uq_backlink_page_obs_scope
@@ -129,114 +143,169 @@ CREATE UNIQUE INDEX uq_backlink_page_obs_scope
     site_id, source_provider, extraction_scope_hash,
     (coalesce(competitor_key, '')), generation, url_identity_id
   );
+-- 站点一致性：identity 必须同站（实现：FK url_identities + CHECK/应用校验 site_id）
+ALTER TABLE backlink_page_observations
+  ADD CONSTRAINT fk_backlink_page_obs_identity
+  FOREIGN KEY (url_identity_id) REFERENCES url_identities(id) ON DELETE RESTRICT;
 ```
 
-**CHECK：** `source_provider='gsc' ⇒ page_observation_status <> 'observed_zero'`
+**派生约定：** `observed_with_links` ⇔ `page_observation_status='observed_with_links'` ⇔ `has_linking_sites_sample=true`。  
+Rules 中的 `observed_with_links` **不是**独立列。
 
 ## 4. `backlink_coverage`
 
-```sql
-CREATE UNIQUE INDEX uq_backlink_coverage_scope_gen
-  ON backlink_coverage (
-    site_id, source_provider, extraction_scope_hash,
-    (coalesce(competitor_key, '')), generation
-  );
+| 字段 | 说明 |
+| --- | --- |
+| site_id + scope 身份 + generation | UK |
+| import_job_id | 复合 FK → published job |
+| export_kind | 本头主 export（linking_sites 优先） |
+| is_current | bool；每 scope 至多一个 true |
+| is_sampled | bool |
+| source_snapshot_date | date yes |
+| edge_count / page_observation_count | int |
+| published_at | timestamptz |
 
-CREATE UNIQUE INDEX uq_backlink_coverage_one_current
-  ON backlink_coverage (
-    site_id, source_provider, extraction_scope_hash,
-    (coalesce(competitor_key, ''))
-  )
-  WHERE is_current IS TRUE;
+```sql
+CREATE UNIQUE INDEX uq_backlink_coverage_scope_gen ON backlink_coverage (...generation);
+CREATE UNIQUE INDEX uq_backlink_coverage_one_current ON backlink_coverage (...) WHERE is_current IS TRUE;
 ```
 
-仅 published generation 可 `is_current`；切换必须在 §0 发布事务内。
+仅 published generation 可 `is_current`；切换在 §0 事务内。
 
 ## 5. `backlink_competitor_sets`
 
-不变。
+| 字段 | 说明 |
+| --- | --- |
+| site_id, competitor_key, generation | |
+| source_provider | competitor_csv |
+| extraction_scope_hash | |
+| import_job_id | |
+| domain_count | int；fresh 真域数 |
+| is_current | bool |
+
+UK：`(site_id, competitor_key, extraction_scope_hash, generation)`。
 
 ---
 
-## 6–8. GEO banks / runs / slots
+## 6. Question banks
 
-**Question bank：** versions 表；状态 `draft|published|superseded`。  
-
-**Runs（采集生命周期，D32）：**  
-`status` ∈ `open|closed|failed`（**不含** queued/running — 解析见 §8b）。  
-`completion_status` ∈ `complete|partial`：  
-- close 时 **无 pending** → `complete`  
-- close 时 **仍有 pending** 且 `allow_partial=true` → `partial`，**保留 pending**（不得批量改 skipped）  
-- close 后：禁止 PUT answer / PATCH slot（含 pending）；覆盖率分母仍用 expected_slots  
-
-**Run 创建幂等（D33 + D35 并发）：** 强制非空 `idempotency_key` + `request_fingerprint`。
-
-```sql
-CREATE UNIQUE INDEX uq_geo_runs_idempotency
-  ON geo_runs (site_id, idempotency_key);
-```
-
-| 列 | 说明 |
-| --- | --- |
-| idempotency_key | text NOT NULL |
-| request_fingerprint | text NOT NULL；sha256_v1(canonical `{bank_version_id, platforms}` 集合排序) |
-
-**并发仲裁：** UK 为最终裁判。插入冲突 → 再读已有行 → 指纹相同则返回原 Run（**不**再建 slots）；不同 → 409 `idempotency_key_conflict`。
-
-Slots 状态机见 GEO Contract。  
-`geo_slot_status_events`：append-only。
-
-## 8b. `geo_parse_jobs`（D30 · 与 Run 分离）
+### `geo_question_banks`
 
 | 字段 | 说明 |
 | --- | --- |
-| id, site_id, run_id | UK `(site_id, run_id)` |
-| status | `queued`\|`running`\|`succeeded`\|`failed` |
-| attempt_count / max_attempts | 默认 max=3 |
-| next_attempt_at | |
-| lease_owner / lease_token / lease_until | fencing |
-| last_error | yes |
-| created_at / completed_at | |
+| id, site_id | UK (site_id, id) |
+| name | text |
+| created_at / updated_at | |
 
-```sql
-CREATE UNIQUE INDEX uq_geo_parse_jobs_run
-  ON geo_parse_jobs (site_id, run_id);
-```
-
-**Close 事务：** `run.status→closed` + 插 `geo_parse_jobs(status=queued)` **同事务**；再对 worker 可见。  
-**状态机：** `queued→running→succeeded|failed`；失败可 `→queued`（退避后重试）；succeeded/failed 为终态（除非显式 requeue 运维，MVP 无）。  
-**禁止**把 `geo_runs.status` 改成 `running`/`queued`。
-
-## 9. `geo_raw_answers`
+### `geo_question_bank_versions`
 
 | 字段 | 说明 |
 | --- | --- |
-| answer_text / cited_urls | **write-once** |
-| citation_status 等判定列 | 当前值；变更必须追加 §9b 事件 |
-| citation_list_completeness | complete\|partial\|unknown |
-| verified_by / citation_verified_at / citation_verification_note | manual 必填 |
-| parser_version | 自动路径必填 |
-
-**CHECK：** manual ⇒ by/at/note 非空；自动 `confirmed_none` ⇒ list_completeness=`complete`。
-
-## 9b. `geo_citation_verification_events`（D26 · append-only）
-
-| 字段 | 说明 |
-| --- | --- |
-| id, answer_id, site_id | |
-| previous_status / new_status | |
-| verification_source | cited_urls\|answer_text\|manual |
-| verified_by | uuid；manual 必填 |
-| verification_note | text |
-| parser_version | text yes |
-| list_completeness | |
+| id, site_id, bank_id | 复合 FK → banks；**UK (site_id, id)** |
+| version_no | int |
+| status | draft\|published\|superseded |
+| questions | jsonb（有序；含 question_id, text, locale?） |
+| published_at | yes |
 | created_at | |
 
-每次 citation 判定变更 **先插事件再更新** answer 当前列。正文/cited_urls 仍不可改。
+每 bank 至多一个 published（部分唯一索引）。
 
-## 10–12. snapshots / findings / agent_tasks
+## 7. `geo_runs`
 
-同前；Agent 部分 UK 与 D18 不变。
+| 字段 | 说明 |
+| --- | --- |
+| id, site_id | **UK (site_id, id)**（供 parse_jobs 复合 FK） |
+| bank_version_id | 复合 FK → bank_versions |
+| status | open\|closed\|failed |
+| completion_status | complete\|partial\|null（open 时 null） |
+| platforms | jsonb 集合语义 |
+| expected_slots | int |
+| idempotency_key | NOT NULL |
+| request_fingerprint | NOT NULL |
+| closed_at / created_at | |
+
+```sql
+CREATE UNIQUE INDEX uq_geo_runs_site_id ON geo_runs (site_id, id);
+CREATE UNIQUE INDEX uq_geo_runs_idempotency ON geo_runs (site_id, idempotency_key);
+```
+
+Completion / partial / 幂等并发：见 GEO Contract · D32/D33/D35。
+
+## 8. `geo_collection_slots` / events
+
+| 字段 | 说明 |
+| --- | --- |
+| id, site_id, run_id | 复合 FK → geo_runs (site_id, id) |
+| question_id, platform | |
+| slot_status | pending\|captured\|unavailable\|skipped |
+| status_reason | yes |
+| UK | (run_id, question_id, platform) 且同站 |
+
+`geo_slot_status_events`：append-only（slot_id, from_status, to_status, actor_user_id, reason, created_at）。
+
+## 8b. `geo_parse_jobs`（D30）
+
+| 字段 | 说明 |
+| --- | --- |
+| id, site_id | UK (site_id, id) |
+| run_id | **复合 FK (site_id, run_id) → geo_runs** |
+| status | queued\|running\|succeeded\|failed |
+| attempt_count / max_attempts | DEFAULT 3 |
+| next_attempt_at, lease_*, last_error, created_at, completed_at | |
+
+```sql
+CREATE UNIQUE INDEX uq_geo_parse_jobs_run ON geo_parse_jobs (site_id, run_id);
+```
+
+Close 同事务插 queued；禁止改 `geo_runs` 为 running/queued。
+
+## 9–9b. answers / citation events
+
+同前（write-once 正文；判定列 + append-only events）。  
+`geo_raw_answers.slot_id` UK；复合 FK 含 site_id。
+
+## 10. `geo_metric_snapshots`
+
+| 字段 | 说明 |
+| --- | --- |
+| id, site_id, run_id | 复合 FK → geo_runs；UK (run_id) 或 (site_id, run_id) |
+| metrics | jsonb：per-metric `{value, grade, N|Nc|Mc, …}` |
+| parser_version | text |
+| created_at | |
+
+仅 parse job **succeeded** 后写入；write-once。
+
+## 11. `geo_findings`
+
+对齐二期 `diagnosis_findings` 粒度（无 causal_layer 整数）：
+
+| 字段 | 说明 |
+| --- | --- |
+| id, site_id | **UK (site_id, id)** |
+| run_id | 复合 FK → geo_runs |
+| finding_identity_hash | text；UK (run_id, finding_identity_hash) |
+| rule_id | GEO-* |
+| severity | low\|medium\|high |
+| title / detail | text |
+| evidence | jsonb |
+| status | open\|acknowledged\|dismissed\|blocked\|insufficient_data |
+| blocked_reason | yes |
+| metric_grade_at_open | official\|observational |
+| ruleset_version | text（geo 规则集，可与 SEO ruleset 同串或 `phase3-r6-geo-v1`） |
+| created_at | |
+
+**禁止**写入 `diagnosis_findings`（避免突破 causal_layer 1..6 CHECK）。
+
+## 12. `agent_tasks` 增量（D18 · 双写期）
+
+| 阶段 | 列 |
+| --- | --- |
+| 现网（二期） | `finding_id NOT NULL` → diagnosis_findings |
+| A–B | 新增可空 `source_kind`, `seo_finding_id`, `geo_finding_id`；回填 SEO 行：`source_kind='seo_finding'`, `seo_finding_id=finding_id` |
+| C 后 | `finding_id` 可空；读路径按 `source_kind` |
+| 稳态 | SEO 用 `seo_finding_id`；GEO 用 `geo_finding_id`；旧 `finding_id` 可保留作别名至 G |
+
+部分 UK 与 task_type CHECK：见 `AGENT_TASK_CONTRACT_PHASE3.md`。
 
 ## 13. scope_hash 规范化（sha256_v1 · D27）
 

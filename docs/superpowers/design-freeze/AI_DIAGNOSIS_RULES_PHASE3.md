@@ -59,12 +59,12 @@ P25/median：**nearest-rank** — 升序 `a[0..n-1]`，秩 `i = max(0, ceil(p/10
 | causal_layer | `6` |
 | required_sources | LPV（fresh head）；backlink **published** head 且含 **`export_kind=gsc_linking_sites`（或 manual 真域）** 的 **fresh** 边；money_pages |
 | input_fields | `page_value_rows`；`money_pages.category`；`backlink_page_observations`；`backlink_edges`（R4 可计数=真域∧fresh）；`freshness_status`；`backlink_coverage` |
-| query_semantics | 1) published 当前头 G。2) money+rankable。3) 仅 `has_linking_sites_sample=true` 且 `observed_with_links`。4) distinct `from_domain`：**仅** `freshness_status='fresh'` 的 R4 可用边。5) 组 n≥8。6) LPV≥median 且 domains&lt;P25 → open。**仅 top_linked → blocked**。页上无任何 fresh 边但有 unknown/stale → **blocked(backlink_freshness_*)**，**不得**按 0 域开 finding。 |
-| time_window | LPV：当前 head；外链：`source_snapshot_date` / `last_observed_at`（**禁止**用 imported_at） |
+| query_semantics | 1) published 当前头 G（写入 finding 时 **同时**把 scope/generation/edge 摘要打进 evidence；事后不以新头改写旧 run）。2) money+rankable。3) `money_pages.url_identity_id IS NOT NULL`，否则该页 **`blocked(money_identity_missing)`**（不进组样本）。4) 仅 `has_linking_sites_sample=true` 且 status=`observed_with_links`。5) distinct `from_domain`：仅 **fresh** R4 可计数边。6) 组 n≥8。7) LPV≥median 且 domains&lt;P25 → open。仅 top_linked → blocked。无 fresh 边仅有 unknown/stale → blocked(freshness_*)，**不得**按 0 域开 finding。 |
+| time_window | LPV：run 钉住的 page_value_snapshot；外链：头的 `source_snapshot_date` / 边的 `last_seen_at_source`（**禁止** imported_at / last_observed_at） |
 | threshold | domains &lt; P25 **且** lpv ≥ median |
 | threshold_config | `rules.R4-LINK-NEED-001.*` |
 | minimum_sample | `8` |
-| data_quality_gate | LPV fresh；published head；页非 not_in_sample/unknown；组≥8；参与计数边均为 **fresh**；否则 blocked/insufficient |
+| data_quality_gate | LPV fresh；published head；money identity 已绑定；页非 not_in_sample/unknown；组≥8；计数边均为 **fresh**；否则 blocked/insufficient |
 | severity | LPV Top10 money → high；其余 → medium |
 | evidence_schema | `{url_identity_id, category, lpv_value, lpv_rank, referring_domain_count, group_p25, group_median, group_n, generation, extraction_scope_hash, page_observation_status, freshness_summary}` |
 | finding_identity | `site + R4-LINK-NEED-001 + url_identity_id + generation` |

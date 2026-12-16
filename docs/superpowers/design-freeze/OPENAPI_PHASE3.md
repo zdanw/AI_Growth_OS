@@ -80,4 +80,4 @@ Close 后：任何 slot 写操作 → 422 `run_not_open`（含原 pending）。
 
 ## 5. 错误码
 
-`idempotency_key_required` | `idempotency_key_conflict` | `invalid_slot_transition` | `write_once` | `run_not_open` | `pending_slots_remain` | `jobs_in_flight`
+`idempotency_key_required` | `idempotency_key_conflict` | `invalid_slot_transition` | `write_once` | `run_not_open` | `pending_slots_remain` | **`site_busy`（409，删站/忙冲突，对齐一期）**

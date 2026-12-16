@@ -31,6 +31,11 @@ A 可空列 → B 回填 → C finding_id 可空 → D **新 UK + task_type CHEC
 
 **GEO 写入门禁：** 仅 F 之后；C–E 之间 **禁止** GEO insert。
 
+**双写期读路径（ERRATA-1）：**  
+- SEO：`coalesce(seo_finding_id, finding_id)` → `diagnosis_findings`  
+- GEO：仅 `geo_finding_id` → `geo_findings`（**禁止** INNER JOIN 假定必有 diagnosis finding）  
+- 列表/详情 API 按 `source_kind` 分支；C 之后不得再写死 `JOIN diagnosis_findings`。
+
 ## 5. 代码触点
 
 `agent_orchestrator.py`、`routes_agent.py`、suggestion workers、批量编排、审计、重试 — 全部列入 M3 验收清单。
