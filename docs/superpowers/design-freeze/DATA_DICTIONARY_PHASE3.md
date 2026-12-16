@@ -1,8 +1,8 @@
 # DATA_DICTIONARY_PHASE3（三期增量 · 编制稿）
 
-**状态：** **PRE-REVIEW DRAFT** — 非 FROZEN（**r5** 补丁）  
+**状态：** **PRE-REVIEW DRAFT** — 非 FROZEN（**r6** 补丁）  
 **性质：** 一/二期字典 **零修改**；append-only。  
-**对齐：** 设计 v0.4.1+r5（D17–D28）。
+**对齐：** 设计 v0.4.1+r6（D17–D33）。
 
 **通用：** uuid PK；timestamptz；site_id FK CASCADE。
 
@@ -94,8 +94,13 @@ CREATE UNIQUE INDEX uq_backlink_jobs_idempotent_published
 | 字段 | 说明 |
 | --- | --- |
 | scope 身份列 | source_provider, extraction_scope_hash, competitor_key, generation |
-| from_domain | **规范化后**存库（见 §14）；禁 linking_sites/competitor 用哨兵 |
+| from_domain_raw | text；导入原文（规范化前） |
+| from_domain | **规范化后**存库（= normalized；见 §14）；禁 linking_sites/competitor 用哨兵 |
+| domain_norm_version | text；如 `domain_norm_v1` |
+| psl_version | text；钉扎 PSL 发布标识（如 `psl-2026-12-01`）；**不含** PRIVATE domains |
 | freshness_status | `fresh`\|`stale`\|`unknown` |
+| last_seen_at_source | timestamptz yes；**仅**源文件可验证的来源观测日 |
+| last_observed_at | timestamptz；本系统再次见到该边的导入时刻（**不得**单独决定 freshness） |
 | raw_row_hash | 基于规范化行 |
 
 ```sql
@@ -153,17 +158,50 @@ CREATE UNIQUE INDEX uq_backlink_coverage_one_current
 ## 6–8. GEO banks / runs / slots
 
 **Question bank：** versions 表；状态 `draft|published|superseded`。  
-**Runs：** `status` ∈ `open|closed|failed`；`completion_status` ∈ `complete|partial`（close 时结算）。  
-**Run 创建幂等：** 请求头 **强制** `Idempotency-Key`；DB：
+
+**Runs（采集生命周期，D32）：**  
+`status` ∈ `open|closed|failed`（**不含** queued/running — 解析见 §8b）。  
+`completion_status` ∈ `complete|partial`：  
+- close 时 **无 pending** → `complete`  
+- close 时 **仍有 pending** 且 `allow_partial=true` → `partial`，**保留 pending**（不得批量改 skipped）  
+- close 后：禁止 PUT answer / PATCH slot（含 pending）；覆盖率分母仍用 expected_slots  
+
+**Run 创建幂等（D33）：** 强制非空 `idempotency_key` + `request_fingerprint`（见 OPENAPI）。
 
 ```sql
 CREATE UNIQUE INDEX uq_geo_runs_idempotency
-  ON geo_runs (site_id, idempotency_key)
-  WHERE idempotency_key IS NOT NULL;
+  ON geo_runs (site_id, idempotency_key);
+-- idempotency_key NOT NULL；同 key 不同 fingerprint → 应用层 409，不插第二行
 ```
 
+| 列 | 说明 |
+| --- | --- |
+| idempotency_key | text NOT NULL |
+| request_fingerprint | text NOT NULL；sha256_v1(canonical `{bank_version_id, platforms}` 集合排序) |
+
 Slots 状态机见 GEO Contract。  
-`geo_slot_status_events`：append-only（slot_id, from_status, to_status, actor_user_id, reason, created_at）。
+`geo_slot_status_events`：append-only。
+
+## 8b. `geo_parse_jobs`（D30 · 与 Run 分离）
+
+| 字段 | 说明 |
+| --- | --- |
+| id, site_id, run_id | UK `(site_id, run_id)` |
+| status | `queued`\|`running`\|`succeeded`\|`failed` |
+| attempt_count / max_attempts | 默认 max=3 |
+| next_attempt_at | |
+| lease_owner / lease_token / lease_until | fencing |
+| last_error | yes |
+| created_at / completed_at | |
+
+```sql
+CREATE UNIQUE INDEX uq_geo_parse_jobs_run
+  ON geo_parse_jobs (site_id, run_id);
+```
+
+**Close 事务：** `run.status→closed` + 插 `geo_parse_jobs(status=queued)` **同事务**；再对 worker 可见。  
+**状态机：** `queued→running→succeeded|failed`；失败可 `→queued`（退避后重试）；succeeded/failed 为终态（除非显式 requeue 运维，MVP 无）。  
+**禁止**把 `geo_runs.status` 改成 `running`/`queued`。
 
 ## 9. `geo_raw_answers`
 
@@ -211,26 +249,30 @@ Slots 状态机见 GEO Contract。
 `extraction_scope` **必须**含 `export_kind`。  
 **Golden fixtures：** `docs/qa/fixtures/backlinks/scope_hash_golden.json`。
 
-## 14. 域名规范化（D28 · domain_norm_v1）
+## 14. 域名规范化（D28 · domain_norm_v1 + PSL 钉扎）
 
-导入写入 `from_domain` **之前**统一：
+导入写入前统一；**同时**保存 raw / normalized / 版本：
 
 1. trim；小写；去 scheme/userinfo/port/path/query/fragment；去末尾 `.`  
-2. 若含 `/` 或非法 host → 行校验失败  
-3. 输出 **registrable domain（eTLD+1 / Public Suffix List）** — 与 GSC「按 root domain 归并」对齐  
-4. 例：`WWW.Blog.Example.COM.` → `example.com`；`news.example.org` → `example.org`  
-5. GSC / competitor_csv / manual_csv **同一** `domain_norm_v1`  
-6. 哨兵 `_gsc_aggregate_` **不**做 PSL 变换  
+2. IP 字面量、空 host、非法 host → **行失败**（不入库）  
+3. IDN：先 Unicode NFC，再 **IDNA2008 ToASCII** 后做 PSL  
+4. 输出 **eTLD+1**；PSL 钉扎 **`psl_version=psl-2026-12-01`**；**`include_private=true`**（启用 PRIVATE，使 `myuser.github.io` → `myuser.github.io`，避免多用户站被压成 `github.io`）  
+5. GSC / competitor / manual **同一**算法与同一 `psl_version`  
+6. 哨兵 `_gsc_aggregate_` 原样  
+7. **历史边不因 PSL 升级自动重算**；新导入用当前钉扎版本；跨版本 GAP 须声明 `psl_version` 不一致风险  
 
 Fixture：`docs/qa/fixtures/backlinks/domain_norm_golden.json`。
 
-## 15. Freshness 赋值
+## 15. Freshness 赋值（D31）
 
-| 条件 | freshness_status |
-| --- | --- |
-| full_snapshot 且 `source_snapshot_date` 非空，且站点日历日差 ≤ τ_snap | fresh |
-| full_snapshot 且 snapshot 超 τ_snap | stale |
-| full_snapshot 且 snapshot **NULL** | **unknown**（禁用 imported_at） |
-| incremental：`last_observed_at` 在 τ_edge 内 | fresh；超出 stale；缺观测日 → unknown |
+**禁止**用 `created_at` / `imported_at` / **`last_observed_at`（系统再观测）** 单独证明来源新鲜度。
 
-R4 **只计 fresh**；unknown/stale 不计入域集合（见 Rules）。
+| 模式 | 来源时间证明 | freshness |
+| --- | --- | --- |
+| full_snapshot | `source_snapshot_date` 非空且 ≤τ_snap | fresh |
+| full_snapshot | snapshot 超 τ_snap | stale |
+| full_snapshot | snapshot **NULL** | **unknown** |
+| incremental_merge | 优先 job/行级可验证 `source_snapshot_date`；否则行级 `last_seen_at_source`；与 τ_edge 比较 | fresh / stale |
+| incremental_merge | **无任何来源时间证明**（仅有今日导入） | **unknown**（即使 last_observed_at=今天） |
+
+R4 **只计 fresh**。场景：`incremental_old_export_imported_today` → unknown。

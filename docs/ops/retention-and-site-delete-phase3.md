@@ -7,7 +7,7 @@
 | 数据 | TTL | 豁免 |
 | --- | --- | --- |
 | backlink jobs/edges/observations/coverage/scopes | 365d | diagnosis evidence 引用的 generation |
-| geo runs/slots/answers/slot_events/citation_events/snapshots | 180d | geo_findings 引用 |
+| geo runs/parse_jobs/slots/answers/slot_events/citation_events/snapshots | 180d | geo_findings 引用 |
 | geo_findings | 同二期 findings | |
 | question_bank_versions | 永久（published/superseded） | |
 

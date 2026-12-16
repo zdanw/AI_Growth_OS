@@ -1,12 +1,23 @@
 {
   "algorithm": "domain_norm_v1",
-  "rule": "lowercase; strip scheme/port/path; strip trailing dot; registrable domain (eTLD+1 / PSL); sentinel _gsc_aggregate_ unchanged",
+  "psl_version": "psl-2026-12-01",
+  "include_private": true,
+  "rule": "lowercase; strip scheme/port/path; strip trailing dot; IDNA2008; eTLD+1; sentinel unchanged; IP/invalid → reject",
   "cases": [
     {"input": "WWW.Blog.Example.COM.", "expected": "example.com"},
     {"input": "https://www.example.com/path", "expected": "example.com"},
     {"input": "news.example.org", "expected": "example.org"},
     {"input": "blog.foo.com", "expected": "foo.com"},
     {"input": "_gsc_aggregate_", "expected": "_gsc_aggregate_"},
-    {"input": "Example.COM", "expected": "example.com"}
+    {"input": "Example.COM", "expected": "example.com"},
+    {"input": "www.shop.example.co.uk", "expected": "example.co.uk"},
+    {"input": "cdn.example.com.au", "expected": "example.com.au"},
+    {"input": "myuser.github.io", "expected": "myuser.github.io"},
+    {"input": "pages.myuser.github.io", "expected": "myuser.github.io"},
+    {"input": "xn--fsq.com", "expected": "xn--fsq.com", "note": "punycode already"},
+    {"input": "例子.example.com", "expected": "example.com", "note": "IDN label under example.com → eTLD+1 example.com"},
+    {"input": "127.0.0.1", "expected": null, "reject": true},
+    {"input": "not a host", "expected": null, "reject": true},
+    {"input": "", "expected": null, "reject": true}
   ]
 }

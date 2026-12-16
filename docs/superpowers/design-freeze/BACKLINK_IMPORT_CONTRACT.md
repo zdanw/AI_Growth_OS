@@ -1,7 +1,7 @@
 # BACKLINK_IMPORT_CONTRACT（编制稿 · PRE-REVIEW · r5）
 
 **状态：** PRE-REVIEW DRAFT — 非 FROZEN  
-**对齐：** OQ-FINAL-1 · r4 linking_sites · **r5** freshness / domain_norm / scope 锁
+**对齐：** OQ-FINAL-1 · linking_sites · **r6** D31 freshness / D28 PSL 钉扎
 
 ## 1. provider / export_kind / mode
 
@@ -37,10 +37,12 @@
 
 见 DATA_DICTIONARY §14 `domain_norm_v1`；golden：`domain_norm_golden.json`。
 
-## 6. Freshness
+## 6. Freshness（D31）
 
-- full_snapshot：**必须**尽量提供可确认的 `source_snapshot_date`；缺失 → 全部边 `unknown` → **R4 blocked**。  
-- **禁止**用 `created_at` / `imported_at` 代替来源快照日。  
+- full_snapshot：缺可确认 `source_snapshot_date` → 边 `unknown` → R4 blocked。  
+- incremental_merge：必须有 **来源时间证明**（job/行 `source_snapshot_date` 或行 `last_seen_at_source`）；否则 **unknown**。  
+- **禁止**用 `created_at` / `imported_at` / 系统 `last_observed_at` 把旧导出「刷成」fresh。  
+- 场景：180 天前 CSV 今日 incremental 导入且无来源日 → unknown。  
 - τ：OQ5 `tau_snap_days=30` / `tau_edge_days=90`。
 
 ## 7. 发布与 force_reimport
