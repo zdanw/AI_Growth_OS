@@ -1,9 +1,9 @@
 # AI Growth OS — Authority & GEO Engine（第三期）设计规格
 
 **日期：** 2026-12-16  
-**状态：** **草案 v0.4.1 — M0 冻结包编制与预审中；NOT FROZEN；禁止业务代码**  
+**状态：** **草案 v0.4.1+r4 — M0 冻结包预审补丁；NOT FROZEN；禁止业务代码**  
 **配套：** `plans/2026-12-15-phase3-authority-geo.md` · `design-freeze/*_PHASE3*` · `plans/phase3-execution/`  
-**评审：** r1–r3 见 `reviews/`；本轮门禁见 `reviews/2026-12-16-phase3-m0-authoring-gate.md`
+**评审：** r1–r3 · authoring-gate · **r4** `reviews/2026-12-16-phase3-m0-r4-review.md`
 
 **阶段命名（冻结）：**
 
@@ -19,25 +19,33 @@
 | D18 | Agent：先建双部分 UK，**再**允许 GEO 写入；扩 `task_type` CHECK 进增量契约 |
 | D19 | 当前头 = 同 scope 下 **最新 `published` 成功** generation，非裸 `max(generation)`；hash=SHA-256 规范化 JSON |
 | D20 | `confirmed_none` **可执行规则**（空 cited_urls ≠ none） |
+| D21 | R4 主数据 = **`gsc_linking_sites`**；top_linked 仅辅助；禁 `_gsc_aggregate_` 域计数 |
+| D22 | edges/observations UK **含完整 scope 身份**；generation **按 scope 递增** |
+| D23 | 幂等 UK **排除** `force_reimport=true` |
+| D24 | citation：`verification_note` + `list_completeness`；manual 三字段必填 |
 
 D1–D16 同 v0.4（含 GSC 禁 observed_zero、Citation \(N_c\)/\(M_c\)、指标级 grade、scope_hash、freshness）。
 
 ---
 
-## 4.2 外链 generation 头与幂等（D19）
+## 4.2 外链 generation 头与幂等（D19 + D21–D23）
 
-**`extraction_scope_hash`：**  
-1. `extraction_scope` 为 JSON 对象；键按 Unicode 码点排序；无空白差异；字符串 NFC；数组保序。  
-2. UTF-8 字节串 → **SHA-256** 小写 hex。算法版本字段 `scope_hash_algorithm=sha256_v1` 写入 job。
+**`extraction_scope_hash`（sha256_v1）：**  
+1. `extraction_scope` 为 JSON 对象；键按 Unicode 码点排序。  
+2. 规范化：无多余空白；字符串 NFC；数组保序；**数字**用最小十进制无尾零（禁止 `1.0` vs `1` 歧义 → 一律 canonical JSON number）；**布尔**小写 `true`/`false`；**null** 保留；禁止 NaN/Infinity。  
+3. UTF-8 → **SHA-256** 小写 hex；job 写 `scope_hash_algorithm=sha256_v1`。
 
 **`backlink_import_jobs.status`：** `queued|running|failed|published|rolled_back`。  
 仅 **`published`** 可成为当前头或参与诊断。
 
-**当前头：** 同一隔离键  
+**Generation 范围：** 在隔离键  
 `(site_id, source_provider, extraction_scope_hash, coalesce(competitor_key,''))`  
-取 `status=published` 中 **generation 最大** 者。失败/未完成/rolled_back **永不**为头。
+内独立递增；跨 scope 的 generation 数字可重复，故子表 UK **必须**含完整 scope 身份（D22）。
 
-**幂等：** 同 scope + 同 `file_fingerprint` + 已有 `published` job → 返回原 job（不新建 generation），除非 `force_reimport=true`（审计强制）。
+**当前头：** 同上隔离键取 `status=published` 中 **generation 最大** 者。失败/未完成/rolled_back **永不**为头。
+
+**幂等（D23）：** 同 scope + 同 `file_fingerprint` + 已有 `published` 且 **`force_reimport IS NOT TRUE`** → 返回原 job。  
+`force_reimport=true` **不进入** published 幂等 UK；允许新 generation + 强制审计。
 
 ---
 
@@ -60,12 +68,13 @@ D1–D16 同 v0.4（含 GSC 禁 observed_zero、Citation \(N_c\)/\(M_c\)、指�
 | `citation_status` | 必要条件（全部满足） |
 | --- | --- |
 | `confirmed_site` | ≥1 条 URL 经校验且 host 匹配本站注册域/money URL（来源 `cited_urls` 优先，否则 `answer_text` 抽取） |
-| `confirmed_none` | (a) `cited_urls` **非空**且**全部**通过 URL 校验，且**无一**匹配本站；**或** (b) `citation_evidence_source=manual` 且 `citations_verified=true` 且操作者记录 `verified_by` + `citation_verified_at` + 备注；解析器版本写入 `parser_version` |
-| `unresolved` | 其余一切，**包括** `cited_urls=[]` 且文本无明确本站 URL / 无法判定 |
+| `confirmed_none` | (a) `cited_urls` **非空**且**全部**通过 URL 校验，且**无一**匹配本站，且 `citation_list_completeness=complete`；**或** (b) `citation_evidence_source=manual` 且 `citations_verified=true` 且 `verified_by` + `citation_verified_at` + **`citation_verification_note` 非空** |
+| `unresolved` | 其余一切，**包括** `cited_urls=[]`、`list_completeness∈{partial,unknown}`、文本无明确本站 URL |
 
-**硬禁令：** 空 `cited_urls` **不得**自动 `confirmed_none`。
+**硬禁令：** 空 `cited_urls` **不得**自动 `confirmed_none`；`partial`/`unknown` 列表 **不得**自动 `confirmed_none`。  
+**write-once：** 人工确认 **不得**覆盖原始 `cited_urls` / `answer_text`。
 
-审计字段：`citation_evidence_source` ∈ {cited_urls, answer_text, manual}；`verified_by`（manual 必填）；`citation_verified_at`；`parser_version`。
+审计字段（D24）：`citation_evidence_source` ∈ {cited_urls, answer_text, manual}；`citation_list_completeness` ∈ {complete, partial, unknown}；`verified_by` / `citation_verified_at` / `citation_verification_note`（manual 三者必填）；自动路径必写 `parser_version`。
 
 τ_cite 默认 0.8、min_cite 默认 5（OQ6 产品确认前仅作草案默认）。
 

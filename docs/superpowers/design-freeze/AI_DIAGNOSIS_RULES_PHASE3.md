@@ -39,9 +39,9 @@ P25/median：**nearest-rank** — 升序数组 `a[0..n-1]`，秩 `i = max(0, cei
 | --- | --- |
 | rule_id | `R4-LINK-NEED-001` |
 | causal_layer | `6` |
-| required_sources | LPV（fresh head）；backlink **published** current head（gsc 或其它 provider）；money_pages |
-| input_fields | `page_value_rows`（rankable）；`money_pages.category`；`backlink_page_observations.page_observation_status`；`backlink_edges.from_domain`（排除 `_gsc_aggregate_`）；`freshness_status`；`backlink_coverage` |
-| query_semantics | 1) 取隔离键下 published 当前头 generation G。2) 候选页 = money 且 LPV rankable。3) 仅 `page_observation_status=observed_with_links`。4) 计每页 distinct `from_domain`（edge∈G 且 freshness≠stale；domain≠`_gsc_aggregate_`）。5) 按 `category` 分组；组规模 ≥ minimum_sample。6) 若页 LPV ≥ 组 median **且** domains &lt; 组 P25 → open（风险信号：样本内观测引用域偏少）。 |
+| required_sources | LPV（fresh head）；backlink **published** head 且含 **`export_kind=gsc_linking_sites`（或 manual 真域）** 边；money_pages |
+| input_fields | `page_value_rows`；`money_pages.category`；`backlink_page_observations`（含 `has_linking_sites_sample`）；`backlink_edges`（仅 R4 可用边）；`freshness_status`；`backlink_coverage` |
+| query_semantics | 1) published 当前头 G（scope 完整身份）。2) money+rankable。3) 仅 `has_linking_sites_sample=true` 且 status=`observed_with_links`。4) distinct `from_domain`（R4 可用边、非 stale、非哨兵）。5) 按 category 分组 n≥8。6) LPV≥median 且 domains&lt;P25 → open。**仅有 top_linked 无 linking_sites → 不评估（blocked/skip）**。 |
 | time_window | LPV：当前 head 快照窗口；外链：generation G 的 source_snapshot_date / last_observed_at（按 mode） |
 | threshold | domains &lt; P25 **且** lpv ≥ median |
 | threshold_config | `rules.R4-LINK-NEED-001.*`（§0） |
@@ -51,7 +51,7 @@ P25/median：**nearest-rank** — 升序数组 `a[0..n-1]`，秩 `i = max(0, cei
 | evidence_schema | `{url_identity_id, category, lpv_value, lpv_rank, referring_domain_count, group_p25, group_median, group_n, generation, extraction_scope_hash, page_observation_status, freshness_summary}` |
 | finding_identity | `site + R4-LINK-NEED-001 + url_identity_id + generation` |
 | suggestion_template | 「页面 {url}（{category}）在**已观测样本**内引用域数量为 {referring_domain_count}，低于同组 P25={group_p25}，且 LPV 不低于组中位。请人工评估是否值得建设外链；记录真实外链策略到经验字段。数据为抽样，禁止当作全网无外链。」 |
-| limitations | GSC 抽样非全网；`_gsc_aggregate_` 不计域；not_in_sample 不评估；stale 边不计入；不能证明「缺外链导致排名」 |
+| limitations | GSC 抽样非全网；必须 linking_sites 真域；top_linked 的 external_link_count **不得**替代域计数；not_in_sample/无 linking sample 不评估；stale 不计；非因果 |
 
 ### R4-LINK-GAP-001 competitor_referring_domain_opportunity
 
@@ -59,9 +59,9 @@ P25/median：**nearest-rank** — 升序数组 `a[0..n-1]`，秩 `i = max(0, cei
 | --- | --- |
 | rule_id | `R4-LINK-GAP-001` |
 | causal_layer | `6` |
-| required_sources | 本站 published backlink head；竞品集 published `competitor_csv` head（同或声明的 scope） |
-| input_fields | 竞品 edges.`from_domain`；本站 edges.`from_domain`；`competitor_key`；双方 `source_provider`；coverage 元数据 |
-| query_semantics | 1) 双方均有 published head。2) 竞品 distinct from_domain 集合 C；本站集合 S（排除哨兵域）。3) 对 d∈C∖S 产出 **候选机会** finding（按 domain 或按 domain+竞品页聚合，identity 含 domain）。4) evidence 必须含双方 provider 与 is_sampled。 |
+| required_sources | 本站 published head 的 **linking_sites/manual 真域** 边；竞品 `competitor_csv` published head |
+| input_fields | 竞品/本站 `from_domain`（R4 可用边）；`competitor_key`；双方 provider、export_kind、is_sampled |
+| query_semantics | 1) 双方 published。2) 本站 S= linking_sites 真域；若本站无 linking_sites 样本 → `blocked(site_linking_sites_missing)`（**禁止**用 top_linked 凑 S）。3) 竞品 C∖S → 候选机会。4) evidence 含采样不可比声明。 |
 | time_window | 各 head 的 snapshot/observed 日 |
 | threshold | domain 在竞品出现 ≥1 且本站样本 0 |
 | threshold_config | `rules.R4-LINK-GAP-001.minimum_sample`（默认 1） |

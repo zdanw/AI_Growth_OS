@@ -2,24 +2,26 @@
 
 **状态：** **READY_FOR_SIGN_OFF**（终值已冻结为决议正文；产品/技术签字后 Checklist 勾选「已关闭」，方可进入 Formal Freeze）  
 **替代：** `OQ_DECISIONS_DRAFT.md`（废止）  
-**对齐：** 设计 v0.4.1 · `BACKLINK_IMPORT_CONTRACT` · `GEO_COLLECTION_CONTRACT` · `AI_DIAGNOSIS_RULES_PHASE3`
+**对齐：** 设计 v0.4.1+r4（D17–D24） · `BACKLINK_IMPORT_CONTRACT` · `GEO_COLLECTION_CONTRACT` · `AI_DIAGNOSIS_RULES_PHASE3`
 
 > 签字前允许勘误笔误；签字后变更须新 OQ 修订号，禁止静默改阈值。
 
 ---
 
-## OQ1 — GSC 列映射与样例 【终值】
+## OQ1 — GSC 列映射与样例 【终值 · r4 修订】
 
 | 项 | 决议 |
 | --- | --- |
-| 导出路径 | Google Search Console → **链接** → **外部链接** → **热门链接的网页** → 导出 |
+| **R4 主导出** | GSC → 链接 → 外部链接 → **选定网页** → **热门链接的网站**（Top linking sites） |
+| 主列映射 | `to_url`（目标页）+ `from_domain`（来源站）必填；可选 `from_url,link_count` |
+| 主样例 | `docs/qa/fixtures/backlinks/gsc_linking_sites.sample.csv` |
+| **辅助导出** | 「热门链接的网页」仅用于发现/external_link_count；**不**作为 R4 referring domains 输入 |
+| 辅助样例 | `docs/qa/fixtures/backlinks/gsc_top_linked_pages.sample.csv` |
+| export_kind | 主：`gsc_linking_sites`；辅：`gsc_top_linked_pages` |
 | 编码 | UTF-8 或 UTF-8-BOM |
-| 列映射 | `网页` / `Page` → `to_url`（必填）；`外部链接数` / `External links` → 可选元数据 `external_link_count`（不参与 R4 域计数） |
-| from_domain | 本模板无来源域时：写入哨兵 `_gsc_aggregate_`；**R4-NEED** 对该哨兵 **不计入** distinct from_domain（见规则 limitations）；**R4-GAP** 要求竞品侧必须有真实 `from_domain` |
-| 样例 | `docs/qa/fixtures/backlinks/gsc_top_linked_pages.sample.csv`（验收夹具必含） |
 | import 默认 | `source_provider=gsc`，`import_mode=full_snapshot`，`is_sampled=true` |
 
-**关闭条件：** 上表 + 样例文件存在 + Import Contract §GSC 与本文一致。
+**关闭条件：** 上表 + 两样例 + Import Contract 与 R4 required_sources 一致（r4）。
 
 ---
 

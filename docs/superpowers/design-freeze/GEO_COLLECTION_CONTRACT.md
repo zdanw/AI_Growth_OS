@@ -1,51 +1,52 @@
-# GEO_COLLECTION_CONTRACT（编制稿 · PRE-REVIEW）
+# GEO_COLLECTION_CONTRACT（编制稿 · PRE-REVIEW · r4）
 
 **状态：** PRE-REVIEW DRAFT — 非 FROZEN  
-**对齐：** 设计 v0.4.1 · **OQ-FINAL-1** · D17/D20
+**对齐：** OQ-FINAL-1 · D17/D20 · r4 citation 审计
 
-## 1. Platforms（OQ2 终值）
+## 1. Platforms（OQ2）
 
-默认 `expected_platforms`：**`chatgpt`**, **`gemini`**。  
-枚举允许：`chatgpt|gemini|perplexity|other`（后两者不进默认 bank）。
+默认：`chatgpt`, `gemini`。枚举：`chatgpt|gemini|perplexity|other`。
 
-## 2. 槽位与回答（D17）
+## 2. 槽位状态机（D17）
 
-- Run 创建时插入全部 `geo_collection_slots`（status=pending）。  
-- PUT answer → 仅当 slot 可捕获：写入 `geo_raw_answers`，slot→captured。  
-- unavailable / skipped：无 answer 行；写 status_reason。  
-- Completion / Coverage 只读 slots + answers，见设计。
+```
+pending → captured | unavailable | skipped
+captured → （终态；不可回 pending）
+unavailable / skipped → （终态）
+```
 
-## 3. Citation（D20）
+非法迁移 → 422 `invalid_slot_transition`。  
+每次迁移写 `geo_slot_status_events`。
+
+- Run 创建：全部 slot=`pending`。  
+- PUT answer：仅 `pending`→写 answer→`captured`。  
+- PATCH unavailable/skipped：仅自 `pending`；无 answer 行。  
+- Completion：无 pending → 可 complete；有 pending 关闭 → partial。
+
+## 3. Citation（D20 + r4）
 
 | status | 规则 |
 | --- | --- |
-| confirmed_site | cited_urls 或文本命中本站 |
-| confirmed_none | 非空 cited_urls 全校验且无本站；或 manual verified |
-| unresolved | 含空 cited_urls 默认 |
+| confirmed_site | URL 命中本站（cited_urls 优先） |
+| confirmed_none | (a) cited_urls **非空**、**list_completeness=complete**、全部校验且无本站；或 (b) manual + verified_by + verified_at + **non-empty note** |
+| unresolved | 默认；**空 cited_urls**；list_completeness≠complete 的自动 none 禁止 |
 
-空 cited_urls ≠ confirmed_none。
-
-## 4. 指标公式与阈值（OQ6 终值）
-
-| 指标 | 公式 |
+| 字段 | 规则 |
 | --- | --- |
-| Mention | M/N |
-| CitationEvidenceCoverage | Nc/N |
-| Citation Visibility | C/Nc |
-| Citation Conversion | Cm/Mc |
-| Competitor Mention | K/N |
+| citation_list_completeness | complete\|partial\|unknown；UI 采集时必选 |
+| citation_verification_note | manual 必填 |
+| answer_text / cited_urls | write-once 不可被确认覆盖 |
 
-| 阈值 | 终值 |
-| --- | --- |
-| τ_answer / τ_parse / τ_plat / τ_cite | 0.8 / 0.8 / 0.6 / 0.8 |
-| min_n / min_cite | 10 / 5 |
+## 4. 指标与阈值（OQ6）
 
-Per-metric `metric_grade`；规则默认 min_rate/min_vis/min_conv/max_comp 见 `AI_DIAGNOSIS_RULES_PHASE3`。
+同前表；per-metric grade。
 
 ## 5. 错误码
 
 | 条件 | 码 |
 | --- | --- |
-| pending 存在时声称 complete | 422 |
-| 改 write-once answer | 409 |
-| 无 slot 写 answer | 422 |
+| 非法状态迁移 | 422 invalid_slot_transition |
+| pending 存在时 complete | 422 |
+| 改正文 | 409 |
+| manual 缺 note/by/at | 422 |
+| partial 列表标 confirmed_none | 422 |

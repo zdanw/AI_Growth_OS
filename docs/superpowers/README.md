@@ -27,10 +27,10 @@
 
 | 文档 | 状态 |
 | --- | --- |
-| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.4.1** — Authoring；D17–D20；**NOT FROZEN** |
-| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.4.1** — Freeze Package Authoring & Pre-review |
+| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.4.1+r4** — D17–D24；**NOT FROZEN** |
+| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.4.1+r4** — Pre-review；Formal 未开 |
 | [M0 门禁](reviews/2026-12-16-phase3-m0-authoring-gate.md) | 可编制，不可正式冻结 |
 | [冻结包 PHASE3](design-freeze/) | `*_PHASE3*` / contracts — **PRE-REVIEW DRAFT** |
 | [phase3-execution/](plans/phase3-execution/) | LEDGER · Checklist · OQ 草案 |
 
-当前阶段：**M0 冻结包编制与预审**。OQ 终值见 [`OQ_DECISIONS.md`](plans/phase3-execution/OQ_DECISIONS.md)（**待签字**）；规则 15 字段见 [`AI_DIAGNOSIS_RULES_PHASE3.md`](design-freeze/AI_DIAGNOSIS_RULES_PHASE3.md)。签字并 Formal 通过前不授权 M1/M2。
+当前阶段：**M0 冻结包预审（r4 补丁）** — 仍 **NOT FROZEN**。OQ 待签字；GSC 以 **linking sites** 为 R4 主数据。见 [`m0-r4-review`](reviews/2026-12-16-phase3-m0-r4-review.md)。不授权 M1/M2。
