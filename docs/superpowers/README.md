@@ -23,12 +23,13 @@
 
 二期范围：SEO 诊断引擎（因果链规则）+ AI Chat（有据问答）+ Agent 建议/审批编排（Human-in-the-loop，AI 不直接写站点数据）。
 
-## 第三期计划（草案 · 待评审）
+## 第三期计划（草案 · 已采纳评审修改）
 
 | 文档 | 状态 |
 | --- | --- |
-| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.1 草案** — 供第三方 Agent 评审 |
-| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.1 草案** — M0→M1 外链→M2 GEO→M3 收口 |
-| [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist + M1/M2 子计划骨架 |
+| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.2 草案** — 已采纳 APPROVE_WITH_CHANGES；M0 未冻 |
+| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.2** — M0→M1/M2 可并行夹具→M3 |
+| [评审纪要](reviews/2026-12-16-phase3-authority-geo-review.md) | APPROVE_WITH_CHANGES |
+| [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist + M1/M2 骨架 |
 
-三期范围：外链诊断（因果链层 6，GSC 导出导入 + 竞品 CSV 差集）+ GEO（人工采集，Mention / Citation / Competitor Share）。**不做**自动外联/自动发布/付费外链库/全自动 AI 平台采集。M0 冻结前禁止实现。
+三期：外链（GSC **抽样**导入 + 候选机会）+ GEO（Coverage 门禁下 Mention / Citation Visibility / Conversion / Competitor Mention Rate）+ Agent 来源多态。**不做**自动外联/发布。M0 冻结前禁止实现。
