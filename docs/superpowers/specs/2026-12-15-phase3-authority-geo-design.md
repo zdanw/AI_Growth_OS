@@ -1,34 +1,26 @@
 # AI Growth OS — Authority & GEO Engine（第三期）设计规格
 
 **日期：** 2026-12-15  
-**状态：** **草案 v0.7 — 七轮：fingerprint 幂等按历史 published（不要求 current）；解析 staging≠不可变 snapshot；合法槽位 `geo_run_slots`；诊断/清理共用 coverage 锁；仍为 DRAFT，M0 未冻结，禁止业务代码**  
-（v0.6：槽位 UNIQUE；指纹选 A 方向；证据 TTL。）  
-
-
+**状态：** **草案 v0.1 — 待第三方 Agent / 人工评审后冻结**  
 **范围：** 子项目 C — Authority & GEO Engine（外链诊断因果链层 6 + GEO 可见度监测）  
 **上游依据：**  
-- 战略：`docs/superpowers/计划.md`（模块 G 外链 24–27；Citation Gap；Mention / Citation）  
+- 战略：`docs/superpowers/计划.md`（模块 G 外链 24–27；Citation Gap；Mention / Citation / Competitor Share）  
 - 一期：`specs/2026-11-30-data-foundation-design.md`（数据事实层；外链/GEO 为 P2）  
 - 二期：`specs/2026-12-04-ai-growth-engine-design.md`（诊断/Chat/Agent；层 6 = `not_implemented`；GEO = 三期）  
 **配套执行文档：** `plans/2026-12-15-phase3-authority-geo.md`  
-**子计划目录：** `plans/phase3-execution/`（M1 外链 / M2 GEO 任务包）  
-**仓库提示：** 与 `main` 上 Reddit Campaign「第三期」无关；**禁止**将本分支整树合并进 `main`。
+**子计划目录：** `plans/phase3-execution/`（M1 外链 / M2 GEO 任务包）
 
-**决策摘要（已与产品方锁定 + 二轮补丁，评审勿静默改写）：**
+**决策摘要（已与产品方锁定，评审勿静默改写）：**
 
 | # | 决策 | 选择 |
 | --- | --- | --- |
 | D1 | 分期结构 | 外链 + GEO **同一期**；**两个可独立验收里程碑**（先外链后 GEO） |
-| D2 | 外链数据 | **GSC 来源外链 + CSV 导入**；每份导入须记 **导出类型 / 导出时间 / 覆盖说明**（不只 `gsc_export`） |
-| D3 | 外链深度 | **本站诊断 + 竞品差集（表述为潜在机会）**；**不做** outreach |
-| D4 | GEO 采集 | **人工粘贴**；采集 run 状态机；**部分关闭须暴露 coverage** |
-| D5 | GEO 指标 P0 | **AI Mention Rate + AI Citation Rate + Competitor Mention Rate**（原「Competitor Share」更名，公式不变） |
-| D6 | 文档结构 | 设计规格 + 总执行文档 + `phase3-execution/` |
-| D7 | 红线继承 | HITL；AI 零站点写入；不自动外联 |
-| D8 | 外链版本 | scope；首次 INSERT coverage；DB 单活跃；单调发布；整代；fingerprint **幂等选 A=历史任一 published 同指纹即返回原 job（不要求仍为 current）**；TTL↔证据；诊断/清理**同锁 coverage** |
-| D9 | GEO 解析 | P0 仅确定性规则；禁止 raw→外部 LLM |
-| D10 | GEO 基准门禁 | `ValidBenchmark = (completion_type=full) ∧ (coverage_rate≥阈值)`；`complete`≠数据完整 |
-| D11 | GEO 可复现 | snapshot 钉住品牌/竞品/解析/归一化版本 |
+| D2 | 外链数据 | **GSC 来源外链 + CSV 导入**（竞品/目标差集靠 CSV；见 §4.1 API 现实约束） |
+| D3 | 外链深度 | **本站诊断 + 竞品外链差集**；**不做** outreach / 邮件 / 自动外联 |
+| D4 | GEO 采集 | **人工粘贴回答入库**；架构按 **采集 run 状态机** 预留半自动采集器 |
+| D5 | GEO 指标 P0 | **AI Mention Rate + AI Citation Rate + Competitor Share** |
+| D6 | 文档结构 | 设计规格 + **总执行文档** + `phase3-execution/` 两份子计划 |
+| D7 | 红线继承 | Human-in-the-loop；AI 零站点写入；不自动发布；不自动外联 |
 
 ---
 
@@ -40,7 +32,7 @@
 
 1. 诊断报告层 6 产出**可证据复算**的外链风险信号（替换占位）。  
 2. 运营可导入竞品外链集，得到「竞品有、自己没有」的差集 findings。  
-3. 运营可维护固定购买/品牌问题库，粘贴各 AI 平台回答，得到 Mention / Citation / **Competitor Mention Rate** 基准与 Citation Gap 行动清单（含覆盖率门禁）。  
+3. 运营可维护固定购买/品牌问题库，粘贴各 AI 平台回答，得到 Mention / Citation / Competitor Share 基准与 Citation Gap 行动清单。  
 4. 外链与 GEO findings 均可进入既有 Agent 审批流（只建议，不执行）。
 
 ### 1.1 阶段边界（锁定）
@@ -59,10 +51,10 @@
 
 1. **层 6 真规则：** 在具备本站外链覆盖的站点上，诊断 run 层 6 **不再**仅输出 `not_implemented`；至少一条 R4 规则可在夹具下 hit/miss/blocked。  
 2. **竞品差集：** CSV 导入竞品外链集后，可产生「竞品有己无」类 finding，证据可复算。  
-3. **GEO 三指标 + 覆盖率：** complete run 展示 Mention / Citation / Competitor Mention Rate，并展示 `coverage_rate` / `completion_type`；低于门槛不得伪装完整基准。  
-4. **HITL：** 外链/GEO 建议任务走既有 `agent_tasks` 状态机；无自动外联路径。  
-5. **证据钉住：** 外链按 **generation** 还原；GEO 按 result snapshot；历史报告不重查「当前混代」edges。  
-6. **M1 / M2 可独立验收。**
+3. **GEO 三指标：** 对已关闭的采集 run，可计算并展示 Mention Rate、Citation Rate、Competitor Share；缺采集不得伪报「无可见度问题」。  
+4. **HITL：** 外链/GEO 建议任务走既有 `agent_tasks` 状态机；仓库检索证明无「AI 写站点业务表 / 自动外联」路径。  
+5. **证据钉住：** 诊断证据快照新增外链/GEO 版本钉；历史报告不重查当前表替代历史数值。  
+6. **M1 / M2 可独立验收：** M1 通过后产品可用外链诊断；M2 未开工不影响层 6。
 
 ### 1.3 优先级
 
@@ -85,7 +77,7 @@
 | 竞品外链差集 | CSV 导入竞品/目标链接集；差集 finding + 建议 brief |
 | GEO 问题库 | 每站固定问题集（购买/品牌/竞品对比类）；版本化 |
 | GEO 采集 run | 状态机；人工粘贴回答；解析 mention/citation；冻结结果快照 |
-| GEO 指标与 Gap | Mention / Citation / Competitor Mention Rate + 覆盖率；Gap → findings 或并列报告 |
+| GEO 指标与 Gap | Mention / Citation / Competitor Share；Gap 清单 → findings 或并列报告 |
 | 产品面 | Diagnosis 层 6 真数据；新页 **Visibility**（GEO）；Agent 任务类型扩展；Chat 可解释已入库事实 |
 
 ### 2.2 不做什么（范围外）
@@ -155,12 +147,11 @@ PostgreSQL（权威）+ Redis（队列）
 
 | 来源 | `source` 值 | v1 状态 | 说明 |
 | --- | --- | --- | --- |
-| GSC UI 官方导出 CSV/表格 | `gsc_export` | **P0** | 主路径；**另存** `export_kind`（如 top_linking_sites / top_linked_pages）、`exported_at`、`coverage_notes`（抽样/截断说明） |
+| GSC UI 官方导出 CSV/表格 | `gsc_export` | **P0** | 视为「GSC Links」可信主路径；格式校验器按列映射冻结 |
 | 竞品/目标外链 CSV | `competitor_csv` / `target_csv` | **P0** | 差集专用；须声明 competitor_key |
-| 未来官方 Links API | `gsc_api` | **P1 预留** | 同表；实现可空 |
+| 未来官方 Links API | `gsc_api` | **P1 预留** | 同一 `backlink_edges` 表；同步任务接口先定义、实现可空 |
 
-产品文案写「GSC 外链（导入）」而非「已实时同步全部 Google 外链」。  
-**GSC Links 有抽样与展示限制** → 诊断措辞只能是「导入集未观察到」，不能断言「站点不存在该外链」。
+产品文案写「GSC 外链（导入）」而非「已实时同步全部 Google 外链」。
 
 ### 4.2 外链导入流
 
@@ -190,15 +181,14 @@ POST /backlinks/imports（multipart CSV + source + optional competitor_key）
 → POST /geo/runs（选择 bank_version + platforms[]）
 → run: open → collecting
 → 运营按 (question, platform) 粘贴回答：POST .../answers
-→ 全部必填槽位满足 **或** 人工「关闭采集」（记 `completion_type=partial|full`）→ parsing
-→ Worker **仅确定性规则**解析 mention / citation / competitor（**P0 禁止**将 raw answer 发往外部 LLM）
-→ 写入不可变 geo_run_result_snapshot（含测量环境字段，见 §7.2）
+→ 全部必填槽位满足或人工「关闭采集」→ parsing
+→ Worker 解析：brand mention / URL citation / competitor mention（规则+可选 LLM 仅作辅助标注，P0 以确定性规则为主）
+→ 写入不可变 geo_run_result_snapshot
 → run: complete
-→ 指标 API 只读快照；若 `coverage_rate` &lt; 门槛 → 标记 `insufficient_coverage`（可算数但 UI/规则不得当完整基准）
+→ 指标 API 只读快照计算 Mention / Citation / Competitor Share
 ```
 
-**解析 P0 原则：** 品牌名取自 `business_profiles.profile_json.brand_name` + 别名；citation = 本站 domain / money URL；竞品名取自业务资料。不确定 → `unresolved`。  
-**P1 才允许**可选本地/显式授权的 LLM 辅助标注，且须单独 egress 与用户确认。
+**解析 P0 原则：** 品牌名取自 `business_profiles.profile_json.brand_name` + 配置别名；本站 citation = 回答文本中出现本站注册 domain / money page URL（规范化后）；竞品名取自业务资料竞争对手列表。不确定匹配 → 记 `unresolved`，不计入正分母外的「已提及」。
 
 ### 4.5 建议流
 
@@ -209,167 +199,33 @@ POST /backlinks/imports（multipart CSV + source + optional competitor_key）
 
 ## 5. 数据模型概览（拟新增；字段级权威在 M0 `DATA_DICTIONARY_PHASE3.md`）
 
-### 5.1 外链表（三轮：scope + 原子发布）
+### 5.1 外链表
 
 | 表 | 说明 |
 | --- | --- |
-| `backlink_import_jobs` | source、export_kind、exported_at、coverage_notes、fingerprint、状态、lease、generation；`competitor_key NOT NULL`（GSC=`''`） |
-| `backlink_edges` | 同上 scope 键 + URLs；generation |
-| `backlink_coverage` | 每 scope 一行；`current_generation` 可 NULL（未首次发布） |
-| `backlink_competitor_sets` | competitor_key、label、generation、import_job_id |
-
-**Coverage scope 键（一律 NOT NULL，用 `''` 占位）：**
-
-| 维度 | 规则 |
-| --- | --- |
-| `site_id` | 必须 |
-| `source` | 必须 |
-| `export_kind` | GSC 必填枚举；竞品 CSV = `''` |
-| `competitor_key` | GSC = `''`；竞品 CSV = 非空真实 key（禁止用 `''` 表示竞品） |
-| UNIQUE | `(site_id, source, export_kind, competitor_key)` |
-
-**Generation 发布协议（P0 — 七轮统一幂等 + 共享锁）：**
-
-**A. 单活跃 + 代次（DB）：** jobs 上部分唯一索引限制同 scope `importing|pending_publish`；代次在锁住 **同一** `backlink_coverage` 行下单调 `+1`。
-
-**B. 首次与后续发布：**
-
-1. `INSERT coverage … ON CONFLICT DO NOTHING` 然后 `SELECT FOR UPDATE`（**禁止**对不存在行做 UPDATE 并把 rowcount=0 当成 superseded）。  
-2. 写 edges（见下「Edges 唯一键」）。  
-3. 同事务：`current_generation IS NULL OR < :g` → 发布；`>= :g` → job `superseded`。  
-4. **Fingerprint 幂等（七轮 P0 — 统一 D8，消除与「须为 current」的矛盾）：**
-
-```text
-同 scope + 同 fingerprint + 历史上存在 status=published 的 job
-  → 返回原 job（200 + 原 import_job_id / generation）
-  → 不创建新 job
-  → 不分配新 generation
-  → 不修改 current_generation
-
-仅当请求显式 force_reimport=true（管理员）
-  → 允许新 job / 新 generation
-  → 必须记录操作人 + 审计 reason
-```
-
-**禁止**把「`current_generation` 仍指向该代」当作幂等前提——否则旧 CSV 再传会新建代并**覆盖较新 current**。  
-5. 整代替换（OQ5）；fingerprint **算法**见下。
-
-**Fingerprint 输入（七轮 P1→字典）：** 规范化后哈希（建议 SHA-256 hex），至少包含：scope 四元组、`export_kind`/`exported_at`（若有）、**文件内容规范化字节**（行序稳定：按唯一键排序后再 hash）、`parser_version` / CSV 列映射版本。同一逻辑文件 → 同一指纹。
-
-**Edges / CSV：**
-
-| 规则 | 契约 |
-| --- | --- |
-| 同 generation edges 唯一键 | `UNIQUE (…, generation, from_url_norm, to_url_norm)`；**`from_url_norm`/`to_url_norm` NOT NULL**（空/无法规范化 → 该行拒绝入边，计 `rejected_row_count`，避免 PG UNIQUE 对 NULL 多行并存） |
-| CSV 内重复 URL | 按唯一键 **去重保留首条**；`dedupe_dropped_count` |
-| 导入失败 | **不**分配 generation；job → `failed` |
-| 已 `superseded` | **禁止**重试发布 |
-| 发布事务失败 | edges 与 coverage pointer **同事务回滚** |
-
-**C. 旧代 TTL + 诊断/清理共享锁（七轮 P0）：**
-
-导入发布、诊断钉证据、retention 清旧代 **必须竞争同一把锁：`backlink_coverage` 行 `FOR UPDATE`（或 SKIP LOCKED）**，不得只锁「候选 generation 元数据行」而与诊断各锁各的。
-
-```text
-Diagnosis:
-  BEGIN
-  → LOCK coverage/scope FOR UPDATE
-  → read current_generation + edges
-  → persist evidence reference（含 scope+generation）
-  → COMMIT
-
-Retention:
-  BEGIN
-  → LOCK 同一 coverage/scope FOR UPDATE SKIP LOCKED（未拿到则跳过）
-  → 跳过 current_generation
-  → check 未过期 evidence 引用
-  → delete 合格旧代 edges；写 purged_at；必要时写 evidence_expired
-  → COMMIT
-
-Import publish: 同样先 LOCK 同一 coverage 行
-```
-
-| 项 | 契约 |
-| --- | --- |
-| 默认 TTL | 旧代 edges **365d**（自 `published_at`） |
-| 引用查询 | 证据 `backlink_scopes[]` / 旁路表；清理前 `EXISTS` 未过期引用 |
-| `evidence_expired` | **持久化**；强制 purge 时写入 |
-| 强制删后 | 保留 generation 元数据 + fingerprint + `purged_at` |
+| `backlink_import_jobs` | 导入任务：source、文件指纹、状态机、行数、错误摘要、lease 字段 |
+| `backlink_edges` | 外链边：site_id、source、from_domain、from_url、to_url、to_url_identity_id nullable、anchor nullable、first_seen、last_seen、competitor_key nullable、raw_row_hash；UK 幂等 |
+| `backlink_coverage` | 每站每 source 的最新成功 generation、row_count、imported_at、fingerprint |
+| `backlink_competitor_sets` | 竞品集元数据：competitor_key、label、import_job_id、generation |
 
 ### 5.2 GEO 表
 
 | 表 | 说明 |
 | --- | --- |
-| `geo_question_bank_versions` | 不可变问题库版本 |
-| `geo_collection_runs` | 创建时绑定 `bank_version_id`、**冻结** `platforms[]`、**冻结** `expected_slots`、状态机、lease、`result_snapshot_id`、`completion_type` |
-| `geo_run_slots` | **合法槽位清单**（七轮 P0）：run 创建时物化；`UNIQUE(run_id, question_id, platform)`；仅这些槽位可答 |
-| `geo_raw_answers` | FK→`geo_run_slots`（或等价强约束）；raw write-once；**禁止**答非本 run 槽位 |
-| `geo_parse_results` | **可重试解析工作区**（七轮 P0）：按 `(raw_answer_id, parser_version)`；允许更新 parse_status；**不是**对外指标源 |
-| `geo_run_result_snapshots` | **最终不可变**快照：单事务从 parse_results 固化；指标/coverage；§5.4 输入钉住 |
+| `geo_question_bank_versions` | 不可变问题库版本：questions JSON、platforms 默认集、publish 状态、hash |
+| `geo_collection_runs` | 采集 run：bank_version、platforms、状态机、lease、result_snapshot_id |
+| `geo_raw_answers` | (run, question_id, platform) 原始回答文本 + 粘贴人/时间；write-once per slot |
+| `geo_run_result_snapshots` | **不可变**解析结果 + 指标中间表；历史只读 |
 
-**合法槽位（七轮 P0）：**
+### 5.3 证据钉住增量（诊断 `evidence_snapshot_json`）
 
-- 创建 run：按当时 `bank_version` × 选定 `platforms` 插入 `geo_run_slots`；`expected_slots = COUNT(slots)` **冻结**，禁止事后按「当前题库」重算。  
-- 提交 raw：`question_id`∈该 bank_version；`platform`∈该 run 冻结 platforms 且 NOT NULL + 枚举；否则 **422** `invalid_slot`。  
-- `answered_slots` / `parsed_ok_slots`：只统计落在 `geo_run_slots` 上的唯一槽位。  
-- 关闭 run：只认合法槽位。
+在二期 15 项清单上**追加**（缺一不可，若规则 gate 需要该源）：
 
-**两层解析（七轮 P0 — 解决「不可变 snapshot vs 重试」矛盾）：**
+- `backlink_coverage_generation`（按 source）  
+- `backlink_input_fingerprint`  
+- `geo_run_id` / `geo_result_snapshot_id`（仅当启用 GEO 规则时）
 
-1. **Staging：** Worker 写/更新 `geo_parse_results`；租约超时可重试同一行；失败不建第二「有效」结果。  
-2. **Finalize：** 全部必填槽位解析结束（或 partial close 策略满足）→ **单事务** INSERT **唯一** `geo_run_result_snapshot`（run 上 partial unique / `result_snapshot_id` 一经非空不可改）+ 固化指标 + run→`complete`。重复 finalize → **409** 或幂等返回已有 snapshot。  
-3. **历史报告 / 指标 API：** 只读最终 snapshot，不读 staging，不按当前 parser 重算。  
-4. Raw answers：**write-once**；解析重试 **不**改 raw 行。
-
-### 5.3 证据钉住增量（按 **完整 scope**，四轮 P0）
-
-禁止只存「按 source 一个 generation」。冻结结构：
-
-```json
-"backlink_scopes": [
-  {
-    "site_id": "…",
-    "source": "gsc_export",
-    "export_kind": "top_linking_sites",
-    "competitor_key": "",
-    "generation": 11,
-    "import_job_id": "…",
-    "fingerprint": "…"
-  },
-  {
-    "site_id": "…",
-    "source": "competitor_csv",
-    "export_kind": "",
-    "competitor_key": "comp_a",
-    "generation": 3,
-    "import_job_id": "…",
-    "fingerprint": "…"
-  }
-]
-```
-
-每条证据 **必须**含完整 scope 四元组 + site_id；禁止省略。
-
-`R4-LINK-GAP-001` 必须同时钉住：**本站 scope 代** + **竞品 scope 代** + `competitor_set` 元数据版本。  
-另：`geo_run_id` / `geo_result_snapshot_id`（若启用 GEO 规则）。
-
-无覆盖：R4 → `blocked(backlink_coverage_missing)`，非 `not_implemented`。
-
-### 5.4 GEO snapshot 输入配置钉住（三轮 P1→P0 建议升 P0）
-
-除解析结果外，snapshot **必须**保存：
-
-| 字段 | 用途 |
-| --- | --- |
-| `business_profile_version` / `fingerprint` | 业务资料版本 |
-| `brand_alias_snapshot` | 品牌+别名列表 |
-| `competitor_snapshot` | 竞品名列表 |
-| `site_domain_snapshot` / money page URL 列表 | citation 匹配依据 |
-| `parser_version` | 确定性解析代码语义版 |
-| `normalization_version` | URL/文本归一化版 |
-| （可选）`identity_rules_version` | 外链 to_url 映射若参与 GEO 则钉住 |
-
-重放历史指标时 **只读快照内实体**，禁止用「当前」Business Profile 重算旧 run。
+无外链覆盖时：R4 → `blocked(backlink_coverage_missing)`，**不得**回退为 `not_implemented` 占位（占位规则删除后由门禁表达「无数据」）。
 
 ---
 
@@ -381,11 +237,11 @@ Import publish: 同样先 LOCK 同一 coverage 行
 
 | rule_id | 意图 | 门禁 | 核心逻辑（草案，阈值可配置） |
 | --- | --- | --- | --- |
-| `R4-LINK-NEED-001` | 高价值页在**本代导入集**中外链过少 | LPV + 钉住 generation coverage | 组内相对过少 → **风险信号**（文案含 export_kind / exported_at） |
-| `R4-LINK-GAP-001` | **潜在**外链机会（potential_backlink_gap） | 本站 generation + competitor generation | 竞品集有、本代本站导入集无同 from_domain → **机会**，不得写「本站没有该外链」 |
-| `R4-LINK-EXT` | 旧占位 | — | **删除/禁用**；历史 run 按旧 ruleset 解释 |
+| `R4-LINK-NEED-001` | 高价值页外链过少 | LPV fresh + backlink `gsc_export` coverage | money/rankable 页，指向该页的 distinct `from_domain` &lt; 组内 P25 且 LPV ≥ 组中位 → risk |
+| `R4-LINK-GAP-001` | 竞品有己无 | 本站 coverage + competitor set | 竞品集 from_domain 指向竞品 money 类 URL 的域名，本站 edges 无同 from_domain → gap |
+| `R4-LINK-EXT` | 旧占位 | — | **删除/禁用**；历史 run 仍按其 ruleset_version 解释 |
 
-**limitations：** GSC 抽样/非全量；导入集缺失 ≠ 真实缺失；差集 ≠ 必须建设外链；须展示数据来源与导入元数据。
+**limitations（必须非空）：** GSC 导出非全网；CSV 可能过期；缺锚文本质量判断；差集≠必须建设外链。
 
 ### 6.2 GEO（可挂因果链外「观测层」或层 6 附属）
 
@@ -393,84 +249,26 @@ Import publish: 同样先 LOCK 同一 coverage 行
 | --- | --- |
 | `R5-GEO-MENTION-001` | 问题库中品牌 Mention Rate 低于阈值 |
 | `R5-GEO-CITE-001` | 有提及但 Citation Rate 低于阈值（提及未带本站） |
-| `R5-GEO-COMP-001` | Competitor Mention Rate 高于阈值；**仅当 ValidBenchmark** 才可 `open` |
+| `R5-GEO-SHARE-001` | Competitor Share 高于阈值（竞品更常被荐） |
 
-GEO 规则依赖最近一次 **解析完成** 的 run 快照；无 run → `blocked(geo_run_missing)`；非 ValidBenchmark → `insufficient_data`（不是 open）。
+GEO 规则 **依赖最近一次 complete 的 geo run 快照**；无 run → `blocked(geo_run_missing)`。
 
 **编号说明：** 二期因果链为层 1–6。GEO 不插入为「层 7 外链之后」的 SEO 因果步骤，而作为 **并行观测域**（报告独立分组「GEO」）。避免「先外链后 GEO」被误解为因果顺序。
 
 ---
 
-## 7. GEO 指标与覆盖率（P0 冻结）
+## 7. GEO 指标口径（P0 冻结）
 
-### 7.1 主指标（方案 A：易解释）
-
-| 符号 | 定义 |
-| --- | --- |
-| `expected_slots` | 问题数 × 选定 platforms |
-| `answered_slots` | 合法槽位中已提交 raw 的唯一个数（仅 `geo_run_slots`；**不是** raw 行数） |
-| `parsed_ok_slots` | 最终 snapshot 内唯一 `parse_status=ok` 槽位数 = \(N\)（来自固化结果，非 staging 行数） |
-| `coverage_rate` | `parsed_ok_slots / expected_slots`（应 ≤ 1；>1 视为实现缺陷） |
-| `completion_type` | `full`（关闭时全部必填槽位已答）/ `partial`（人工提前关闭） |
+设某次 complete run 中，有效槽位数 \(N\) = 已粘贴且解析成功的 `(question, platform)` 数。
 
 | 指标 | 定义 |
 | --- | --- |
 | **AI Mention Rate** | 含本品牌提及的槽位 / \(N\) |
 | **AI Citation Rate** | 含本站 URL/域名引用的槽位 / \(N\) |
-| **Competitor Mention Rate** | 含**任一**登记竞品提及的槽位 / \(N\)（原 Competitor Share；**不是**份额比） |
+| **Competitor Share** | 含**任一**登记竞品提及的槽位 / \(N\)（可另给 per-competitor 明细，不占 P0 主指标） |
 
-**分母：** 仅 `parsed_ok`；`unresolved` 不计入 Mention 分子。
-
-**状态 vs 质量（冻结）：**
-
-- run `status=complete` = **解析任务已完成**（不等于数据完整）。  
-- `data_quality` / `ValidBenchmark` 单独表达可信度。
-
-**槽位与 `full`（四轮冻结）：**
-
-- `expected_slots` = 创建 run 时冻结的 `geo_run_slots` 行数（v1：全部 `(question, platform)` 必答）。  
-- `completion_type=full` **当且仅当** `answered_slots == expected_slots`（关闭采集时）。  
-- `coverage_rate = parsed_ok_slots / expected_slots`。  
-- **`parsed_ok_slots = 0`：** Mention/Citation/Competitor Mention Rate 返回 **`null`**（JSON null），`data_quality=no_parsed_slots`；**禁止**除零或伪报 `0%`。
-
-**ValidBenchmark：**
-
-\[
-\mathrm{ValidBenchmark}=(completion\_type=\mathrm{full})\land(coverage\_rate\ge\tau)\land(parsed\_ok\_slots>0)
-\]
-
-默认 \(\tau=0.8\)（OQ6）。仅此时 finding 可 `open`、UI 可标「基准」。  
-`status=complete` 仅表示解析跑完。
-
-**禁止：** 跨 run 混合；展示绑 `geo_run_id`。
-
-### 7.2 测量环境（每槽位 P0）
-
-| 字段 | 说明 |
-| --- | --- |
-| `platform` | 枚举 |
-| `model_label` | 模型/产品名 |
-| `locale` / `region` | 语言与地区 |
-| `question_text` + `bank_version` | 题面 |
-| `collected_at` | 时间 |
-| `web_search_enabled` | 联网；未知 null |
-| `collector_mode` | `manual` |
-| `session_notes` | 可选 |
-
-### 7.3 环比可比性（四轮修正 — 去掉逻辑矛盾）
-
-**允许自动趋势结论（上升/下降）** 当且仅当 **全部**满足：
-
-- platform 一致  
-- locale/region 一致  
-- 题库可对齐  
-- `web_search_enabled` 一致（`null` 只与 `null` 可比；null≠true/false）  
-- **`model_label` 一致且非空**（不同或缺失 → **不可**出趋势，仅并列）  
-- `parser_version` 一致  
-- **`normalization_version` 一致**  
-- 品牌/竞品实体指纹一致（或显式兼容表，v1 不做兼容表则必须一致）  
-
-模型不同时：UI 可并列展示并标注「模型不可比」，**禁止**再进入「允许趋势」分支。
+**分母规则：** 仅计 `parse_status=ok` 的槽位；`unresolved` 品牌不计入 Mention 分子。  
+**禁止：** 跨 run 静默混合；展示指标必须绑定 `geo_run_id`。
 
 ---
 
@@ -506,48 +304,36 @@ GEO 规则依赖最近一次 **解析完成** 的 run 快照；无 run → `bloc
 
 M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场景），至少覆盖：
 
-- 导入幂等：**历史任一 published 同指纹 → 返回原 job；不改 current**；旧文件再传不得覆盖新代；`force_reimport` 须审计  
-- 发布失败：edges 与 coverage pointer **同事务回滚**  
-- edges UNIQUE 且 URL_norm NOT NULL；CSV 去重  
-- 诊断与 retention **同锁 coverage**；无「读代后被删」竞态  
+- 导入幂等 / 坏 CSV / 超大文件拒绝  
 - URL 规范化与 identity 未匹配  
 - 竞品 key 缺失时 GAP 规则 blocked  
 - 外链 coverage 缺失时 R4 blocked 非 not_implemented  
-- GEO：`geo_run_slots` 合法槽位；非法 question/platform → 422  
-- staging 可重试；最终 snapshot 不可变；重复 finalize 409/幂等  
-- 唯一槽位计数；coverage 不可虚增  
-- raw write-once；关闭后禁改  
-- 部分采集门禁；不足不得当完整基准  
-- 跨代不得混诊；`evidence_expired` 持久化  
-- GAP 文案不得断言「无外链」  
-- 跨站隔离；raw 防注入；P0 解析零外部 LLM  
+- GEO 槽位 write-once；关闭后禁止改 raw answer  
+- 结果快照 write-once；指标只读快照  
+- 跨站隔离；Prompt injection：粘贴的 AI 回答视为不可信数据  
+- Agent 新 task_type 状态机不回归  
 
-出站：P0 无外部 AI 采集/解析；CSV 仅上传。P1 采集器/解析 LLM 须单独 egress。
+出站：P0 无新增外部 AI 采集出站；CSV 仅上传入口。P1 半自动采集器须单独 egress 文档。
 
 ---
 
 ## 11. 风险与开放问题
 
-| 风险 / 问题 | 缓解 |
+| 风险 / 问题 | 缓解 / 评审选项 |
 | --- | --- |
-| GSC 抽样 | `potential_backlink_gap` + export 元数据 |
-| 跨代混用 | D8 generation 钉住 |
-| 部分 GEO 虚高 | coverage_rate / completion_type |
-| 测量不可比 | §7.2 环境字段 |
-| 解析误用 LLM | D9 |
+| GSC 无完整 Links API | 已用 `gsc_export` 主路径；P1 预留 `gsc_api` |
+| CSV 新鲜度导致误导 | coverage 展示 imported_at；建议文案强制「基于导入日期」 |
+| GEO 人工粘贴规模小 | v1 接受；问题库建议 15–40 条；平台先 2–3 个 |
+| 解析假阳性/假阴性 | P0 确定性规则 + unresolved；人工可在 UI 标记（P1） |
+| 与「一期半」内容指标争论 | 本文明确不纳入；评审若反对 → 拆项目 |
+| 规则编号 R5-GEO vs 层 6 | GEO 为并行观测域，报告分组独立 |
 
-**开放问题（冻结前必须关闭）：**
+**开放问题（冻结前必须勾选关闭）：**
 
-1. **OQ1** GSC 导出模板列映射 + `docs/qa/fixtures/backlinks/` 样例（含 export_kind）  
-2. **OQ2** GEO platforms 枚举终值（建议 `chatgpt` / `gemini` / `perplexity` / `other`）  
-3. **OQ3** GEO findings 路径：推荐独立 geo 快照 + 可选生成 findings（确认或改选）  
-4. **OQ4** 竞品 CSV 最小列集 + 样例  
-5. OQ5：**方案已写入=整代**（§5.1）；**正式产品/技术签字**见 M0 checklist「签字关闭」栏（与「方案已确定」分列）  
-6. **OQ6** \(\tau\)  
-7. **OQ7** export_kind + 夹具  
-8. **OQ8** 竞品免责  
-
-**已写入正文：** …；**七轮：** 指纹幂等按历史 published；parse staging≠snapshot；`geo_run_slots`；诊断/清理同锁 coverage。**注意：** checklist 勾「已写入规格」≠ 冻结包文件已交付。
+1. GSC 导出列映射以哪一种官方导出模板为准？（需附样例文件到 `docs/qa/fixtures/`）  
+2. v1 支持哪些 GEO platforms 枚举？（建议：`chatgpt` / `gemini` / `perplexity` / `other`）  
+3. GEO findings 是否写入同一 `diagnosis_runs`，还是独立 `geo_diagnosis` 再投影到 Agent？（推荐：**独立 geo run 指标 + 可选「从最新 geo 快照生成 findings」任务**，避免污染 SEO 因果链层序）  
+4. 竞品外链 CSV 最小列集？
 
 ---
 
@@ -555,36 +341,33 @@ M0 必须冻结 `AUTHORITY_GEO_RELIABILITY_MATRIX.md`（建议规模 30–40 场
 
 | 文档 | 内容 |
 | --- | --- |
-| 本文（升「已冻结」） | 范围/架构/红线/D8–D9 |
-| `DATA_DICTIONARY_PHASE3.md` | 含 import_job_id/generation/export_* / GEO 覆盖与环境字段 |
+| 本文 `2026-12-15-phase3-authority-geo-design.md` | 范围/架构/红线 |
+| `DATA_DICTIONARY_PHASE3.md` | 新表字段、UK、write-once、FK |
 | `OPENAPI_PHASE3.md` | 端点契约 |
-| `AI_DIAGNOSIS_RULES_PHASE3.md` | R4 potential_gap；R5 + coverage gate |
-| `BACKLINK_IMPORT_CONTRACT.md` | CSV + export_kind/exported_at |
-| `GEO_COLLECTION_CONTRACT.md` | 覆盖率、环境、确定性解析 |
-| Agent / Chat 增量 | task_type；禁止自动外联 |
-| `AUTHORITY_GEO_RELIABILITY_MATRIX.md` | 含跨代/部分采集场景 |
-| 队列 / 保留运维增量 | |
-| 样例夹具 | backlinks + geo |
+| `AI_DIAGNOSIS_RULES_PHASE3.md` | R4/R5 15 字段规格 |
+| `BACKLINK_IMPORT_CONTRACT.md` | CSV schema、source 枚举、幂等、错误码 |
+| `GEO_COLLECTION_CONTRACT.md` | 问题库、run 状态机、解析规则、指标公式 |
+| `AGENT_TASK_CONTRACT` 增量 | 新 task_type + 禁止自动外联声明 |
+| `CHAT_CONTEXT_CONTRACT` 增量 | 外链/GEO 可问范围与反编造 |
+| `AUTHORITY_GEO_RELIABILITY_MATRIX.md` | 场景冻结 |
+| `docs/ops/QUEUE_CONTRACTS_PHASE3.md` | 导入/解析队列 |
+| `docs/ops/retention-and-site-delete-phase3.md` | 保留期与删站 |
 
-**冻结条件：** OQ1–OQ4、OQ6–OQ8 关闭；冻结包入库；**禁止此前写业务代码 / 禁止先实现 generation+diagnosis。**
+**冻结声明条件：** 第三方评审关闭 §11 开放问题；一期/二期冻结语义检查通过；样例 CSV + 样例 GEO 回答夹具入库。
 
 ---
 
 ## 13. 评审记录
 
-| 轮次 | 结论 | 待办 |
-| --- | --- | --- |
-| v0.3 | 8.7/10 | |
-| v0.4 | 8.4/10 | |
-| v0.5 五轮 | 8.6/10，M0 未冻结 | 首次发布路径+DB 单活跃 |
-| v0.6 六轮 | 8.8 方向 / 总体约 8.85；M0 未冻结 | 槽位 UNIQUE；指纹 A 方向 |
-| v0.7 七轮 | **GEO 8.8/10，Reddit 9.0；APPROVE_WITH_CHANGES；M0 未冻结** | 统一幂等；staging/snapshot；合法槽位；同锁协议；**仍勿开工**；勿扩功能，先消跨章矛盾 |
+| 轮次 | 评审人 | 结论 | 待办 |
+| --- | --- | --- | --- |
+| v0.1 | 待第三方 Agent | 草案 | 关闭 §11 开放问题后升 v0.2 / 冻结 |
 
 ---
 
-## 14. 阅读顺序（复审）
+## 14. 给第三方评审 Agent 的阅读顺序
 
-1. §1 D8–D9 → §4.1 → §5.1 幂等/同锁 → §5.2 slots+staging → §6–7  
-2. 总执行文档（同步 **v0.7**）  
-3. 确认未与 Reddit `main` 三期混淆  
-4. 输出：是否可升冻结 / 仍缺契约文件列表
+1. 本文 §1–2（边界）→ §4.1（GSC 约束）→ §6–7（规则与指标）  
+2. 总执行文档 `plans/2026-12-15-phase3-authority-geo.md`  
+3. 对照二期 `specs/2026-12-04-ai-growth-engine-design.md` §2.2 原「三期候选」是否被诚实落地且未偷加自动执行  
+4. 输出：范围漏洞、与一/二期冲突、不可实现承诺、验收缺口、建议修改列表（按 P0/P1）

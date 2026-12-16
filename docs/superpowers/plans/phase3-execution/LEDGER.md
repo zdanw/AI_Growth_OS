@@ -1,10 +1,13 @@
-# Phase 3 Execution Ledger（Authority & GEO · 项目 B）
+# Phase 3 Execution Ledger
 
-**设计 / 计划：** **v0.7 DRAFT** — 未冻结，禁止实现
+**总计划：** `../2026-12-15-phase3-authority-geo.md`（v0.1 草案）  
+**设计：** `../../specs/2026-12-15-phase3-authority-geo-design.md`（v0.1 草案）
 
-| 里程碑 | 状态 |
-| --- | --- |
-| M0 | DRAFT v0.7（七轮；GEO 8.8 / 总体勿冻）；冻结包仍缺；勿扩功能 |
-| M1–M3 | 未开始 |
+| 里程碑 | 状态 | 备注 |
+| --- | --- | --- |
+| M0 冻结 | **DRAFT / 待第三方评审** | 开放问题 OQ1–OQ4 未关闭 |
+| M1 外链 | 未开始 | 门禁：M0 冻结 |
+| M2 GEO | 未开始 | 门禁：M1 PASS |
+| M3 编排收口 | 未开始 | 门禁：M1+M2 PASS |
 
-**项目 A：** Reddit 修订 **v1.6**（`docs/ai-growth-os-main/...`）→ 仅 `main` 派生；勿整树合并。
+**总体：** 未开工。禁止在 M0 冻结前实现业务代码。

@@ -1,47 +1,37 @@
-# M0 Freeze Checklist（Authority & GEO · v0.7）
+# M0 Freeze Checklist（三期）
 
-## 隔离
+对照总计划 M0 与设计 §11 / §12。全部勾选后方可将设计/计划升为「已冻结」。
 
-- [ ] 与 Reddit 项目 A 分任务；不整树合 `main`
+## 开放问题
 
-## OQ：方案已确定 vs 正式签字（分列）
+- [ ] OQ1 GSC 导出列映射 + `docs/qa/fixtures/backlinks/` 样例
+- [ ] OQ2 GEO platforms 枚举写入 `GEO_COLLECTION_CONTRACT.md`
+- [ ] OQ3 GEO findings 路径确认（推荐：独立快照 + 可选生成 findings）
+- [ ] OQ4 竞品 CSV 最小列集 + 样例
 
-| ID | 方案正文 | 产品/技术签字关闭 |
-| --- | --- | --- |
-| OQ1–OQ4 | 未 | ☐ |
-| OQ5 整代 | **已写入规格** | ☐ 签字栏 |
-| OQ6 τ | 建议 0.8 | ☐ |
-| OQ7–OQ8 | 未 | ☐ |
+## 冻结包
 
-勿将「方案已写明」误标为 Frozen。  
-**规格正文勾选 ≠ 冻结包文件已交付**（字典 / OpenAPI / 契约 / 矩阵仍缺）。
+- [ ] 设计规格评审通过（§13 签字）
+- [ ] `DATA_DICTIONARY_PHASE3.md`
+- [ ] `OPENAPI_PHASE3.md`
+- [ ] `AI_DIAGNOSIS_RULES_PHASE3.md`
+- [ ] `BACKLINK_IMPORT_CONTRACT.md`
+- [ ] `GEO_COLLECTION_CONTRACT.md`
+- [ ] Agent / Chat 增量契约
+- [ ] `AUTHORITY_GEO_RELIABILITY_MATRIX.md`
+- [ ] `docs/ops/QUEUE_CONTRACTS_PHASE3.md`
+- [ ] `docs/ops/retention-and-site-delete-phase3.md`
+- [ ] 样例夹具入库
 
-## 六轮已写入（复核）
+## 兼容性
 
-- [x] coverage 首次 INSERT+锁  
-- [x] 部分唯一/scope 锁  
-- [x] competitor_key / export_kind 禁 NULL  
-- [x] 槽位 UNIQUE 方向 + 唯一计数  
-
-## 七轮已写入（复核 — 仍须落入冻结包）
-
-- [x] 指纹幂等 = **历史任一 published** 同指纹返回原 job（不要求 current；不改 current）  
-- [x] `force_reimport` 显式 + 审计  
-- [x] `geo_parse_results` staging ≠ 不可变 `geo_run_result_snapshots`  
-- [x] `geo_run_slots` 合法槽位；expected_slots 创建时冻结  
-- [x] 诊断 / 清理 / 发布 **同锁 coverage**  
-- [x] edges URL_norm NOT NULL；指纹算法输入字段  
-
-## 冻结包（缺则不可冻）
-
-字典 / OpenAPI / 规则 / 导入 / GEO / 矩阵 / 队列 / 保留 / fixtures — **均未交付**
-
-下一轮建议：只把上述契约抄进冻结包与测试矩阵，**勿扩功能**。
+- [ ] 一期冻结语义未被修改
+- [ ] 二期 HITL / claims / 层序语义未被破坏
+- [ ] 无「自动外联/自动发布」产品文案
 
 ## 签字
 
-| 轮次 | 结论 |
-| --- | --- |
-| 六轮 | 总体 ~8.85；勿开工 |
-| 七轮 | Reddit **9.0** / GEO **8.8**；**APPROVE_WITH_CHANGES**；M0 **NOT FROZEN**；**IMPLEMENTATION NOT AUTHORIZED** |
-| 产品/技术 OQ5 | ☐ |
+| 角色 | 姓名 | 日期 | 结论 |
+| --- | --- | --- | --- |
+| 第三方 Agent | | | |
+| 人工产品/技术 | | | |

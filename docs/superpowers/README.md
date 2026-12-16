@@ -27,9 +27,8 @@
 
 | 文档 | 状态 |
 | --- | --- |
-| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.7 草案** — 七轮；M0 未冻 |
-| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.7** — 项目 B |
-| [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist |
-| [Reddit 修订 · 项目 A](../ai-growth-os-main/2026-12-15-reddit-campaign-phase3-revision.md) | **v1.6** — `main`；§8 未齐勿开工 |
+| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.1 草案** — 供第三方 Agent 评审 |
+| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.1 草案** — M0→M1 外链→M2 GEO→M3 收口 |
+| [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist + M1/M2 子计划骨架 |
 
-分项目。冻结前禁止大规模自动开发；先消跨章契约矛盾，再交付冻结包，勿扩功能。
+三期范围：外链诊断（因果链层 6，GSC 导出导入 + 竞品 CSV 差集）+ GEO（人工采集，Mention / Citation / Competitor Share）。**不做**自动外联/自动发布/付费外链库/全自动 AI 平台采集。M0 冻结前禁止实现。
