@@ -1,61 +1,42 @@
 # Authority & GEO Engine（三期）Implementation Plan
 
-> **Version:** v0.4（2026-12-16）——第三轮 P0 已写入设计；**未冻结，禁止业务代码。**  
-> **设计：** `specs/2026-12-15-phase3-authority-geo-design.md` **v0.4**  
-> **评审 r3：** `reviews/2026-12-16-phase3-authority-geo-review-r3.md`  
-> **下一步：** 拆 M0 冻结文件与夹具（勿开 v0.5 功能轮）。
+> **Version:** v0.4.1（2026-12-16）— **M0 Freeze Package Authoring & Pre-review**  
+> **设计：** v0.4.1（D17–D20）  
+> **门禁：** `reviews/2026-12-16-phase3-m0-authoring-gate.md`  
+> **禁止：** Formal FROZEN 签字前写 M1/M2 业务代码；禁止 v0.5 功能轮。
 
-**Goal / 架构：** 同 v0.3；增量：Citation \(N_c\)/\(M_c\)、GSC 禁 observed_zero、scope_hash+freshness、Agent 可空迁移序、槽位机、OQ1–7 统一冻结。
+## 当前阶段
 
----
+| 阶段 | 状态 |
+| --- | --- |
+| Freeze Package Authoring & Pre-review | **进行中** |
+| Formal Design Freeze Review | 未开始 |
+| M0 FROZEN → M1/M2 | 未授权 |
 
-## 里程碑
+## Formal 通过条件
 
-| M | 内容 | 状态 |
-| --- | --- | --- |
-| **M0** | 冻结包 + **OQ1,2,4,5,6 全关**（3/7 已关） | **v0.4 草案；NOT FROZEN** |
-| **M1** | 外链 + scope_hash + freshness + GSC 无 zero | 未开始 |
-| **M2** | GEO + citation_status + per-metric grade + 槽位机 | 未开始 |
-| **M3** | Agent D16 迁移序 + Chat + 矩阵 | 未开始 |
+OQ1–7 全关 · 冻结包落盘无冲突 · P0 夹具 · slots/Agent 迁移无未决 · Checklist 签字+SHA
 
-```
-M0（契约落盘）──► M1 ∥ M2 ──► M3
-```
+## 编制顺序（进行中）
 
----
+1. OQ 草案签字 — `phase3-execution/OQ_DECISIONS_DRAFT.md`  
+2. DATA_DICTIONARY_PHASE3  
+3. OPENAPI_PHASE3  
+4. AI_DIAGNOSIS_RULES_PHASE3  
+5. BACKLINK / GEO contracts  
+6. AGENT / CHAT 增量  
+7. RELIABILITY_MATRIX  
+8. QUEUE / retention  
+9. Fixtures  
+10. LEDGER/Checklist 交叉检查  
 
-## M0
+## M1/M2/M3
 
-**冻结条件（与设计 §11 一致）：** OQ1∧OQ2∧OQ4∧OQ5∧OQ6 关闭 + OQ3/OQ7 已关 + 下列文件落盘 + 签字。
+仍按 v0.4 切片；**仅 M0 FROZEN 后开工**。M3 严格 D18 迁移序。
 
-文件：DATA_DICTIONARY_PHASE3 · OPENAPI_PHASE3 · AI_DIAGNOSIS_RULES_PHASE3 · BACKLINK_IMPORT_CONTRACT · GEO_COLLECTION_CONTRACT · AGENT/CHAT 增量 · RELIABILITY_MATRIX · QUEUE/retention · fixtures。
-
-**不做：** 业务代码。
-
----
-
-## M1 / M2 / M3（摘要）
-
-**M1：** T1–T9 + scope_hash UK、freshness、断言无 GSC observed_zero。  
-**M2：** T10–T17 + citation_status、\(C/N_c\)、\(C_M/M_c\)、EvidenceCoverage、per-metric grade、slot_status。  
-**M3：** T18–T23 严格按设计 §5.4 步 A–F（先可空 finding_id，再 GEO 插入）。
-
----
-
-## 修订历史
+## 修订
 
 | 版本 | 说明 |
 | --- | --- |
-| v0.1–v0.3 | 见前 |
-| v0.4 | 第三轮：Citation 分母、GSC 禁 zero、scope/freshness、Agent 迁移序、OQ 统一、槽位机 P1 |
-
-## 第三轮对照
-
-| P0 | 落点 |
-| --- | --- |
-| unresolved 污染 | 设计 §7.3–7.4 |
-| GSC observed_zero | §5.1.1 D12；OQ7 关 |
-| generation scope/freshness | §4.2 D15 |
-| Agent NOT NULL/GEO | §5.4 D16 |
-| OQ 统一 | §11 |
-| 槽位机（P1） | §4.4 |
+| v0.4 | 第三轮设计 |
+| v0.4.1 | 编制前四契约 + 启动冻结包 |

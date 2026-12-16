@@ -1,0 +1,3 @@
+from_domain,to_url,from_url,anchor,competitor_key
+news.example.org,https://competitor.example/pricing,https://news.example.org/a,best tool,comp_a
+blog.foo.com,https://competitor.example/,https://blog.foo.com/x,alternative,comp_a

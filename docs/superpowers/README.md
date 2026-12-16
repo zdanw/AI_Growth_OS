@@ -27,11 +27,10 @@
 
 | 文档 | 状态 |
 | --- | --- |
-| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.4 草案** — 第三轮契约修复；M0 未冻 |
-| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.4** — 下一步拆冻结包 |
-| [评审 · 首轮](reviews/2026-12-16-phase3-authority-geo-review.md) | APPROVE_WITH_CHANGES |
-| [评审 · 二次](reviews/2026-12-16-phase3-authority-geo-review-r2.md) | → v0.3 |
-| [评审 · 第三轮](reviews/2026-12-16-phase3-authority-geo-review-r3.md) | → v0.4 |
-| [phase3-execution/](plans/phase3-execution/) | LEDGER + M0 checklist |
+| [设计规格](specs/2026-12-15-phase3-authority-geo-design.md) | **v0.4.1** — Authoring；D17–D20；**NOT FROZEN** |
+| [总执行文档](plans/2026-12-15-phase3-authority-geo.md) | **v0.4.1** — Freeze Package Authoring & Pre-review |
+| [M0 门禁](reviews/2026-12-16-phase3-m0-authoring-gate.md) | 可编制，不可正式冻结 |
+| [冻结包 PHASE3](design-freeze/) | `*_PHASE3*` / contracts — **PRE-REVIEW DRAFT** |
+| [phase3-execution/](plans/phase3-execution/) | LEDGER · Checklist · OQ 草案 |
 
-三期要点（v0.4）：Citation 用 \(N_c\)/\(M_c\)；GSC 禁 `observed_zero`；scope_hash+freshness；Agent 可空迁移序；OQ1–7 统一冻结。**下一步应落盘冻结文件，勿扩功能。** M0 前禁止实现。
+当前阶段：**M0 冻结包编制与预审**。OQ 终值见 [`OQ_DECISIONS.md`](plans/phase3-execution/OQ_DECISIONS.md)（**待签字**）；规则 15 字段见 [`AI_DIAGNOSIS_RULES_PHASE3.md`](design-freeze/AI_DIAGNOSIS_RULES_PHASE3.md)。签字并 Formal 通过前不授权 M1/M2。

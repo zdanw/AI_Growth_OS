@@ -1,39 +1,40 @@
-# M0 Freeze Checklist（三期 · v0.4）
+# M0 Freeze Checklist（v0.4.1 + OQ-FINAL-1）
 
-## 第三轮处置（设计层）
+## 阶段
 
-- [x] Citation \(N_c\)/\(M_c\) + EvidenceCoverage + per-metric grade  
-- [x] GSC 禁止 observed_zero（OQ7 关）  
-- [x] extraction_scope_hash + freshness  
-- [x] Agent 迁移步 A–F（可空→回填→放宽 finding_id）  
-- [x] 槽位状态机（P1 写入规格）  
-- [x] 冻结条件 = OQ1∧2∧4∧5∧6 + 已关 3/7 + 文件落盘  
+- [x] Authoring & Pre-review 已启动  
+- [ ] Formal Design Freeze Review  
+- [ ] M0 FROZEN  
 
-## 仍须关闭
+## OQ
 
-- [ ] OQ1 GSC 列映射 + fixtures  
-- [ ] OQ2 platforms  
-- [ ] OQ4 竞品 CSV  
-- [ ] OQ5 R4 阈值/P25  
-- [ ] OQ6 τ_answer/τ_parse/τ_plat/τ_cite  
+| ID | 终值文档 | Checklist |
+| --- | --- | --- |
+| OQ1 | OQ-FINAL-1 | [ ] 产品/技术已在 `OQ_DECISIONS.md` 签字 → 视为关闭 |
+| OQ2 | 同上 | [ ] 签字关闭 |
+| OQ3 | 设计 D8 | [x] 关闭 |
+| OQ4 | OQ-FINAL-1 | [ ] 签字关闭 |
+| OQ5 | OQ-FINAL-1 + RULES §0 | [ ] 签字关闭 |
+| OQ6 | OQ-FINAL-1 + GEO Contract | [ ] 签字关闭 |
+| OQ7 | D12 | [x] 关闭 |
 
-## 冻结包文件（缺一不可）
+## 规则 15 字段
 
-- [ ] DATA_DICTIONARY_PHASE3.md  
-- [ ] OPENAPI_PHASE3.md  
-- [ ] AI_DIAGNOSIS_RULES_PHASE3.md  
-- [ ] BACKLINK_IMPORT_CONTRACT.md  
-- [ ] GEO_COLLECTION_CONTRACT.md  
-- [ ] AGENT_TASK / CHAT 增量  
-- [ ] AUTHORITY_GEO_RELIABILITY_MATRIX.md  
-- [ ] QUEUE_CONTRACTS_PHASE3.md  
-- [ ] retention-and-site-delete-phase3.md  
-- [ ] fixtures/backlinks + fixtures/geo  
-- [ ] 设计升「已冻结」签字  
+- [x] R4-LINK-NEED-001  
+- [x] R4-LINK-GAP-001  
+- [x] GEO-MENTION-001  
+- [x] GEO-CITE-VIS-001  
+- [x] GEO-CITE-CONV-001  
+- [x] GEO-COMP-MENTION-001  
 
-## 签字
+## 冻结包预审
+
+- [x] 初稿存在  
+- [ ] 预审无冲突升 FROZEN  
+- [ ] Formal 签字 + SHA  
 
 | 角色 | 结论 |
 | --- | --- |
-| 复审 | |
-| 产品/技术 | FROZEN / NOT FROZEN |
+| 产品（OQ） | |
+| 技术（OQ） | |
+| Formal | FROZEN / NOT FROZEN |

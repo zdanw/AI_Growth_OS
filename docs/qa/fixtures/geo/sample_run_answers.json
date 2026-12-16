@@ -1,0 +1,29 @@
+{
+  "platforms": ["chatgpt", "gemini"],
+  "slots": [
+    {
+      "question_id": "q1",
+      "platform": "chatgpt",
+      "slot_status": "captured",
+      "answer_text": "BrandX is mentioned. See https://example.com/product for details.",
+      "cited_urls": ["https://example.com/product"],
+      "expected_citation_status": "confirmed_site"
+    },
+    {
+      "question_id": "q1",
+      "platform": "gemini",
+      "slot_status": "captured",
+      "answer_text": "Several vendors exist.",
+      "cited_urls": [],
+      "expected_citation_status": "unresolved"
+    },
+    {
+      "question_id": "q2",
+      "platform": "chatgpt",
+      "slot_status": "captured",
+      "answer_text": "Sources listed.",
+      "cited_urls": ["https://other.com/a", "https://wiki.org/b"],
+      "expected_citation_status": "confirmed_none"
+    }
+  ]
+}
