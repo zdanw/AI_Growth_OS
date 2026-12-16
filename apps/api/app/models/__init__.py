@@ -54,6 +54,18 @@ from app.models.backlinks import (
     BacklinkImportScope,
     BacklinkPageObservation,
 )
+from app.models.geo import (
+    GeoCitationVerificationEvent,
+    GeoCollectionSlot,
+    GeoFinding,
+    GeoMetricSnapshot,
+    GeoParseJob,
+    GeoQuestionBank,
+    GeoQuestionBankVersion,
+    GeoRawAnswer,
+    GeoRun,
+    GeoSlotStatusEvent,
+)
 
 __all__ = [
     "Base",
@@ -106,4 +118,14 @@ __all__ = [
     "BacklinkPageObservation",
     "BacklinkCoverage",
     "BacklinkCompetitorSet",
+    "GeoQuestionBank",
+    "GeoQuestionBankVersion",
+    "GeoRun",
+    "GeoCollectionSlot",
+    "GeoSlotStatusEvent",
+    "GeoParseJob",
+    "GeoRawAnswer",
+    "GeoCitationVerificationEvent",
+    "GeoMetricSnapshot",
+    "GeoFinding",
 ]
